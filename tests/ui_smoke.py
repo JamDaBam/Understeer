@@ -127,6 +127,11 @@ def _privileged(script):
     return False                    # as if the password was refused
 
 
+def _privileged_batch(script):
+    guard.violations.append(f"privileged write batch: {script}")
+    raise OSError("refused by the isolation guard (test)")  # unknown whether written
+
+
 def _refused(what, error):
     def stub(*_args, **_kwargs):
         guard.violations.append(f"not replaced by the step: {what}")
@@ -135,6 +140,7 @@ def _refused(what, error):
 
 
 device.run_privileged = _privileged
+device._run_write_batch = _privileged_batch
 _updates.fetch_latest = _refused("updates.fetch_latest", _updates.Error)
 _updates.fetch_beta = _refused("updates.fetch_beta", _updates.Error)
 _updates.download = _refused("updates.download", _updates.Error)

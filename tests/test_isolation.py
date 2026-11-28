@@ -623,6 +623,8 @@ def test_the_guard_comes_before_understeer():
     "_session_log._driver = lambda module=str(FAKE_MODULE)",
     "_session_log.version = lambda:",
     "device.run_privileged = _privileged",
+    "device._run_write_batch = _privileged_batch",
+    'guard.violations.append(f"privileged write batch: {script}")',
     "_updates.fetch_latest = _refused(",
     "_updates.fetch_beta = _refused(",
     "_updates.download = _refused(",

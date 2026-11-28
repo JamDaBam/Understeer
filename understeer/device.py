@@ -1,4 +1,5 @@
 """Reading and writing the wheelbase settings in sysfs, without GTK."""
+import enum
 import glob
 import grp
 import logging
@@ -336,12 +337,210 @@ def write_values(writes):
         names = ", ".join(f"{os.path.basename(p)}={_value_text(v)}"
                           for p, v in denied.items())
         log.info("No write access, asking for a password to write %s", names)
-        script = "; ".join(f"echo {_value_text(v)} > {shlex.quote(p)}"
-                           for p, v in denied.items())
-        if not run_privileged(script):
-            log.warning("Could not write %s with a password either", names)
-            failed += list(denied)
+        result = _write_privileged(denied)
+        failed += [p for p, s in result.items() if s is not _Write.SUCCESS]
     return failed
+
+
+class _Write(enum.Enum):
+    """What became of one write of a privileged batch.
+
+    SUCCESS: the write reported success; not that the driver kept the value
+    as it was (it may round) or that the wheelbase holds it now. FAILED: the
+    write reported an error; the setting may still have changed. NOT_EXECUTED:
+    certainly not run. UNKNOWN: whether it ran, or how, is not reliably
+    known; never to be taken for "not run".
+    """
+    SUCCESS = "written"
+    FAILED = "failed"
+    NOT_EXECUTED = "not run"
+    UNKNOWN = "unknown"
+
+
+class _NotStarted(Exception):
+    """The privileged batch was not started at all."""
+
+
+# The protocol of a batch on its stdout: fixed lines only, no paths or
+# values. The writes report in order; "end" comes after the last one.
+_BATCH_BEGIN = "understeer-batch begin {n}"
+_BATCH_END = "understeer-batch end"
+_BATCH_MARK = re.compile(r"understeer-write (0|[1-9][0-9]*) (ok|fail)")
+
+# pkexec(1): 126 when the password dialog was dismissed, 127 when not
+# authorised or on an error, both before the program is run.
+_PKEXEC_REFUSED = {126: "authentication dismissed",
+                   127: "not authorised or pkexec failed"}
+
+_STDERR_LIMIT = 2000         # characters of a batch's stderr in the log
+
+
+def _names(writes):
+    return ", ".join(f"{os.path.basename(p)}={_value_text(v)}"
+                     for p, v in writes.items())
+
+
+def _batch_script(denied):
+    """The shell script that writes {path: value} as root. Each write is
+    the same "echo VALUE > PATH" as ever, in the same order; after each
+    one, a line on stdout tells whether it succeeded, and a failed one
+    does not stop the others. Exits with 0 if every write succeeded, else 1.
+    Only shell builtins, no other program."""
+    lines = ["rc=0", f"echo '{_BATCH_BEGIN.format(n=len(denied))}'"]
+    for i, (path, value) in enumerate(denied.items()):
+        lines.append(f"if echo {_value_text(value)} > {shlex.quote(path)}; "
+                     f"then echo 'understeer-write {i} ok'; "
+                     f"else rc=1; echo 'understeer-write {i} fail'; fi")
+    lines += [f"echo '{_BATCH_END}'", 'exit "$rc"']
+    return "\n".join(lines)
+
+
+def _run_write_batch(script):
+    """Run script as root with one password prompt, as run_privileged()
+    does. Returns (tool, returncode, stdout, stderr), the outputs as bytes.
+
+    Raises _NotStarted if there is no tool to run it with: nothing was
+    started. Any OSError from running it leaves open whether it ran.
+    """
+    tool = "pkexec" if shutil.which("pkexec") else "sudo"
+    if tool == "sudo" and not shutil.which("sudo"):
+        raise _NotStarted("neither pkexec nor sudo found")
+    p = subprocess.run([tool, "/bin/sh", "-c", script], capture_output=True)
+    return tool, p.returncode, p.stdout, p.stderr
+
+
+def _parse_batch(n, tool, returncode, stdout):
+    """What became of each of the n writes of a _batch_script(), from how
+    the process ended and what it wrote to stdout. Returns ([_Write] * n,
+    the cause for the log).
+
+    SUCCESS only for a write the protocol confirms beyond doubt: it began
+    as expected, every line before is valid, and the process ended as the
+    script ends (complete protocol and the matching exit code), or by a
+    signal (the writes that reported before stay valid; a write reports
+    only after it returned). If anything is off, no write counts as
+    written: confirmed failures stay FAILED, the rest is UNKNOWN.
+    """
+    # The script itself exits only with 0 or 1, so these come from pkexec,
+    # which then has run nothing; with sudo, 1 says nothing like that.
+    if tool == "pkexec" and returncode in _PKEXEC_REFUSED and not stdout:
+        return [_Write.NOT_EXECUTED] * n, _PKEXEC_REFUSED[returncode]
+    try:
+        text = stdout.decode("ascii")
+    except UnicodeDecodeError:
+        return [_Write.UNKNOWN] * n, "unreadable result"
+    signalled = returncode < 0
+    *lines, rest = text.split("\n")
+    states = [None] * n
+    done, begun, ended, problem = 0, False, False, None
+    if rest and not signalled:
+        problem = "incomplete last line"
+    for line in lines:
+        if problem:
+            break
+        if not begun:
+            begun = line == _BATCH_BEGIN.format(n=n)
+            if not begun:
+                problem = "unexpected start"
+        elif ended:
+            problem = "output after the end"
+        elif line == _BATCH_END:
+            ended = True
+        else:
+            mark = _BATCH_MARK.fullmatch(line)
+            if mark is None:
+                problem = "unexpected output"
+            elif done == n or mark[1] != str(done):
+                problem = "unexpected write number"
+            else:
+                states[done] = (_Write.SUCCESS if mark[2] == "ok"
+                                else _Write.FAILED)
+                done += 1
+    if problem is None and ended and rest:
+        # Nothing may follow the end, not even cut off after a signal
+        problem = "output after the end"
+    if problem is None:
+        if not begun:
+            problem = "no result"
+        elif ended and done != n:
+            problem = "results missing"
+        elif not signalled and not ended:
+            problem = "no end of the result"
+        elif not signalled and returncode != (
+                1 if _Write.FAILED in states else 0):
+            problem = "exit code does not match the result"
+    if problem is not None:
+        return [_Write.FAILED if s is _Write.FAILED else _Write.UNKNOWN
+                for s in states], problem
+    if signalled:
+        return ([s or _Write.UNKNOWN for s in states],
+                f"interrupted by signal {-returncode}")
+    return states, "completed"
+
+
+def _stderr_text(stderr):
+    """stderr of a batch for the log: invalid bytes replaced, at most
+    _STDERR_LIMIT characters including the note that says it was cut."""
+    text = stderr.decode("utf-8", "replace").strip()
+    if len(text) > _STDERR_LIMIT:
+        note = f" [truncated, {len(text)} characters in all]"
+        text = text[:_STDERR_LIMIT - len(note)] + note
+    return text
+
+
+def _log_batch(denied, result, tool, returncode, cause, stderr):
+    by_state = {}
+    for path, state in result.items():
+        by_state.setdefault(state, {})[path] = denied[path]
+    if cause == "completed" and set(by_state) == {_Write.SUCCESS}:
+        log.info("Wrote with a password: %s", _names(denied))
+    elif set(by_state) == {_Write.NOT_EXECUTED}:
+        log.warning("%s: %s (exit code %s), nothing written: %s", tool,
+                    cause, returncode, _names(denied))
+    else:
+        states = set(by_state)
+        outcome = ("ended unusually" if states == {_Write.SUCCESS}
+                   else "partly failed" if {_Write.SUCCESS, _Write.FAILED} <= states
+                   else "partly unconfirmed" if _Write.SUCCESS in states
+                   else "failed" if _Write.FAILED in states
+                   else "gave no reliable result")
+        log.warning("Writing with a password %s (%s, exit code %s): %s",
+                    outcome, cause, returncode,
+                    "; ".join(f"{state.value} {_names(writes)}"
+                              for state, writes in by_state.items()))
+        if _Write.UNKNOWN in by_state:
+            log.warning("Unknown whether written: %s",
+                        _names(by_state[_Write.UNKNOWN]))
+    text = _stderr_text(stderr)
+    if text:
+        level = (logging.INFO if set(by_state) == {_Write.SUCCESS}
+                 else logging.WARNING)
+        log.log(level, "%s reported: %s", tool, text)
+
+
+def _write_privileged(denied):
+    """Write {path: value} as root with one password prompt. Returns
+    {path: _Write} in the order of denied. Nothing is tried again."""
+    paths = list(denied)
+    try:
+        tool, returncode, stdout, stderr = _run_write_batch(
+            _batch_script(denied))
+    except _NotStarted as e:
+        log.warning("Could not ask for a password: %s; nothing written: %s",
+                    e, _names(denied))
+        return dict.fromkeys(paths, _Write.NOT_EXECUTED)
+    except OSError as e:
+        log.warning("Could not run the password prompt: %s; unknown whether "
+                    "written: %s", e, _names(denied))
+        return dict.fromkeys(paths, _Write.UNKNOWN)
+    try:
+        states, cause = _parse_batch(len(paths), tool, returncode, stdout)
+    except Exception:       # a bug here must not count as written
+        log.exception("Could not read the result of writing with a password")
+        states, cause = [_Write.UNKNOWN] * len(paths), "unreadable result"
+    result = dict(zip(paths, states))
+    _log_batch(denied, result, tool, returncode, cause, stderr)
+    return result
 
 
 def run_privileged(script):
