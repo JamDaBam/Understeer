@@ -1,5 +1,8 @@
+import json
 import os
 import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -397,11 +400,294 @@ def test_driver_text():
         wheelbase="x", old_driver=True)) == "before October 2026 (wheel_id)"
 
 
-def test_runs_as_a_module():
-    """python3 -m understeer.capabilities works without a wheelbase."""
-    import subprocess
-    import sys
-    out = subprocess.run([sys.executable, "-m", "understeer.capabilities"],
-                         capture_output=True, text=True, check=True,
-                         cwd=os.path.dirname(os.path.dirname(__file__)))
+# -- the entry point, without the real sysfs (D4) ---------------------------
+# "python3 -m understeer.capabilities" runs the module through runpy; here
+# runpy runs it the same way, in a child process of its own that first
+#  - installs the isolation guard of the UI smoke test (tests/isolation.py,
+#    unchanged), which refuses all of /sys before it is read,
+#  - guards os.stat, os.lstat, os.access and os.readlink (no audit event:
+#    the guard can't see them; os.path.isdir, isfile, exists, islink and
+#    realpath use them), refusing /sys, devices and other processes,
+#  - moves exactly the patterns the detection globs to empty folders below
+#    the test folder and refuses every other glob.
+# Then it runs the entry point (mode "module") or checks one of these nets
+# with stand-ins for the access below it (modes "probe-*"). Its last line
+# on stderr is a report: what was refused, globbed or reached.
+_D4_MARK = "UNDERSTEER-D4-REPORT "
+_D4_KEYS = {"mode", "violations", "refused", "globbed", "reached", "raised",
+            "results", "error"}
+_D4_FOLDERS = ("class/ftec_tuning", "bus/hid/devices", "class/leds",
+               "class/ftec_wheel")
+_D4_BOOT = r'''
+import glob, json, os, pathlib, pwd, runpy, sys, traceback
+tests, repo, scratch, mode = sys.argv[1:5]
+report = {"mode": mode, "violations": [], "refused": [], "globbed": [],
+          "reached": [], "raised": [], "results": [], "error": None}
+code = 0
+try:
+    sys.path[:0] = [repo, tests]
+    import isolation
+    guard = isolation.Guard(writable=[scratch], readable=[repo],
+                            denied=[pwd.getpwuid(os.getuid()).pw_dir]).install()
+    report["violations"] = guard.violations
+
+    under = {name: getattr(os, name) for name in ("stat", "lstat", "access", "readlink")}
+    own = ("/proc/self", "/proc/thread-self", f"/proc/{os.getpid()}")
+
+    def why_not(path, dir_fd=None):
+        if isinstance(path, int):
+            return None                         # an open descriptor
+        text = os.fsdecode(os.fspath(path))
+        if not os.path.isabs(text):
+            if dir_fd is not None:
+                return f"a path relative to a folder descriptor: {text!r}"
+            text = os.getcwd() + "/" + text
+        if ".." in text.split("/"):
+            return f"a path with '..': {text!r}"
+        text = "/" + os.path.normpath(text).lstrip("/")
+
+        def inside(root):
+            return text == root or text.startswith(root + "/")
+        if inside("/sys"):
+            return f"sysfs: {text}"
+        if inside("/dev") and text not in isolation.HARMLESS_DEVICES:
+            return f"a device: {text}"
+        if inside("/proc") and not any(inside(p) for p in own):
+            return f"another process: {text}"
+        return None
+
+    def guarded(name):
+        def check(path, *args, **kwargs):
+            try:
+                why = why_not(path, kwargs.get("dir_fd"))
+            except Exception as e:              # refuses, never lets through
+                why = f"could not check {path!r}: {e!r}"
+            if why:
+                report["refused"].append(f"os.{name}: {why}")
+                raise PermissionError(13, f"D4 stat guard: {why}")
+            return under[name](path, *args, **kwargs)
+        return check
+    for name in under:
+        setattr(os, name, guarded(name))
+
+    fake = os.path.join(scratch, "fake")
+    real_glob = glob.glob
+    MOVED = ("/sys/class/ftec_tuning/*", "/sys/bus/hid/devices/*/range",
+             "/sys/bus/hid/devices/*/load", "/sys/bus/hid/devices/*/rumble",
+             "/sys/class/leds/*")
+
+    def moved_glob(pattern, *args, **kwargs):
+        if type(pattern) is str and pattern in MOVED and not args and not kwargs:
+            report["globbed"].append(pattern)
+            return real_glob(fake + pattern)
+        report["refused"].append(f"glob.glob: not moved: {pattern!r} {args!r} {kwargs!r}")
+        raise PermissionError(13, f"D4 glob: not moved: {pattern!r}")
+    glob.glob = moved_glob
+
+    if mode == "module":
+        runpy.run_module("understeer.capabilities", run_name="__main__",
+                         alter_sys=True)
+    elif mode == "probe-guard":
+        def reached_scandir(path, *args, **kwargs):
+            report["reached"].append(f"os.scandir {path!r}")
+            raise FileNotFoundError(path)
+        os.scandir = reached_scandir
+        try:
+            real_glob("/sys/class/net/*")       # the guard alone, not moved_glob
+        except PermissionError as e:
+            report["raised"].append(f"PermissionError: {e}")
+    elif mode == "probe-glob":
+        def reached_glob(pattern, *args, **kwargs):
+            report["reached"].append(f"glob {pattern!r}")
+            return []
+        real_glob = reached_glob
+        for pattern, kwargs in (("/sys/class/input/*", {}),
+                                ("/sys/class/ftec_tuning/../../*", {}),
+                                ("/sys/class/ftec_tuning/*", {"root_dir": "/"}),
+                                ("/sys/class/ftec_tuning/*", {"recursive": True}),
+                                (b"/sys/class/ftec_tuning/*", {}),
+                                ("ftec_tuning/*", {})):
+            try:
+                glob.glob(pattern, **kwargs)
+            except PermissionError as e:
+                report["raised"].append(f"PermissionError: {e}")
+    elif mode == "probe-stat":
+        def reached(name):
+            def stand_in(path, *args, **kwargs):
+                report["reached"].append(f"os.{name} {os.fsdecode(path)}")
+                raise FileNotFoundError(path)
+            return stand_in
+        for name in under:
+            under[name] = reached(name)
+        direct = ((os.stat, "/sys/class/ftec_wheel/x", {}),
+                  (os.lstat, "/sys/bus/hid/devices", {}),
+                  (os.readlink, "/sys/class/ftec_tuning/a/device", {}),
+                  (os.stat, b"/sys/class/leds", {}),
+                  (os.stat, pathlib.PurePosixPath("/sys/bus/hid"), {}),
+                  (os.stat, "/sys", {}),
+                  (os.stat, "//sys/class", {}),
+                  (os.stat, "/tmp/../sys/class", {}),
+                  (os.stat, "../" * 40 + "sys/class", {}),
+                  (os.stat, "class", {"dir_fd": 0}),
+                  (os.stat, "/dev/input/event0", {}),
+                  (os.lstat, "/proc/1/status", {}))
+        for function, path, kwargs in direct:
+            try:
+                function(path, **kwargs)
+            except PermissionError as e:
+                report["raised"].append(f"PermissionError: {e}")
+        try:
+            os.access("/sys/class/leds", os.R_OK)
+        except PermissionError as e:
+            report["raised"].append(f"PermissionError: {e}")
+        # These catch OSError themselves: what counts is what was refused
+        report["results"] = [os.path.isdir("/sys/class/ftec_wheel/x"),
+                             os.path.isfile("/sys/bus/hid/devices/a/load"),
+                             os.path.exists("/sys/class/ftec_tuning"),
+                             os.path.islink("/sys/class/leds"),
+                             os.path.realpath("/sys/class/ftec_tuning/x/device")]
+        try:                                    # the fake tree may be looked at
+            os.stat(os.path.join(fake, "sys", "class", "leds"))
+        except FileNotFoundError:
+            pass
+    else:
+        report["error"] = f"unknown mode {mode!r}"
+        code = 2
+except BaseException:
+    report["error"] = traceback.format_exc()
+    code = 1
+finally:
+    print("UNDERSTEER-D4-REPORT " + json.dumps(report), file=sys.stderr, flush=True)
+sys.exit(code)
+'''
+
+
+def read_d4_report(stderr, mode):
+    """The report on the last line of stderr, and the rest of stderr. A
+    missing, broken or second report, or one for another mode, fails."""
+    lines = stderr.splitlines()
+    if not lines or not lines[-1].startswith(_D4_MARK):
+        pytest.fail(f"no report of the module check: {stderr!r}")
+    if any(line.startswith(_D4_MARK) for line in lines[:-1]):
+        pytest.fail(f"more than one report: {stderr!r}")
+    try:
+        report = json.loads(lines[-1][len(_D4_MARK):])
+    except ValueError:
+        pytest.fail(f"a broken report: {lines[-1]!r}")
+    if not isinstance(report, dict) or set(report) != _D4_KEYS \
+            or report["mode"] != mode:
+        pytest.fail(f"not the report expected for {mode!r}: {report!r}")
+    return report, "\n".join(lines[:-1])
+
+
+def run_d4(tmp_path, mode):
+    """Run _D4_BOOT in mode: (process, report, the rest of stderr). The fake
+    folders must still be empty, plain folders afterwards."""
+    tests = os.path.dirname(os.path.abspath(__file__))
+    fake = tmp_path / "fake"
+    for folder in _D4_FOLDERS:
+        (fake / "sys" / folder).mkdir(parents=True)
+    out = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", _D4_BOOT, tests,
+         os.path.dirname(tests), str(tmp_path), mode],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"})
+    report, rest = read_d4_report(out.stderr, mode)
+    tree = sorted(str(p.relative_to(fake)) for p in fake.rglob("*"))
+    assert tree == ["sys", "sys/bus", "sys/bus/hid", "sys/bus/hid/devices",
+                    "sys/class", "sys/class/ftec_tuning", "sys/class/ftec_wheel",
+                    "sys/class/leds"]
+    assert all(p.is_dir() and not p.is_symlink() for p in fake.rglob("*"))
+    return out, report, rest
+
+
+def test_runs_as_a_module(tmp_path):
+    """python3 -m understeer.capabilities works without a wheelbase: its
+    entry point, run as -m runs it, without the real sysfs."""
+    out, report, stderr = run_d4(tmp_path, "module")
+    assert out.returncode == 0, out.stderr
     assert "Function" in out.stdout
+    assert out.stdout == describe(caps_mod.Capabilities()) + "\n"
+    assert report["error"] is None
+    assert report["violations"] == [] and report["refused"] == []
+    # the whole detection ran, in its order, on the empty fake folders
+    assert report["globbed"] == ["/sys/class/ftec_tuning/*",
+                                 "/sys/bus/hid/devices/*/range",
+                                 "/sys/bus/hid/devices/*/load",
+                                 "/sys/bus/hid/devices/*/rumble"]
+    assert stderr == ""         # no warning, no "Could not look at ..."
+
+
+def test_module_check_guard_refuses_sysfs(tmp_path):
+    # A glob of /sys that is not moved: the guard refuses it before
+    # os.scandir (a stand-in here) is reached
+    out, report, stderr = run_d4(tmp_path, "probe-guard")
+    assert out.returncode == 0 and report["error"] is None, out.stderr
+    assert report["reached"] == []
+    assert len(report["raised"]) == 1 and "isolation guard" in report["raised"][0]
+    assert len(report["violations"]) == 1
+    assert "/sys/class/net" in report["violations"][0]
+    assert report["globbed"] == [] and report["refused"] == [] and stderr == ""
+
+
+def test_module_check_moves_only_the_known_patterns(tmp_path):
+    # Other patterns, "..", other arguments, bytes, relative: refused, and
+    # the glob below (a stand-in here) is not reached
+    out, report, stderr = run_d4(tmp_path, "probe-glob")
+    assert out.returncode == 0 and report["error"] is None, out.stderr
+    assert report["reached"] == [] and report["globbed"] == []
+    assert len(report["raised"]) == 6 and len(report["refused"]) == 6
+    assert all("not moved" in r for r in report["refused"])
+    assert report["violations"] == [] and stderr == ""
+
+
+def test_module_check_refuses_stat_of_sysfs(tmp_path):
+    # stat, lstat, access, readlink and what uses them, for sysfs, devices,
+    # other processes, "..", "//", bytes, PathLike, relative paths: refused,
+    # the access below (a stand-in here) is reached only for the fake tree
+    out, report, stderr = run_d4(tmp_path, "probe-stat")
+    assert out.returncode == 0 and report["error"] is None, out.stderr
+    assert report["reached"] == [
+        f"os.stat {tmp_path / 'fake' / 'sys' / 'class' / 'leds'}"]
+    assert len(report["raised"]) == 13
+    assert all("D4 stat guard" in r for r in report["raised"])
+    assert report["results"] == [False, False, False, False,
+                                 "/sys/class/ftec_tuning/x/device"]
+    refused = "\n".join(report["refused"])
+    for path in ("/sys/class/ftec_wheel/x", "/sys/bus/hid/devices/a/load",
+                 "/sys/class/ftec_tuning", "/sys/class/leds",
+                 "/dev/input/event0", "/proc/1/status", "folder descriptor",
+                 "a path with '..'"):
+        assert path in refused, path
+    assert report["violations"] == [] and report["globbed"] == [] and stderr == ""
+
+
+def test_module_check_refuses_an_unknown_mode(tmp_path):
+    out, report, _stderr = run_d4(tmp_path, "nonsense")
+    assert out.returncode == 2
+    assert report["error"] == "unknown mode 'nonsense'"
+    assert report["reached"] == [] and report["globbed"] == []
+    assert report["violations"] == [] and report["refused"] == []
+    assert "Function" not in out.stdout
+
+
+@pytest.mark.parametrize("stderr", [
+    "",
+    "Traceback (most recent call last):\n  ...\nRuntimeError: boom",
+    _D4_MARK + "{not json",
+    _D4_MARK + "[]",
+    _D4_MARK + json.dumps({"mode": "module"}),
+    _D4_MARK + json.dumps(dict.fromkeys(_D4_KEYS, None) | {"mode": "probe-stat"}),
+    _D4_MARK + json.dumps(dict.fromkeys(_D4_KEYS, None) | {"mode": "module"})
+    + "\nmore output",
+    "\n".join([_D4_MARK + json.dumps(dict.fromkeys(_D4_KEYS, None) | {"mode": "module"})] * 2),
+])
+def test_module_check_without_a_proper_report_fails(stderr):
+    with pytest.raises(pytest.fail.Exception):
+        read_d4_report(stderr, "module")
+
+
+def test_module_check_reads_a_proper_report():
+    report = dict.fromkeys(_D4_KEYS, None) | {"mode": "module"}
+    assert read_d4_report("before\n" + _D4_MARK + json.dumps(report), "module") == (
+        report, "before")
