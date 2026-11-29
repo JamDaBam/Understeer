@@ -111,9 +111,13 @@ class TunerApplication(Adw.Application):
         [presets]) per folder."""
         win = self._main_window()
         active = win.active_preset if win is not None else None
+        # Checked only once applied as confirmed; else a note at its name,
+        # e.g. "waiting for Apply"
+        checked, note = win.tray_preset_mark() if active is not None else (False, "")
         entries = []
         for folder, group in config.list_presets_by_folder():
-            presets = [(name, str(path), active is not None and path == active)
+            presets = [(f"{name} ({note})" if note and path == active else name,
+                        str(path), checked and path == active)
                        for name, path in group]
             if folder is None:
                 entries.extend(presets)

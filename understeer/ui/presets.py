@@ -1,15 +1,21 @@
 """Presets: the Presets view, the Presets menu, and saving, applying,
 renaming and deleting presets."""
+import dataclasses
 import logging
 import pathlib
+from types import MappingProxyType
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from .. import config, sharing, trash
+from ..apply_result import (APPLIED, EMPTY, FAILED, MISMATCH, NO_DEVICE,
+                            NONE_APPLICABLE, NOT_KNOWN, PARTLY, PENDING,
+                            UNCONFIRMED, UNREAD, UNVERIFIED, WRITE_FAILED,
+                            PresetApply, classify)
 from ..i18n import _
 from ..names import free_name, menu_label
 from ..settings import (SETTINGS, SETTINGS_BY_ID, SIM_DEFAULTS, TABS, changes,
-                        format_value)
+                        fit_step, format_value)
 from . import files, layout
 from .names import cap_row, full_name_tip, join_names, name_label, short
 from .selection import Selection
@@ -17,20 +23,216 @@ from .selection import Selection
 log = logging.getLogger("understeer.window")
 
 
-def _outcome_text(name, outcome, failed, no_device):
-    """What became of an applied preset, for a notification of the
-    desktop; no_device: the text for "no device", with {name}."""
-    if outcome == "written":
-        text = _("Preset “{name}” applied.")
-    elif outcome == "pending":
-        text = _("Preset “{name}” loaded, but not written: open Understeer "
-                 "and click Apply.")
-    elif outcome == "failed":
+# What the active preset is known to be (preset_state), for its marks in
+# the window and the tray. Only APPLIED_STATE and LIMITED_STATE tell that
+# it was applied: as classify() gave it, so in a reliable batch.
+APPLIED_STATE = "applied"           # applied, every setting confirmed
+LIMITED_STATE = "limited"           # applied, some left out or adjusted
+UNCONFIRMED_STATE = "unconfirmed"   # not (all) confirmed by the wheelbase
+PENDING_STATE = "pending"           # waits for Apply
+OFFLINE_STATE = "offline"           # loaded without a wheelbase
+SAVED_STATE = "saved"               # saved from the settings shown
+_KEEP = object()                    # _set_active_preset(): as it was
+
+
+@dataclasses.dataclass(frozen=True)
+class _PendingPreset:
+    """A preset placed while every write asks for a password (PENDING):
+    what is needed to tell what became of it once Apply writes, in memory
+    only. Its values as stored (a copy), the entries left out when it was
+    read, and the facts of placing it (Placed: what was asked for, shown,
+    queued, left out, pending before and after; copies made then). Where:
+    the wheelbase and its slot in its tuning menu then. Dropped as soon as
+    anything could make those facts untrue (see _take_pending_preset())."""
+    path: pathlib.Path
+    name: str
+    values: object          # MappingProxyType of the values as stored
+    ignored: tuple
+    placed: object          # Placed
+    device_path: str
+    slot_key: tuple         # (tuning_mode.advanced, SLOT)
+
+
+@dataclasses.dataclass(frozen=True)
+class _SlotConfirmed:
+    """A preset applied as confirmed in a slot (APPLIED, also with limits),
+    every setting of it used read back and shown as it is: what is needed
+    to tell, on coming back to the slot, whether the wheelbase still holds
+    it as then, from the values read again there. In memory only; dropped
+    as soon as anything could make it untrue (E9-b, see _follow_slot())."""
+    path: pathlib.Path
+    values: object          # MappingProxyType of the values as stored then
+    ignored: frozenset      # the entries of its file left out then
+    read: object            # MappingProxyType: id -> value read back and shown
+    applied: frozenset      # the ids of it used then (supported here)
+    limits: object          # MappingProxyType: id -> (lower, upper, has Auto)
+    state: str              # APPLIED_STATE or LIMITED_STATE
+    adjusted: object        # MappingProxyType: preset_adjusted then
+    device_path: str
+    slot_key: tuple         # (tuning_mode.advanced, SLOT)
+
+
+def _shows_exactly(row, value):
+    """Whether the tile row (SettingTile) can show value as it is; only
+    looked up, nothing is set. A choice it has; 0 of a setting with Auto
+    where the hardware has Auto; else a value within the range its slider
+    has now and in its steps. A value it would cut, put in its steps or
+    not show at all it can't."""
+    setting = row.setting
+    if setting.get("kind") == "choice":
+        return value in row.values
+    if setting.get("auto") and value == 0:
+        return row.has_auto
+    return (row.adj.get_lower() <= value <= row.adj.get_upper()
+            and fit_step(setting, value) == value)
+
+
+def _told(ids, asked, read, always=False):
+    """ids as a message names them: with the value asked for (as written)
+    and the one read back where both are known and differ, e.g.
+    "SHO (40 → 30)"; else the id alone, so no value is made up. always:
+    with both where both are known, also if they are the same, e.g. for
+    a value read back that its tile can't show: "SHO (40 → 40)"."""
+    return tuple(f"{a} ({asked[a]} → {read[a]})" if a in asked
+                 and read.get(a) is not None
+                 and (always or read[a] != asked[a]) else a
+                 for a in ids)
+
+
+def _details(result, foreign, skip_failed=False, uncertain=(), unshown=(),
+             otherwise=(), other_unshown=()):
+    """What else became of the settings of a preset (PresetApply), beyond
+    its outcome: short parts of a sentence, in a fixed order. foreign:
+    settings pending before, not of the preset, whose write failed;
+    uncertain: others written with it, of the preset active before, that
+    weren't read back as written; otherwise: others again, read back as
+    another value. unshown: settings of the preset read back as a value
+    their tile can't show (it shows what was written), other_unshown such
+    others. Settings of the preset as written and read back where these
+    differ, the others as told (_told()). Without a wheelbase only what
+    was left out when it was read: what the controls show of the last
+    wheelbase says nothing about any."""
+    ids = ", ".join
+    parts = []
+    if result.device and result.skipped:
+        parts.append(_("not supported here: {ids}").format(ids=ids(result.skipped)))
+    if result.device and result.adjusted:
+        parts.append(_("adjusted to the wheelbase: {ids}").format(
+            ids=ids(result.adjusted)))
+    if result.ignored:
+        parts.append(_("entries this version can't use: {n}").format(
+            n=len(result.ignored)))
+    if result.device and not result.deferred:
+        for status, text in (
+                (WRITE_FAILED, _("could not write: {ids}")),
+                (MISMATCH, _("read back otherwise: {ids}")),
+                (UNREAD, _("not read back: {ids}")),
+                (UNVERIFIED, _("taken as already set, not checked: {ids}"))):
+            found = result.with_status(status)
+            if status == MISMATCH:      # those not shown: named with them below
+                found = tuple(a for a in found if a not in unshown)
+            if found and not (skip_failed and status == WRITE_FAILED):
+                parts.append(text.format(ids=ids(_told(
+                    found, result.queued, result.readback))))
+        if unshown:
+            parts.append(_("read back as a value that can't be shown here: "
+                           "{ids}").format(ids=ids(_told(
+                               unshown, result.queued, result.readback,
+                               always=True))))
+    if foreign:
+        parts.append(_("other changes could not be written: {ids}").format(
+            ids=ids(foreign)))
+    if uncertain:
+        parts.append(_("other changes not confirmed: {ids}").format(
+            ids=ids(uncertain)))
+    if otherwise:
+        parts.append(_("other changes read back otherwise: {ids}").format(
+            ids=ids(otherwise)))
+    if other_unshown:
+        parts.append(_("other changes read back as a value that can't be shown "
+                       "here: {ids}").format(ids=ids(other_unshown)))
+    if not result.batch_reliable:
+        parts.append(_("the results of the write are not certain"))
+    return parts
+
+
+def _preset_text(name, result, foreign=(), game=None, connected=False,
+                 desktop=False, uncertain=(), unshown=(), otherwise=(),
+                 other_unshown=()):
+    """What became of a preset (PresetApply), as one message, for a preset
+    applied by hand, from the tray or for a game: the same outcome in the
+    same words everywhere. desktop: for a notification of the desktop,
+    whose title tells the game. The rest as _details() takes it."""
+    cls = classify(result)
+    outcome = cls.outcome
+    failed = (result.with_status(WRITE_FAILED)
+              if result.device and not result.deferred else ())
+    partly = outcome == PARTLY and bool(failed)
+    details = _details(result, foreign, skip_failed=partly, uncertain=uncertain,
+                       unshown=unshown, otherwise=otherwise,
+                       other_unshown=other_unshown)
+    wrap = bool(game) and not desktop       # "BeamNG started: ..."
+    if outcome == APPLIED and not cls.limited:
+        wrap = False
+        if desktop:
+            text = _("Preset “{name}” applied.")
+        elif connected:
+            text = _("Wheelbase connected: preset “{name}” for {game} applied")
+        elif game:
+            text = _("{game} started: preset “{name}” applied")
+        else:
+            text = _("Preset “{name}” applied")
+    elif outcome == PENDING:
+        wrap = False
+        if desktop:
+            text = _("Preset “{name}” loaded, but not written: open Understeer "
+                     "and click Apply.")
+        elif connected:
+            text = _("Wheelbase connected: preset “{name}” for {game} loaded — "
+                     "click Apply to write it")
+        elif game:
+            text = _("{game} started: preset “{name}” loaded — click Apply to "
+                     "write it")
+        else:
+            text = _("Preset “{name}” loaded — click Apply to write it")
+    elif outcome == NO_DEVICE:
+        wrap = False
+        if game and desktop:
+            text = _("Preset “{name}” chosen. It is applied as soon as the "
+                     "wheelbase is connected.")
+        elif game:
+            text = _("{game} started: preset “{name}” is applied once the "
+                     "wheelbase is connected")
+        else:
+            text = _("No wheelbase is connected, so preset “{name}” was not "
+                     "written.")
+    elif partly:
         text = _("Preset “{name}” could not be written completely. "
                  "Failed: {names}")
     else:
-        text = no_device
-    return text.format(name=short(name), names=", ".join(failed))
+        text = {
+            APPLIED: _("Preset “{name}” applied with limits."),
+            EMPTY: _("Preset “{name}” not applied: it holds no settings."),
+            NOT_KNOWN: _("Preset “{name}” not applied: this version can use "
+                         "none of its settings."),
+            NONE_APPLICABLE: _("Preset “{name}” not applied: the wheelbase "
+                               "supports none of its settings."),
+            FAILED: _("Preset “{name}” could not be written."),
+            PARTLY: _("Preset “{name}” was not applied completely."),
+            UNCONFIRMED: _("Preset “{name}” is not confirmed by the wheelbase."),
+        }[outcome]
+    text = text.format(name=short(name), game=short(game) if game else "",
+                       names=", ".join(_told(failed, result.queued,
+                                             result.readback)))
+    if wrap:
+        text = (_("Wheelbase connected, {game} runs: {message}") if connected
+                else _("{game} started: {message}")).format(
+                    game=short(game), message=text)
+    if details:
+        if not text.endswith("."):
+            text += "."
+        text += " " + _("Details: {details}.").format(details="; ".join(details))
+    return text
 
 
 class PresetsMixin:
@@ -229,8 +431,11 @@ class PresetsMixin:
             head.append(self._preset_menu(path))
         else:
             head.set_margin_end(36)
-        sub = name_label(Gtk.Label(label=_("Active preset") if active else path.name,
-                                   xalign=0, vexpand=True, valign=Gtk.Align.START))
+        note = self.tray_preset_mark()[1] if active else ""
+        sub = name_label(Gtk.Label(
+            label=(f"{_('Active preset')} · {note}" if note else _("Active preset"))
+            if active else path.name,
+            xalign=0, vexpand=True, valign=Gtk.Align.START))
         sub.add_css_class("dim-label")
         apply_btn = Gtk.Button(label=_("Apply"))
         apply_btn.add_css_class("suggested-action")
@@ -363,11 +568,75 @@ class PresetsMixin:
         """The diff of the active preset if it has unsaved changes, else [].
 
         Only settings stored in the preset count; older presets may hold
-        just a few values."""
+        just a few values. A value its tile showed otherwise when it was
+        applied (e.g. a steering angle cut to the wheelbase) counts as
+        shown then: no change made here."""
         if self.active_preset is None:
             return []
-        diff = self._preset_diff(self.active_values)
+        diff = self._preset_diff(self._preset_reference())
         return diff if any(old is not None for _a, old, _v in diff) else []
+
+    def _preset_reference(self):
+        """The values of the active preset the tiles are compared to: as
+        stored, but as shown where a tile showed another value when the
+        preset was applied. active_values stay as stored, for saving."""
+        reference = {}
+        for attr_id, value in self.active_values.items():
+            asked, shown = self.preset_adjusted.get(attr_id, (None, None))
+            reference[attr_id] = shown if asked == value else value
+        return reference
+
+    def _preset_state_shown(self):
+        """What the active preset is known to be, as shown, None without an
+        active preset. Waiting for Apply ends with _pending_preset_gone()
+        once nothing is pending; this only never shows it waiting while
+        nothing is, changing nothing itself."""
+        if self.active_preset is None:
+            return None
+        if self.preset_state == PENDING_STATE and not self.pending:
+            return UNCONFIRMED_STATE
+        return self.preset_state
+
+    def _preset_mark(self):
+        """(mark, tip) of the active preset next to its name: a sign and
+        what it tells, with {name}; ("", "") once applied as asked for or
+        saved. Apart from "•", which tells unsaved changes."""
+        return {
+            LIMITED_STATE: ("≈", _("Preset “{name}” was applied with limits: "
+                                   "some of its settings are not supported "
+                                   "here or were adjusted.")),
+            UNCONFIRMED_STATE: ("?", _("Preset “{name}” is not confirmed by "
+                                       "the wheelbase.")),
+            PENDING_STATE: ("…", _("Preset “{name}” waits for Apply.")),
+            OFFLINE_STATE: ("○", _("Preset “{name}” was loaded without a "
+                                   "wheelbase: nothing was written.")),
+        }.get(self._preset_state_shown(), ("", ""))
+
+    def tray_preset_mark(self):
+        """(checked, note) of the active preset in the tray menu: checked
+        only once applied as confirmed, note a few words on anything else
+        (or "")."""
+        return {
+            APPLIED_STATE: (True, ""),
+            LIMITED_STATE: (True, _("with limits")),
+            UNCONFIRMED_STATE: (False, _("not confirmed")),
+            PENDING_STATE: (False, _("waiting for Apply")),
+            OFFLINE_STATE: (False, _("not written")),
+        }.get(self._preset_state_shown(), (False, ""))
+
+    def _pending_preset_gone(self):
+        """Nothing waits for Apply any more (written by Apply or with other
+        values, discarded, read again, taken back by hand): a preset that
+        waited for it isn't known to be applied by that, until a result of
+        its own can be told (c5), and doesn't wait again for changes made
+        later. What it was placed as is dropped: Apply takes it before
+        anything is written (_flush_pending()), so nothing pending any more
+        here means thrown away or written without it."""
+        self._pending_preset = None
+        if self.preset_state == PENDING_STATE:
+            self.preset_state = UNCONFIRMED_STATE
+            self._update_preset_indicator()
+            self._rebuild_preset_menu()
 
     def _update_preset_indicator(self):
         if self.active_preset is None:
@@ -376,10 +645,14 @@ class PresetsMixin:
             return
         modified = bool(self._unsaved_preset_changes())
         name = self._active_name()
-        self.preset_label.set_label(f"{name} •" if modified else name)
-        self.preset_button.set_tooltip_text(
+        mark, tip = self._preset_mark()
+        label = f"{name} {mark}" if mark else name
+        self.preset_label.set_label(f"{label} •" if modified else label)
+        tips = [tip.format(name=short(name))] if tip else []
+        tips.append(
             _("Preset “{name}” has unsaved changes").format(name=short(name))
             if modified else _("Apply or save a preset"))
+        self.preset_button.set_tooltip_text("\n".join(tips))
         self.update_action.set_enabled(modified)
 
     def _collect_values(self):
@@ -400,7 +673,18 @@ class PresetsMixin:
         return name, {k: v for k, v in sharing.clean_values(values).items()
                       if k in self.rows}
 
-    def _follow_slot(self):
+    def _read_preset_parts(self, path):
+        """(name, values, ignored) of a preset file: name and values as
+        _read_preset() gives them; ignored the keys of the entries of its
+        values left out: settings unknown here, invalid values. Not its
+        name or folder, which are no settings. Raises OSError or
+        ValueError."""
+        name, stored = config.read_preset(path)
+        values = {k: v for k, v in sharing.clean_values(stored).items()
+                  if k in self.rows}
+        return name, values, tuple(k for k in stored if k not in values)
+
+    def _follow_slot(self, fresh=False):
         """After the values were read: if the wheelbase is on another slot
         now (chosen here, on the wheelbase or after switching the tuning
         menu), the preset active before stays with the slot it was written
@@ -411,33 +695,212 @@ class PresetsMixin:
 
         Slots are told apart by the mode of the tuning menu too: the
         Standard menu has setups of its own.
+
+        fresh: every value was read again just now (_load_from_device()).
+        Only then a preset applied as confirmed in a slot counts as applied
+        again when coming back to it, if the values read are still what
+        was confirmed then (_still_confirmed(), E9-b); nothing else is
+        read, written or applied for that.
         """
         slot = self.device_values.get("SLOT")
         if slot is None:
+            self._drop_slot_confirmed("the slot couldn't be read")
             return
         key, old = (self.tuning_mode.advanced, slot), self._preset_slot
         if key == old:
+            # The same slot read again: what the active preset is known to
+            # be stays as it is; whether it is still as confirmed, for
+            # coming back here later, is looked at (the file isn't read)
+            info = self._confirmed_here
+            if info is not None and not (fresh and self.active_preset == info.path
+                                         and self._still_confirmed(info, self.active_values)):
+                self._drop_slot_confirmed("read again otherwise")
             return
         self._preset_slot = key
+        info, self._confirmed_here = self._confirmed_here, None
         if old is None:
             return          # the first slot read: the active preset is in it
-        if self.active_preset is not None:
-            self._slot_presets[old] = self.active_preset
-        else:
+        if self.active_preset is None:
             self._slot_presets.pop(old, None)
-        path, name, values = self._slot_presets.get(key), None, {}
+        elif not self._preset_unwritten:
+            self._slot_presets[old] = self.active_preset
+        # else never written there (waited for Apply and was thrown away,
+        # loaded without a wheelbase, chosen before this one got connected):
+        # the slot keeps the preset it had, or none
+        # Kept for coming back only if still what was confirmed in that
+        # slot: from what is known of it, not from the values read now,
+        # which are the new slot's; else none is kept for it
+        if (not self._slot_unsure and info is not None and info.slot_key == old
+                and info.path == self.active_preset == self._slot_presets.get(old)
+                and self.active_values == dict(info.values)
+                and self.preset_state == info.state
+                and self.preset_adjusted == dict(info.adjusted)
+                and info.device_path == self.device_path):
+            self._slot_confirmed[old] = info
+        else:
+            self._slot_confirmed.pop(old, None)
+        path, name, values, ignored = self._slot_presets.get(key), None, {}, ()
         if path is not None:
             try:
-                name, values = self._read_preset(path)
+                name, values, ignored = self._read_preset_parts(path)
             except (OSError, ValueError):
                 log.info("Preset %s of slot %s is gone", path.name, slot or "auto")
                 del self._slot_presets[key]
                 path = None
+        # Looked at once: still as confirmed, or never again
+        info = self._slot_confirmed.pop(key, None)
+        if (fresh and path is not None and info is not None and info.path == path
+                and self._still_confirmed(info, values, ignored)):
+            log.info("Slot %s: preset %s, read as confirmed before", slot or "auto",
+                     path.name)
+            self._set_active_preset(path, values, info.state, dict(info.adjusted))
+            self._confirmed_here = info
+            self._preset_unwritten = False
+            # Applied as confirmed in this slot and read so again (E9-b):
+            # its name, as when it was applied (D2-1); a preset only found
+            # again in its slot, or none, writes nothing (below, P1)
+            self._show_preset_name(name)
+            return
+        if info is not None:
+            log.info("Slot %s: preset %s not read as confirmed before",
+                     slot or "auto", info.path.name)
+        # The values are the slot's now, as read: a preset found here again
+        # isn't known to be applied, so it is neither checked in the tray
+        # nor shown on the display as news (until c5 can tell)
         if path != self.active_preset:
             log.info("Slot %s: preset %s", slot or "auto",
                      path.name if path else "none")
-            self._set_active_preset(path, values)
-        self._show_preset_name(name)        # or clear the display
+            self._set_active_preset(path, values, UNCONFIRMED_STATE)
+        elif path is not None:
+            # The same preset as in the slot before: as stored, read just
+            # now, and nothing of what its tiles showed in that slot
+            self._set_active_preset(path, values, UNCONFIRMED_STATE)
+        self._preset_unwritten = False      # the slot's own preset, or none
+        self._show_preset_name(name, confirmed=False)   # or clear the display
+
+    def _slider_limits(self, ids):
+        """{id: (lower, upper, has Auto)} of the sliders among ids, as they
+        are now: what a value of a preset is cut or fitted to."""
+        limits = {}
+        for attr_id in sorted(ids):
+            row = self.rows.get(attr_id)
+            adj = getattr(row, "adj", None)
+            if adj is not None:
+                limits[attr_id] = (adj.get_lower(), adj.get_upper(), row.has_auto)
+        return limits
+
+    def _slot_confirmation(self, path, values, result, shown, state):
+        """The _SlotConfirmed of a preset just applied as confirmed (result
+        APPLIED, also limited; shown as _show_read_back() gave it), None if
+        not all of it can be told again later: every setting of it used
+        confirmed, read back and shown as it is, of a reliable batch, in a
+        slot and tuning menu known (not switching)."""
+        mode = self.tuning_mode
+        slot = self.device_values.get("SLOT")
+        applied = frozenset(result.applicable)
+        read = {a: shown[a] for a in result.applicable
+                if a in shown and a in result.confirmed}
+        if (not applied or not result.batch_reliable or self.device_path is None
+                or self._slot_unsure or slot is None or mode.switching
+                or self._preset_slot != (mode.advanced, slot)
+                or set(result.confirmed) != applied or set(read) != applied
+                or any(self.device_values.get(a) != v for a, v in read.items())):
+            log.info("Preset %s: not kept as confirmed for this slot",
+                     pathlib.Path(path).name)
+            return None
+        return _SlotConfirmed(
+            path=pathlib.Path(path), values=MappingProxyType(dict(values)),
+            ignored=frozenset(result.ignored), read=MappingProxyType(read),
+            applied=applied, limits=MappingProxyType(self._slider_limits(applied)),
+            state=state, adjusted=MappingProxyType(dict(self.preset_adjusted)),
+            device_path=self.device_path, slot_key=(mode.advanced, slot))
+
+    def _still_confirmed(self, info, values, ignored=None):
+        """Whether the values read just now are still those of the preset
+        confirmed as info (_SlotConfirmed): the same wheelbase, slot and
+        tuning menu (not switching); the preset with the same values (and
+        entries left out, ignored, if its file was read); the same
+        settings of it supported, their sliders with the same limits; each
+        of them read again as then, and shown so. Looks only."""
+        mode = self.tuning_mode
+        if (info is None or self.device_path is None or self._slot_unsure
+                or info.device_path != self.device_path or mode.switching
+                or (mode.advanced, self.device_values.get("SLOT")) != info.slot_key
+                or dict(values) != dict(info.values)
+                or ignored is not None and frozenset(ignored) != info.ignored):
+            return False
+        supported = frozenset(a for a in info.values if a in self.rows
+                              and self.rows[a].row.get_sensitive())
+        return (supported == info.applied
+                and self._slider_limits(info.applied) == dict(info.limits)
+                and all(self.device_values.get(a) == v and self.rows[a].get() == v
+                        for a, v in info.read.items()))
+
+    def _slot_touched(self, attr_id):
+        """attr_id changed, here (_queue()) or on the wheelbase: a setting
+        of the preset confirmed in this slot isn't known to be as confirmed
+        any more, also if it comes back. Others' settings change nothing."""
+        info = self._confirmed_here
+        if info is not None and attr_id in info.values:
+            self._drop_slot_confirmed(f"{attr_id} changed")
+
+    def _drop_slot_confirmed(self, why, every=False):
+        """The preset confirmed in this slot isn't known to be so any more
+        (why, for the log); every: nor those kept for the other slots."""
+        if self._confirmed_here is not None:
+            log.info("Preset %s: %s, not known as confirmed in this slot any more",
+                     self._confirmed_here.path.name, why)
+            self._confirmed_here = None
+        if every and self._slot_confirmed:
+            log.info("%s: no preset known as confirmed in a slot any more",
+                     why[:1].upper() + why[1:])
+            self._slot_confirmed = {}
+
+    def _slot_write_failed(self):
+        """Writing the slot reported a failure, but it may have switched all
+        the same (device._Write): which slot is written to isn't known until
+        _load_from_device() reads it again. Until then no preset is kept or
+        told as confirmed in a slot (E9-b); none known so before is any
+        more. The presets of the slots stay; nothing is read or written."""
+        self._slot_unsure = True
+        self._drop_slot_confirmed("the slot may have switched", every=True)
+
+    def _preset_file_written(self, path, values):
+        """The file of preset path was written here with values (saved,
+        overwritten, imported, put back): a confirmation of it, here or for
+        another slot, holds only for those values, and only if its file
+        had no entries left out then (they may be gone now)."""
+        path = pathlib.Path(path)
+
+        def holds(info):
+            return (info.path != path or dict(info.values) == dict(values)
+                    and not info.ignored)
+        if self._confirmed_here is not None and not holds(self._confirmed_here):
+            self._drop_slot_confirmed("its file written with other values")
+        self._slot_confirmed = {k: i for k, i in self._slot_confirmed.items()
+                                if holds(i)}
+
+    def _device_changed(self):
+        """A wheelbase was seen to be connected, disconnected or replaced
+        (_detect_device()), before the values of the one found are read:
+        nothing known of the one before holds for it. The slots and their
+        presets are forgotten; the active preset stays chosen, but isn't
+        known to be applied (nor waiting) any more, nor to be in a slot,
+        and what its tiles showed on the wheelbase before is no reference
+        for its changes any more. Nothing is written, read or shown."""
+        if self._slot_presets or self._preset_slot is not None:
+            log.info("Wheelbase changed: the presets of its slots are forgotten")
+        self._slot_presets, self._preset_slot = {}, None
+        self._slot_confirmed, self._confirmed_here = {}, None   # E9-b
+        self._slot_unsure = True            # its slot not read yet
+        self._pending_preset = None         # placed for the one before
+        if self.active_preset is None:
+            return
+        self._preset_unwritten = True
+        self.preset_adjusted = {}
+        if self.preset_state in (APPLIED_STATE, LIMITED_STATE, PENDING_STATE):
+            self.preset_state = UNCONFIRMED_STATE
+        self._presets_changed()
 
     def _remove_preset_from_slot(self):
         """Take the active preset out of the slot: no preset is active any
@@ -452,14 +915,37 @@ class PresetsMixin:
                  "unknown" if slot is None else slot or "auto")
         if self._preset_slot is not None:
             self._slot_presets.pop(self._preset_slot, None)
+            self._slot_confirmed.pop(self._preset_slot, None)
+        self._confirmed_here = None
         self._set_active_preset(None, {})
         self._show_preset_name(None)
         self._notify(_("“{name}” removed from the slot, its values stay").format(
             name=short(name)))
 
-    def _set_active_preset(self, path, values):
-        self.active_preset = pathlib.Path(path) if path else None
+    def _set_active_preset(self, path, values, state=_KEEP, adjusted=None):
+        """Make path the active preset, with the values stored in it. state:
+        what it is known to be (preset_state); left out, as it was for the
+        same preset, else saved, a preset chosen without applying it.
+        adjusted: {attr id: (value asked for, value shown)} of tiles that
+        showed another value when it was applied."""
+        path = pathlib.Path(path) if path else None
+        if path != self.active_preset:
+            self._preset_unwritten = False  # another preset: see the callers
+        ctx = self._pending_preset
+        if ctx is not None and (path != ctx.path or dict(values) != dict(ctx.values)):
+            self._pending_preset = None     # not what waits for Apply any more
+        info = self._confirmed_here
+        if info is not None and (path != info.path or dict(values) != dict(info.values)):
+            self._drop_slot_confirmed("another preset or other values")
+        if state is _KEEP:
+            same = path == self.active_preset
+            state = self.preset_state if same else SAVED_STATE
+            if adjusted is None and same and dict(values) == self.active_values:
+                adjusted = self.preset_adjusted     # the same preset as it was
+        self.active_preset = path
         self.active_values = dict(values)
+        self.preset_state = state if path is not None else None
+        self.preset_adjusted = dict(adjusted or {})
         self._presets_changed()
 
     def _apply_preset(self, path, game=None, connected=False):
@@ -467,7 +953,7 @@ class PresetsMixin:
         wheelbase just got connected while the game runs."""
         path = pathlib.Path(path)
         try:
-            name, values = self._read_preset(path)
+            name, values, ignored = self._read_preset_parts(path)
         except (OSError, ValueError) as e:
             if self._in_background:
                 self.show_again()           # from the tray: show the error
@@ -476,44 +962,360 @@ class PresetsMixin:
         log.info("Applying preset %s (%s)%s: %s", name, path.name,
                  f" for {game}" if game else "",
                  " ".join(f"{a}={v}" for a, v in values.items()))
-        self.active_preset, self.active_values = path, dict(values)
-        self._rebuild_preset_menu()
-        self._rebuild_presets_list()
-        if game and connected:
-            outcome, failed = self._apply_values(
-                values,
-                _("Wheelbase connected: preset “{name}” for {game} applied")
-                .format(game=short(game), name=short(name)),
-                _("Wheelbase connected: preset “{name}” for {game} loaded — "
-                  "click Apply to write it").format(game=short(game), name=short(name)))
-            self._notify_game_preset(game, name, outcome, failed, connected)
-        elif game:
-            # Without a wheelbase, it is written once one is connected
-            # (_apply_running_game_preset).
-            outcome, failed = self._apply_values(
-                values,
-                _("{game} started: preset “{name}” applied").format(
-                    game=short(game), name=short(name)) if self.device_path else
-                _("{game} started: preset “{name}” is applied once the "
-                  "wheelbase is connected").format(game=short(game), name=short(name)),
-                _("{game} started: preset “{name}” loaded — click Apply to "
-                  "write it").format(game=short(game), name=short(name)))
-            self._notify_game_preset(game, name, outcome, failed)
+        result, placed, written = self._apply_preset_values(values, ignored)
+        self._finish_preset(path, name, values, result, placed, written,
+                            game, connected)
+
+    def _apply_preset_values(self, values, ignored=()):
+        """Show and write the values of a preset as _apply_values() does,
+        with the same writes, reads and pending changes; tells nothing.
+        Returns (PresetApply, Placed, Written or None): what became of the
+        values of the preset, and the facts it was told from. Only what
+        _place_values() queued is the preset's: other changes pending
+        before may be written with it, they count for none of its
+        settings."""
+        self._pending_preset = None     # another preset: none placed before
+        placed = self._place_values(values)
+        device = bool(self.device_path)
+        written = None
+        if device and self.writable:
+            written = self._write_pending()
+            if written is not None:
+                self._update_pending_bar()
+        elif device:
+            self._update_pending_bar()
+        result = self._preset_result(
+            values, ignored, placed, written,
+            deferred=device and not self.writable and bool(placed.queued))
+        return result, placed, written
+
+    def _preset_result(self, values, ignored, placed, written, deferred):
+        """The PresetApply of values placed as placed (Placed) and written
+        as written (Written, None if nothing was written), None if those
+        facts don't fit together. Only what _place_values() queued is the
+        preset's, matched by the exact paths written (Written). deferred:
+        its settings wait for Apply."""
+        device = bool(self.device_path)
+        own = dict(placed.queued)
+        ok, failed, readback = (), (), {}
+        if written is not None:
+            ok = tuple(a for a in own if a in written.ok)
+            failed = tuple(a for a in own if a in written.failed_ids)
+            readback = {a: written.readback[a] for a in own
+                        if a in written.readback}
+        try:
+            return PresetApply(
+                requested=values, ignored=ignored, skipped=tuple(placed.skipped),
+                adjusted=placed.adjusted, queued=own, written=ok, failed=failed,
+                readback=readback, device=device, deferred=deferred,
+                # The value known for the wheelbase matched, but it isn't
+                # known to be the wheelbase's now: not written, not confirmed
+                assumed=placed.left_out,
+                # A failed path that is none written: no result of this
+                # batch can be told for certain, whatever was read back
+                batch_reliable=written is None or not written.unmatched)
+        except ValueError:
+            # Facts that don't fit together: a bug. What was written stays
+            # written; _finish_preset() tells that nothing is confirmed.
+            log.exception("What became of the values of a preset can't be told")
+            log.warning("Their facts: requested %s, ignored %s, skipped %s, "
+                        "shown %s, queued %s, left out %s, written %s",
+                        dict(values), ignored, dict(placed.skipped),
+                        dict(placed.shown), own, placed.left_out, written)
+            return None
+
+    def _finish_preset(self, path, name, values, result, placed, written,
+                       game=None, connected=False, show_name=True):
+        """After the values of a preset were applied (_apply_preset_values()):
+        the active preset and what it is known to be, Undo, the display and
+        the messages, all as classify() tells the result. Returns that
+        Classification, None if result is None (it couldn't be told).
+        show_name False: written by Apply later (_finish_pending_preset()),
+        then the display is left as it is, also when applied."""
+        # Whatever it was, a preset was applied in this slot: the one
+        # confirmed here before isn't known to be so any more; only one
+        # applied as confirmed now is (E9-b, below)
+        self._drop_slot_confirmed("another application")
+        if result is None:
+            self._finish_untold(name, written, game, connected)
+            return None
+        cls = classify(result)
+        outcome = cls.outcome
+        own = set(placed.queued)
+        foreign = (tuple(a for a in written.failed_ids if a not in own)
+                   if written is not None else ())
+        unreliable = written is not None and bool(written.unmatched)
+        uncertain = ()
+        log.info("Preset %s: %s%s, confirmed: %s%s", path.name, outcome,
+                 " (limited)" if cls.limited else "",
+                 " ".join(result.confirmed) or "none",
+                 "; write results not certain" if unreliable else "")
+        # The tiles of what was written show what was read back, where they
+        # can as it is: the wheelbase's values, of the preset or not. That
+        # confirms nothing and changes nothing of the result told above.
+        shown, unshown = (self._show_read_back(written, tuple(written.paths))
+                          if written is not None else ({}, {}))
+        state = {APPLIED: LIMITED_STATE if cls.limited else APPLIED_STATE,
+                 UNCONFIRMED: UNCONFIRMED_STATE, PENDING: PENDING_STATE,
+                 NO_DEVICE: OFFLINE_STATE}.get(outcome)
+        if outcome == PARTLY and result.confirmed:
+            state = UNCONFIRMED_STATE       # some of it confirmed, not all
+        if state is not None:
+            adjusted = {a: (values[a], v) for a, v in result.adjusted.items()}
+            # A tile of it showing the value read back: compared to that,
+            # so that only a change by hand counts as one ("•"); whether
+            # it was applied stays with the state, the mark and the message
+            for attr_id in placed.queued:
+                if attr_id not in shown:
+                    continue                # shows what was written, as before
+                if shown[attr_id] == values[attr_id]:
+                    adjusted.pop(attr_id, None)
+                else:
+                    adjusted[attr_id] = (values[attr_id], shown[attr_id])
+            self._set_active_preset(path, values, state, adjusted)
+            # Waiting for Apply or loaded without a wheelbase: nothing of it
+            # written (NF-2, E10); else written, whatever its result
+            self._preset_unwritten = state in (PENDING_STATE, OFFLINE_STATE)
+            if state == PENDING_STATE:
+                # What it was placed as, for Apply (_take_pending_preset())
+                self._pending_preset = _PendingPreset(
+                    path=pathlib.Path(path), name=name,
+                    values=MappingProxyType(dict(values)),
+                    ignored=tuple(result.ignored), placed=placed,
+                    device_path=self.device_path,
+                    slot_key=(self.tuning_mode.advanced,
+                              self.device_values.get("SLOT")))
+            if outcome == APPLIED and written is not None:
+                # For coming back to this slot (E9-b)
+                self._confirmed_here = self._slot_confirmation(
+                    path, values, result, shown, state)
         else:
-            outcome, failed = self._apply_values(
-                values, _("Preset “{name}” applied").format(name=short(name)),
-                _("Preset “{name}” loaded — click Apply to write it").format(
-                    name=short(name)))
-            if self._in_background:         # chosen in the tray menu
-                self._notify_tray_preset(name, outcome, failed)
-        if outcome == "written":
-            self._show_preset_name(name)    # by hand or for a game
-        if outcome in ("written", "no device"):
-            # The preset is what the tiles compare to from now on: nothing
-            # is marked as changed, and Undo goes back to the preset. Not
-            # while it waits for Apply: Discard goes back to the wheelbase.
+            # Nothing of it applied: the preset active before stays. It
+            # isn't known to be applied any more where a setting of it was
+            # written with this and not read back as written, or where the
+            # results of the batch can't be told apart; a write of other
+            # settings, or one read back as written, changes nothing of it
+            # ("•" tells a value that differs from it).
+            uncertain = self._unconfirmed_of_active(written)
+            if ((uncertain or unreliable)
+                    and self.preset_state in (APPLIED_STATE, LIMITED_STATE)):
+                self.preset_state = UNCONFIRMED_STATE
+            self._presets_changed()
+            uncertain = tuple(a for a in uncertain
+                              if a not in own and a not in foreign)
+        if outcome == NO_DEVICE:
+            # Without a wheelbase the preset is what the tiles compare to and
+            # what Undo goes back to, as before: there is nothing to read
             for row in self.rows.values():
                 row.set_baseline(row.get())
+        else:
+            # Undo goes back to what is confirmed only, nothing else, and
+            # only where the tile shows the value read back
+            for attr_id in result.confirmed:
+                if attr_id in shown:
+                    self.rows[attr_id].set_baseline(shown[attr_id])
+        if outcome == APPLIED and show_name:
+            self._show_preset_name(name)    # by hand or for a game, not by Apply
+        # Other settings written with it: as written and read back
+        asked = ({a: written.writes[p] for a, p in written.paths.items()}
+                 if written is not None else {})
+        read = written.readback if written is not None else {}
+        others = tuple(a for a in asked if a not in own)
+        otherwise = tuple(a for a in others if a not in foreign
+                          and a not in uncertain and a not in unshown
+                          and read.get(a) is not None and read[a] != asked[a])
+        how = dict(foreign=_told(foreign, asked, read),
+                   uncertain=_told(uncertain, asked, read),
+                   unshown=tuple(a for a in placed.queued if a in unshown),
+                   otherwise=_told(otherwise, asked, read),
+                   other_unshown=_told(tuple(a for a in others if a in unshown),
+                                       asked, read, always=True))
+        # Others not shown that were read back otherwise: not confirmed
+        # either, whatever the tile shows (the preset's own: in outcome)
+        deviates = any(a in unshown and unshown[a] != asked[a] for a in others)
+        text = _preset_text(name, result, game=game, connected=connected, **how)
+        if written is not None and written.failed:
+            self._report_written(written, text)
+        else:
+            # "In sync with device" only stays where nothing tells otherwise
+            if (outcome in (UNCONFIRMED, PARTLY) or uncertain or otherwise
+                    or deviates or unreliable):
+                self._set_status(_("Not confirmed by the wheelbase"))
+            elif unshown:
+                self._set_status(_("Some values of the wheelbase can't be "
+                                   "shown here"))
+            self._notify(text)
+        desktop = _preset_text(name, result, game=game, connected=connected,
+                               desktop=True, **how)
+        if game:
+            self._notify_game_preset(game, name, outcome, desktop, connected)
+        elif self._in_background:           # chosen in the tray menu
+            self._notify_tray_preset(name, outcome, desktop)
+        return cls
+
+    def _show_read_back(self, written, ids):
+        """The tiles of ids, written in written (Written), set to the value
+        read back, silently: nothing is queued, written or read by that,
+        and nothing confirmed. Only where a tile, shown and not greyed out,
+        can show that value as it is (_shows_exactly()); else it keeps what
+        it showed. Returns (shown, unshown), both {id: value read back}:
+        shown where the tile shows that value now (also if it did before),
+        unshown where it doesn't: no tile, greyed out, a value it can't
+        show, or one it took otherwise after all. Ids not read back (None)
+        are in neither."""
+        shown, unshown, moved = {}, {}, []
+        for attr_id in ids:
+            read = written.readback.get(attr_id)
+            if read is None:
+                continue
+            row = self.rows.get(attr_id)
+            if row is None or not row.row.get_sensitive():
+                unshown[attr_id] = read
+                continue
+            before = row.get()
+            if read == before:
+                shown[attr_id] = read       # shown as it is: nothing set
+                continue
+            if not _shows_exactly(row, read):
+                unshown[attr_id] = read
+                continue
+            row.set(read, silent=True)
+            if row.get() != read:
+                # Looked up as one it shows, shown otherwise after all:
+                # back to what it showed, the tiles only
+                taken = row.get()
+                row.set(before, silent=True)
+                if row.get() == before:
+                    log.warning("Tile %s took %s for %s read back; shows "
+                                "%s again", attr_id, taken, read, before)
+                else:
+                    log.warning("Tile %s shows %s: neither %s read back "
+                                "nor %s shown before", attr_id, row.get(),
+                                read, before)
+                unshown[attr_id] = read
+                continue
+            moved.append(f"{attr_id}={read}")
+            shown[attr_id] = read
+        if moved or unshown:
+            log.info("Tiles set to the values read back: %s; not shown as read "
+                     "back: %s", " ".join(moved) or "none",
+                     " ".join(f"{a}={v}" for a, v in unshown.items()) or "none")
+        return shown, unshown
+
+    def _pending_preset_touched(self, attr_id):
+        """attr_id is queued (or taken out) after the pending preset was
+        placed (_queue(), not while it is placed: it isn't there yet). A
+        setting of it, also one left out as there already: what Apply
+        writes of it isn't what it was placed as any more, even if the same
+        value comes back. Others' settings change nothing of it."""
+        ctx = self._pending_preset
+        if ctx is not None and attr_id in ctx.placed.shown:
+            log.info("Preset %s: %s changed while waiting for Apply, its result "
+                     "won't be told", ctx.path.name, attr_id)
+            self._pending_preset = None
+
+    def _pending_preset_valid(self, ctx):
+        """Whether what Apply would write now is still what the pending
+        preset ctx (_PendingPreset) was placed as; looks only, keeps it as
+        it is. Still the active preset, waiting, with the same values; the
+        same wheelbase, slot and tuning menu (not switching), still without
+        write access; each of its queued values still pending as queued.
+        A change seen meanwhile (one of its settings, the wheelbase, the
+        tuning menu) dropped it already: equal again isn't enough."""
+        mode = self.tuning_mode
+        return (ctx is not None and self.active_preset == ctx.path
+                and self.preset_state == PENDING_STATE
+                and self.active_values == dict(ctx.values)
+                and self.device_path is not None
+                and self.device_path == ctx.device_path and not self.writable
+                and not mode.switching
+                and (mode.advanced, self.device_values.get("SLOT")) == ctx.slot_key
+                and all(attr_id in self.pending and self.pending[attr_id] == value
+                        for attr_id, value in ctx.placed.queued.items()))
+
+    def _drop_pending_preset(self, why):
+        """Something seen that makes what a waiting preset was placed as
+        untrue (why, for the log), however it looks later: dropped."""
+        if self._pending_preset is not None:
+            log.info("Preset %s: %s while waiting for Apply, its result won't "
+                     "be told", self._pending_preset.path.name, why)
+            self._pending_preset = None
+
+    def _take_pending_preset(self):
+        """Before Apply writes (_flush_pending()): the pending preset if
+        what is written still is what it was placed as
+        (_pending_preset_valid()), else None; none is kept either way."""
+        ctx, self._pending_preset = self._pending_preset, None
+        if ctx is None:
+            return None
+        if not self._pending_preset_valid(ctx):
+            log.info("Preset %s: not what was placed any more, its result "
+                     "won't be told", ctx.path.name)
+            return None
+        return ctx
+
+    def _finish_pending_preset(self, ctx, written):
+        """After Apply wrote what the pending preset ctx (_PendingPreset)
+        was placed as, with written (Written) the facts of that write: what
+        became of it, told as for a preset applied right away, from the
+        facts of then and of this write; the display is left as it is
+        (C5-1). Nothing else is written, read or placed."""
+        result = self._preset_result(ctx.values, ctx.ignored, ctx.placed,
+                                     written, deferred=False)
+        cls = self._finish_preset(ctx.path, ctx.name, ctx.values, result,
+                                  ctx.placed, written, None, False,
+                                  show_name=False)
+        if cls is None or cls.outcome != APPLIED:
+            # Only applied as confirmed (also with limits) is it known to be
+            # in this slot now; else it stays out of it, the slot keeps the
+            # preset it had (R3)
+            self._preset_unwritten = True
+        return cls
+
+    def _unconfirmed_of_active(self, written):
+        """The settings of the active preset written in written (Written)
+        that weren't read back as written: failed, not read back, or read
+        back as another value. In the order written."""
+        if written is None:
+            return ()
+        return tuple(
+            a for a, p in written.paths.items() if a in self.active_values
+            and (a in written.failed_ids or written.readback.get(a) is None
+                 or written.readback[a] != written.writes[p]))
+
+    def _finish_untold(self, name, written, game, connected):
+        """What became of the values of a preset couldn't be told (see
+        _apply_preset_values()): what was written stays as it is, nothing
+        of it counts as applied, the preset active before stays but isn't
+        confirmed (nor waiting) any more, and that is told, with what is
+        known of failed writes and a way to report it."""
+        if self.preset_state in (APPLIED_STATE, LIMITED_STATE, PENDING_STATE):
+            self.preset_state = UNCONFIRMED_STATE
+        self._presets_changed()
+        text = _("Preset “{name}”: what became of it could not be told for "
+                 "certain.").format(name=short(name))
+        parts = []
+        if written is not None and written.failed_ids:
+            parts.append(_("could not write: {ids}").format(
+                ids=", ".join(written.failed_ids)))
+        if written is not None and written.unmatched:
+            parts.append(_("the results of the write are not certain"))
+        if parts:
+            text += " " + _("Details: {details}.").format(details="; ".join(parts))
+        desktop = text
+        if game:
+            text = (_("Wheelbase connected, {game} runs: {message}") if connected
+                    else _("{game} started: {message}")).format(
+                        game=short(game), message=text)
+        if written is not None and written.failed:
+            self._report_written(written, text)
+        else:
+            self._set_status(_("Not confirmed by the wheelbase"))
+            self._notify_report(text)
+        if game:
+            self._notify_game_preset(game, name, "untold", desktop, connected)
+        elif self._in_background:
+            self._notify_tray_preset(name, "untold", desktop)
 
     def apply_from_tray(self, path):
         """A preset chosen in the tray menu. Unsaved changes of the active
@@ -523,14 +1325,11 @@ class PresetsMixin:
             self.show_again()
         self._ask_apply_preset(path)
 
-    def _notify_tray_preset(self, name, outcome, failed):
+    def _notify_tray_preset(self, name, outcome, text):
         """While the window is closed, the only sign of what became of a
-        preset chosen in the tray menu."""
+        preset chosen in the tray menu; text: as _preset_text() tells it."""
         log.info("Notification for the tray: preset %s %s", name, outcome)
-        self._desktop_notify("tray-preset", "Understeer", _outcome_text(
-            name, outcome, failed,
-            _("No wheelbase is connected, so preset “{name}” was not "
-              "written.")))
+        self._desktop_notify("tray-preset", "Understeer", text)
 
     def _show_preset(self, path):
         """The values of a preset, by tab, without applying it; those that
@@ -610,10 +1409,11 @@ class PresetsMixin:
                 return True
         return False
 
-    def _notify_game_preset(self, game, name, outcome, failed, connected=False):
+    def _notify_game_preset(self, game, name, outcome, text, connected=False):
         """While the window is closed, tell with a notification of the
         desktop what became of the preset of a game that started, or that
-        runs while the wheelbase got connected."""
+        runs while the wheelbase got connected; text: as _preset_text()
+        tells it."""
         if not self._in_background or not config.get_setting(
                 "game_notifications", True):
             return
@@ -621,10 +1421,7 @@ class PresetsMixin:
                  else _("{game} started")).format(game=short(game))
         log.info("Notification for %s: preset %s %s%s", game, name, outcome,
                  " after connecting" if connected else "")
-        self._desktop_notify("game-preset", title, _outcome_text(
-            name, outcome, failed,
-            _("Preset “{name}” chosen. It is applied as soon as the "
-              "wheelbase is connected.")))
+        self._desktop_notify("game-preset", title, text)
 
     def _show_changes(self, dialog, diff):
         """Show diff in an Adw.AlertDialog, wide enough for its columns."""
@@ -936,8 +1733,19 @@ class PresetsMixin:
         except OSError as e:
             self._error(_("Could not save preset"), str(e))
             return False
-        self._set_active_preset(path, values)
+        self._preset_file_written(path, values)
+        self._set_active_preset(path, values, *self._saved_state(path, values))
         return True
+
+    def _saved_state(self, path, values):
+        """(state, adjusted) of the preset path once values are stored in
+        it: as before if it is the active preset and they are the values it
+        held, every one the same; else saved (without a wheelbase: loaded
+        offline), as storing applies nothing."""
+        if (pathlib.Path(path) == self.active_preset
+                and dict(values) == self.active_values):
+            return self.preset_state, dict(self.preset_adjusted)
+        return (SAVED_STATE if self.device_path else OFFLINE_STATE), {}
 
     def _confirm_overwrite(self, path, new_name=None, folder=config.KEEP):
         """Ask before replacing a preset file with the current settings,
@@ -1044,6 +1852,7 @@ class PresetsMixin:
             except OSError as e:
                 self._error(_("Could not save preset"), str(e))
                 return
+            self._preset_file_written(path, old_values)
             self._set_active_preset(path, old_values)
 
         self._notify(_("Preset “{name}” saved").format(name=short(name)),
@@ -1387,7 +2196,13 @@ class PresetsMixin:
             return False
         log.info("Preset %r imported as %s: %s", name, path.name,
                  " ".join(f"{a}={v}" for a, v in values.items()))
+        self._preset_file_written(path, values)
         if self.active_preset == path:
+            # Other values in it: not what was applied, if it was
+            self.preset_state, self.preset_adjusted = self._saved_state(path, values)
+            ctx = self._pending_preset
+            if ctx is not None and dict(values) != dict(ctx.values):
+                self._pending_preset = None     # not what waits for Apply
             self.active_values = dict(values)
         return True
 
@@ -1429,8 +2244,21 @@ class PresetsMixin:
         log.info("Preset %s renamed to %r (%s)", path.name, new_name, new_path.name)
         if self.active_preset == path:
             self.active_preset = new_path
+        ctx = self._pending_preset
+        if ctx is not None and ctx.path == path:
+            # The same values under another name: what Apply writes is still
+            # what it was placed as (C5-6)
+            self._pending_preset = dataclasses.replace(ctx, path=new_path,
+                                                       name=new_name)
         self._slot_presets = {k: new_path if p == path else p
                               for k, p in self._slot_presets.items()}
+        # The same values under another name: still as confirmed (E9-b)
+        if self._confirmed_here is not None and self._confirmed_here.path == path:
+            self._confirmed_here = dataclasses.replace(self._confirmed_here,
+                                                       path=new_path)
+        self._slot_confirmed = {
+            k: dataclasses.replace(i, path=new_path) if i.path == path else i
+            for k, i in self._slot_confirmed.items()}
         self.games_page.games = config.load_games()
         self._presets_changed()
         self._notify(_("Preset renamed to “{name}”").format(name=short(new_name)))
@@ -1466,8 +2294,15 @@ class PresetsMixin:
             files.add(pathlib.Path(path).name)
             if self.active_preset == pathlib.Path(path):
                 self.active_preset, self.active_values = None, {}
+                self._pending_preset = None
+                self.preset_state, self.preset_adjusted = None, {}
             self._slot_presets = {k: p for k, p in self._slot_presets.items()
                                   if p != pathlib.Path(path)}
+            if (self._confirmed_here is not None
+                    and self._confirmed_here.path == pathlib.Path(path)):
+                self._drop_slot_confirmed("deleted")
+            self._slot_confirmed = {k: i for k, i in self._slot_confirmed.items()
+                                    if i.path != pathlib.Path(path)}
         if not items:
             return
         if folder is not None and len(items) == len(paths):

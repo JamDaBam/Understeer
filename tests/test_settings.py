@@ -82,3 +82,37 @@ def test_changes_in_settings_order():
 ])
 def test_fit_step(attr, value, kept):
     assert settings.fit_step(settings.SETTINGS_BY_ID[attr], value) == kept
+
+
+# Where SettingTile.set() put a slider before slider_position() existed:
+#   auto = bool(setting.get("auto")) and value == 0
+#   position = upper if auto else fit_step(setting, value)
+# GTK keeps the position within the slider's range afterwards; that is
+# not part of slider_position(), so a position may lie outside it.
+@pytest.mark.parametrize("attr, value, upper, expected", [
+    ("SEN", 900, 2520, (False, 900)),           # valid, unchanged
+    ("SEN", 90, 2520, (False, 90)),             # lowest
+    ("SEN", 2520, 2520, (False, 2520)),         # highest
+    ("SEN", 2356, 2520, (False, 2350)),         # in steps of ten
+    ("SEN", 1080, 900, (False, 1080)),          # above the wheelbase: GTK cuts
+    ("SEN", 540, 900, (False, 540)),            # below it
+    ("SEN", 0, 2520, (True, 2520)),             # Auto: the end of the slider
+    ("SEN", 0, 900, (True, 900)),               # ... of this wheelbase
+    ("SHO", 35, 100, (False, 30)),
+    ("SHO", 0, 100, (False, 0)),                # 0 is Auto only with "auto"
+    ("FF", 73, 100, (False, 73)),
+    ("DRI", -3, 3, (False, -3)),
+    ("DRI", -5, 3, (False, -5)),
+], ids=lambda v: str(v))
+def test_slider_position(attr, value, upper, expected):
+    assert settings.slider_position(SETTINGS_BY_ID[attr], value, upper) == expected
+
+
+@pytest.mark.parametrize("s", [s for s in SETTINGS if s.get("kind") != "choice"],
+                         ids=lambda s: s["id"])
+def test_slider_position_as_before(s):
+    """For every slider and value in its range: what set() did before."""
+    for value in range(s["lo"], s["hi"] + 1):
+        auto = bool(s.get("auto")) and value == 0
+        before = s["hi"] if auto else settings.fit_step(s, value)
+        assert settings.slider_position(s, value, s["hi"]) == (auto, before)
