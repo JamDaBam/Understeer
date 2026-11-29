@@ -155,6 +155,20 @@ def fit_step(setting, value):
     return value - value % step
 
 
+def slider_position(setting, value, upper):
+    """Where a tile's slider is put for value (SettingTile.set()), with
+    upper the largest value the slider has now: (auto, position).
+
+    auto: value is Auto (0 of a setting with "auto"); the slider then
+    goes to its end, upper. Else the position is value in the steps of
+    the setting (fit_step). The slider's Gtk.Adjustment still keeps the
+    position within its range itself; that is left to GTK and not done
+    here, so position can lie outside the slider's range. Whether the tile
+    shows Auto or that end depends on whether the hardware has Auto."""
+    auto = bool(setting.get("auto")) and value == 0
+    return auto, (upper if auto else fit_step(setting, value))
+
+
 def format_value(setting, v):
     """Human-readable value, e.g. "900°", "70 %", "Peak"."""
     if setting.get("kind") == "choice":

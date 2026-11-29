@@ -1668,7 +1668,7 @@ msgid "Show Preset Name on Wheel Display"
 msgstr ""
 
 #: understeer/ui/preferences.py:253
-msgid "After a preset has been written, also when a game starts, its first three characters that the display can show appear on it, e.g. “Ral” for “Rally 1”. After switching slots it shows the preset of the new slot, or is cleared. A game that uses the display replaces the name."
+msgid "After a preset has been written, also when a game starts, its first three characters that the display can show appear on it, e.g. “Ral” for “Rally 1”. When switching slots, the preset name is only updated if the preset application is confirmed. A game that uses the display replaces the name."
 msgstr ""
 
 #: understeer/ui/preferences.py:277
@@ -3221,4 +3221,136 @@ msgstr ""
 
 #: understeer/ui/window.py:1681
 msgid "Could not reset the tuning slots"
+msgstr ""
+
+#: understeer/ui/presets.py:45
+msgid "not supported here: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:47
+msgid "adjusted to the wheelbase: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:50
+msgid "entries this version can't use: {n}"
+msgstr ""
+
+#: understeer/ui/presets.py:54
+msgid "could not write: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:55
+msgid "read back otherwise: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:56
+msgid "not read back: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:57
+msgid "taken as already set, not checked: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:62
+msgid "other changes could not be written: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:65
+msgid "the results of the write are not certain"
+msgstr ""
+
+#: understeer/ui/presets.py:121
+msgid "Preset “{name}” applied with limits."
+msgstr ""
+
+#: understeer/ui/presets.py:122
+msgid "Preset “{name}” not applied: it holds no settings."
+msgstr ""
+
+#: understeer/ui/presets.py:123
+msgid "Preset “{name}” not applied: this version can use none of its settings."
+msgstr ""
+
+#: understeer/ui/presets.py:125
+msgid "Preset “{name}” not applied: the wheelbase supports none of its settings."
+msgstr ""
+
+#: understeer/ui/presets.py:127
+msgid "Preset “{name}” could not be written."
+msgstr ""
+
+#: understeer/ui/presets.py:128
+msgid "Preset “{name}” was not applied completely."
+msgstr ""
+
+#: understeer/ui/presets.py:129
+msgid "Preset “{name}” is not confirmed by the wheelbase."
+msgstr ""
+
+#: understeer/ui/presets.py:134
+msgid "Wheelbase connected, {game} runs: {message}"
+msgstr ""
+
+#: understeer/ui/presets.py:135
+msgid "{game} started: {message}"
+msgstr ""
+
+#: understeer/ui/presets.py:140
+msgid "Details: {details}."
+msgstr ""
+
+#: understeer/ui/presets.py:510
+msgid "Preset “{name}” was applied with limits: some of its settings are not supported here or were adjusted."
+msgstr ""
+
+#: understeer/ui/presets.py:515
+msgid "Preset “{name}” waits for Apply."
+msgstr ""
+
+#: understeer/ui/presets.py:516
+msgid "Preset “{name}” was loaded without a wheelbase: nothing was written."
+msgstr ""
+
+#: understeer/ui/presets.py:526
+msgid "with limits"
+msgstr ""
+
+#: understeer/ui/presets.py:527
+msgid "not confirmed"
+msgstr ""
+
+#: understeer/ui/presets.py:528
+msgid "waiting for Apply"
+msgstr ""
+
+#: understeer/ui/presets.py:529
+msgid "not written"
+msgstr ""
+
+#: understeer/ui/presets.py:769
+msgid "Not confirmed by the wheelbase"
+msgstr ""
+
+#: understeer/ui/presets.py:67
+msgid "other changes not confirmed: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:830
+msgid "Preset “{name}”: what became of it could not be told for certain."
+msgstr ""
+
+#: understeer/ui/presets.py:96
+msgid "read back as a value that can't be shown here: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:106
+msgid "other changes read back otherwise: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:109
+msgid "other changes read back as a value that can't be shown here: {ids}"
+msgstr ""
+
+#: understeer/ui/presets.py:887
+msgid "Some values of the wheelbase can't be shown here"
 msgstr ""

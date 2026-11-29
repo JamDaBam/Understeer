@@ -1668,8 +1668,8 @@ msgid "Show Preset Name on Wheel Display"
 msgstr "Preset-Namen auf der Lenkrad-Anzeige zeigen"
 
 #: understeer/ui/preferences.py:253
-msgid "After a preset has been written, also when a game starts, its first three characters that the display can show appear on it, e.g. “Ral” for “Rally 1”. After switching slots it shows the preset of the new slot, or is cleared. A game that uses the display replaces the name."
-msgstr "Nachdem ein Preset geschrieben wurde, auch beim Start eines Spiels, erscheinen seine ersten drei Zeichen, die die Anzeige darstellen kann, z. B. „Ral“ für „Rally 1“. Nach einem Slot-Wechsel zeigt sie das Preset des neuen Slots oder wird geleert. Ein Spiel, das die Anzeige nutzt, ersetzt den Namen."
+msgid "After a preset has been written, also when a game starts, its first three characters that the display can show appear on it, e.g. “Ral” for “Rally 1”. When switching slots, the preset name is only updated if the preset application is confirmed. A game that uses the display replaces the name."
+msgstr "Nachdem ein Preset geschrieben wurde, auch beim Start eines Spiels, erscheinen seine ersten drei Zeichen, die die Anzeige darstellen kann, z. B. „Ral“ für „Rally 1“. Bei einem Slot-Wechsel wird der Preset-Name nur bei einer bestätigten Preset-Anwendung aktualisiert. Ein Spiel, das die Anzeige nutzt, ersetzt den Namen."
 
 #: understeer/ui/preferences.py:277
 msgid "Steering Wheel Display Test"
@@ -3222,3 +3222,135 @@ msgstr "Diese Wheelbase unterstützt kein Zurücksetzen."
 #: understeer/ui/window.py:1681
 msgid "Could not reset the tuning slots"
 msgstr "Die Tuning-Slots konnten nicht zurückgesetzt werden"
+
+#: understeer/ui/presets.py:45
+msgid "not supported here: {ids}"
+msgstr "hier nicht unterstützt: {ids}"
+
+#: understeer/ui/presets.py:47
+msgid "adjusted to the wheelbase: {ids}"
+msgstr "an die Wheelbase angepasst: {ids}"
+
+#: understeer/ui/presets.py:50
+msgid "entries this version can't use: {n}"
+msgstr "Einträge, die diese Version nicht verwenden kann: {n}"
+
+#: understeer/ui/presets.py:54
+msgid "could not write: {ids}"
+msgstr "Schreiben fehlgeschlagen: {ids}"
+
+#: understeer/ui/presets.py:55
+msgid "read back otherwise: {ids}"
+msgstr "anders zurückgelesen: {ids}"
+
+#: understeer/ui/presets.py:56
+msgid "not read back: {ids}"
+msgstr "nicht zurückgelesen: {ids}"
+
+#: understeer/ui/presets.py:57
+msgid "taken as already set, not checked: {ids}"
+msgstr "als bereits eingestellt angenommen, nicht geprüft: {ids}"
+
+#: understeer/ui/presets.py:62
+msgid "other changes could not be written: {ids}"
+msgstr "andere Änderungen konnten nicht geschrieben werden: {ids}"
+
+#: understeer/ui/presets.py:65
+msgid "the results of the write are not certain"
+msgstr "die Ergebnisse des Schreibens sind nicht sicher"
+
+#: understeer/ui/presets.py:121
+msgid "Preset “{name}” applied with limits."
+msgstr "Preset „{name}“ mit Einschränkungen angewendet."
+
+#: understeer/ui/presets.py:122
+msgid "Preset “{name}” not applied: it holds no settings."
+msgstr "Preset „{name}“ nicht angewendet: Es enthält keine Einstellungen."
+
+#: understeer/ui/presets.py:123
+msgid "Preset “{name}” not applied: this version can use none of its settings."
+msgstr "Preset „{name}“ nicht angewendet: Diese Version kann keine seiner Einstellungen verwenden."
+
+#: understeer/ui/presets.py:125
+msgid "Preset “{name}” not applied: the wheelbase supports none of its settings."
+msgstr "Preset „{name}“ nicht angewendet: Die Wheelbase unterstützt keine seiner Einstellungen."
+
+#: understeer/ui/presets.py:127
+msgid "Preset “{name}” could not be written."
+msgstr "Preset „{name}“ konnte nicht geschrieben werden."
+
+#: understeer/ui/presets.py:128
+msgid "Preset “{name}” was not applied completely."
+msgstr "Preset „{name}“ wurde nicht vollständig angewendet."
+
+#: understeer/ui/presets.py:129
+msgid "Preset “{name}” is not confirmed by the wheelbase."
+msgstr "Preset „{name}“ ist von der Wheelbase nicht bestätigt."
+
+#: understeer/ui/presets.py:134
+msgid "Wheelbase connected, {game} runs: {message}"
+msgstr "Wheelbase verbunden, {game} läuft: {message}"
+
+#: understeer/ui/presets.py:135
+msgid "{game} started: {message}"
+msgstr "{game} gestartet: {message}"
+
+#: understeer/ui/presets.py:140
+msgid "Details: {details}."
+msgstr "Details: {details}."
+
+#: understeer/ui/presets.py:510
+msgid "Preset “{name}” was applied with limits: some of its settings are not supported here or were adjusted."
+msgstr "Preset „{name}“ wurde mit Einschränkungen angewendet: Einige seiner Einstellungen werden hier nicht unterstützt oder wurden angepasst."
+
+#: understeer/ui/presets.py:515
+msgid "Preset “{name}” waits for Apply."
+msgstr "Preset „{name}“ wartet auf Übernehmen."
+
+#: understeer/ui/presets.py:516
+msgid "Preset “{name}” was loaded without a wheelbase: nothing was written."
+msgstr "Preset „{name}“ wurde ohne Wheelbase geladen: Es wurde nichts geschrieben."
+
+#: understeer/ui/presets.py:526
+msgid "with limits"
+msgstr "mit Einschränkungen"
+
+#: understeer/ui/presets.py:527
+msgid "not confirmed"
+msgstr "nicht bestätigt"
+
+#: understeer/ui/presets.py:528
+msgid "waiting for Apply"
+msgstr "wartet auf Übernehmen"
+
+#: understeer/ui/presets.py:529
+msgid "not written"
+msgstr "nicht geschrieben"
+
+#: understeer/ui/presets.py:769
+msgid "Not confirmed by the wheelbase"
+msgstr "Von der Wheelbase nicht bestätigt"
+
+#: understeer/ui/presets.py:67
+msgid "other changes not confirmed: {ids}"
+msgstr "andere Änderungen nicht bestätigt: {ids}"
+
+#: understeer/ui/presets.py:830
+msgid "Preset “{name}”: what became of it could not be told for certain."
+msgstr "Preset „{name}“: Das Ergebnis der Anwendung konnte nicht zuverlässig ermittelt werden."
+
+#: understeer/ui/presets.py:96
+msgid "read back as a value that can't be shown here: {ids}"
+msgstr "nicht darstellbarer Gerätewert: {ids}"
+
+#: understeer/ui/presets.py:106
+msgid "other changes read back otherwise: {ids}"
+msgstr "andere Änderungen anders zurückgelesen: {ids}"
+
+#: understeer/ui/presets.py:109
+msgid "other changes read back as a value that can't be shown here: {ids}"
+msgstr "andere Änderungen, nicht darstellbarer Gerätewert: {ids}"
+
+#: understeer/ui/presets.py:887
+msgid "Some values of the wheelbase can't be shown here"
+msgstr "Einige Gerätewerte sind hier nicht darstellbar"

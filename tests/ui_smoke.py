@@ -180,7 +180,9 @@ STEP_MS = 300
 EXPECTED_ERRORS = {"Could not save: Disk full",    # shown on purpose below
                    "Could not save preset: Disk full",
                    "Could not load preset: Broken.json holds no preset",
-                   "Could not delete preset: Disk full"}
+                   "Could not delete preset: Disk full",
+                   # "preset results" makes PresetApply fail on purpose
+                   "What became of the values of a preset can't be told"}
 
 
 class Collect(logging.Handler):
@@ -942,16 +944,24 @@ def steps(win):
             return win.active_preset, win.preset_label.get_label()
         try:
             check(win.active_preset == gt3, f"GT3 active: {win.active_preset}")
+            here = win._confirmed_here
+            check(win.preset_state == "applied" and here is not None and here.path == gt3,
+                  f"GT3 applied as confirmed in its slot: {win.preset_state} {here}")
             on_slot(second, 70)
             check(active() == (None, "Presets") and not win._unsaved_preset_changes(),
                   f"no preset active in another slot: {active()}")
             win._apply_preset(two)
             check(win.active_preset == two, "a preset applied in that slot")
             on_slot(first, 40)
-            check(active() == (gt3, "Test GT3") and not win._unsaved_preset_changes(),
+            # Its preset again, read there as confirmed when it was applied
+            # (E9-b): applied, checked in the tray
+            check(active() == (gt3, "Test GT3") and not win._unsaved_preset_changes()
+                  and win.preset_state == "applied" and win._confirmed_here is here
+                  and dict((n, on) for n, _k, on in application._tray_presets()
+                           if n.startswith("Test GT3")).get("Test GT3") is True,
                   f"back in the first slot: its preset again: {active()}")
             on_slot(second, 60)                 # changed meanwhile on the wheelbase
-            check(active() == (two, "Slot Two •"),
+            check(active() == (two, "Slot Two ? •"),
                   f"the preset of the slot, with the change: {active()}")
             on_slot(first, 40)
             two.unlink()
@@ -977,18 +987,58 @@ def steps(win):
             (dev / "SLOT").write_text(f"{slot}\n")
             (dev / "SHO").write_text(f"{sho}\n")
             win._load_from_device()
+        # Switching slots writes the name only for a preset applied as
+        # confirmed in that slot and read so again (E9-b, D2-1); a slot
+        # without one, or one not confirmed, writes nothing (P1). Every
+        # write is seen here, and still done, to the fake display file
+        # only: where the top of this file made it.
+        real_display, written = window_module.display.write, []
+        fake_display = os.path.join(os.path.realpath(scratch), "sysfs",
+                                    "hid-device", "display")
+        display_path = win._display_path()
+
+        def fake_display_file(path):
+            try:
+                links = os.lstat(path).st_nlink
+            except OSError:
+                return False
+            return (path == display_path and not os.path.islink(path)
+                    and os.path.isfile(path) and links == 1
+                    and os.path.realpath(path) == fake_display
+                    and not os.path.islink(hid)
+                    and os.path.realpath(hid) == os.path.dirname(fake_display))
+
+        def display_write(path, text):
+            if not fake_display_file(path):     # never written then
+                raise AssertionError(f"display write elsewhere: {path}")
+            written.append(text)
+            return real_display(path, text)
         try:
+            check(display_path is not None and fake_display_file(display_path),
+                  f"the fake display: {display_path}")
+            window_module.display.write = display_write
             win.preset_display_row.set_active(True)
             win._apply_preset(gt3)
             check(display_text() == "Tes", f"GT3 shown: {display_text()!r}")
+            written.clear()     # whether that was written depends on before
             on_slot(second, 70)
-            check(display_text() == "   ", f"a slot without preset: cleared: {display_text()!r}")
+            check(display_text() == "Tes",
+                  f"a slot without preset: left as it was: {display_text()!r}")
             win._apply_preset(two)
-            check(display_text() == "Slo", f"its preset shown: {display_text()!r}")
+            check(display_text() == "Slo" and win._confirmed_here is not None
+                  and win._confirmed_here.path == two,
+                  f"its preset shown, confirmed there: {display_text()!r}")
             on_slot(first, 40)
-            check(display_text() == "Tes", f"back: the preset of that slot: {display_text()!r}")
+            check(display_text() == "Tes" and win.active_preset == gt3
+                  and win.preset_state == "applied" and win._confirmed_here is not None
+                  and win._confirmed_here.path == gt3,
+                  f"back: its preset, read as confirmed, shown: {display_text()!r} "
+                  f"{win.preset_state}")
             on_slot(second, 30)
-            check(display_text() == "Slo", f"and the other one: {display_text()!r}")
+            check(display_text() == "Slo" and win.active_preset == two
+                  and win.preset_state == "applied" and win._confirmed_here is not None
+                  and win._confirmed_here.path == two,
+                  f"and the other one: {display_text()!r} {win.preset_state}")
             win._apply_preset(odd)
             check(display_text() == "   ",
                   f"a name it can't show clears it: {display_text()!r}")
@@ -997,7 +1047,10 @@ def steps(win):
             win.preset_display_row.set_active(False)
             on_slot(first, 40)
             check(display_text() == "   ", "option off: nothing written on switching")
+            check(written == ["Slo", "Tes", "Slo", "   "],
+                  f"written for the presets applied and confirmed back: {written}")
         finally:
+            window_module.display.write = real_display
             win.preset_display_row.set_active(False)
             two.unlink(missing_ok=True)
             odd.unlink(missing_ok=True)
@@ -1639,6 +1692,5030 @@ def steps(win):
             win._set_active_preset(*before)
     yield "no write access", no_write_access
     yield "window open again", lambda: check(win.get_visible(), "window shown")
+
+    def write_core():
+        """_apply_values() and _flush_pending() go through _place_values()
+        and _write_pending(). The writes, reads, status lines and messages
+        expected here are the ones the code before them gave (one
+        write_values() of pending as it was, then _read_value() of every
+        id written, in that order); the helpers' facts are checked too.
+
+        Nothing is read again from the wheelbase (_load_from_device() would
+        set new undo baselines and could follow a slot): what the step
+        changes is kept before and put back afterwards, and checked."""
+        TunerWindow = window_module.TunerWindow
+        names = ("_read_value", "_notify", "_set_status", "_place_values",
+                 "_write_pending")
+        touched = ("FF", "SHO", "FOR", "SEN")
+        # Where the fake wheelbase was made at the top of this file: below
+        # the scratch folder test_ui.py set up and check_environment() checked
+        fake = os.path.join(os.path.realpath(scratch), "sysfs", "ftec_tuning",
+                            dev.name)
+        allowed = {os.path.join(str(dev), a) for a in VALUES}
+
+        def fake_dir():
+            """dev is that folder itself: no link, none on the way to it."""
+            return (not os.path.islink(dev) and os.path.isdir(dev)
+                    and os.path.realpath(dev) == fake)
+
+        def fake_file(p):
+            """p is a setting file of the fake wheelbase: one of its paths,
+            a plain file in that folder, no link, no second name."""
+            if p not in allowed or not fake_dir() or os.path.islink(p):
+                return False
+            try:
+                links = os.lstat(p).st_nlink
+            except OSError:
+                return False            # not there: no fake file either
+            return (os.path.isfile(p) and links == 1 and os.path.realpath(p)
+                    == os.path.join(fake, os.path.basename(p)))
+
+        def not_fake(attr_ids):
+            return [a for a in attr_ids
+                    if not fake_file(os.path.join(str(dev), a))]
+
+        # The state the step starts from, as "no write access" leaves it:
+        # first where it reads and writes, before anything is read there
+        if not (win.device_path == str(dev) and fake_dir()):
+            check(False, "write core: not run, not the fake wheelbase: "
+                         f"{win.device_path!r}")
+            return
+        odd = not_fake(touched)
+        if odd:
+            check(False, f"write core: not run, no fake files: {odd}")
+            return
+        problems = [what for what, ok in (
+            ("nothing pending", not win.pending),
+            ("no live write waiting", not win._live_timer),
+            ("its tiles supported", all(win.rows[a].row.get_sensitive()
+                                        for a in touched)),
+            ("no stand-ins in place", window_module.write_values
+             is device.write_values and all(
+                 getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                 for n in names)),
+        ) if not ok]
+        # Only then read them, through the window's own _read_value()
+        if not problems and not all(win.device_values.get(a) == win._read_value(a)
+                                    for a in touched):
+            problems.append("device_values as on the fake wheelbase")
+        check(not problems, f"write core: not run, not as expected: {problems}")
+        if problems:
+            return
+        odd = not_fake(touched)         # again, just before they are kept
+        if odd:
+            check(False, f"write core: not run, no fake files: {odd}")
+            return
+        kept = dict(
+            writable=win.writable, device_values=dict(win.device_values),
+            files={a: (dev / a).read_bytes() for a in touched},
+            shown={a: r.get() for a, r in win.rows.items()},
+            baselines={a: r.baseline for a, r in win.rows.items()},
+            supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+            active=(win.active_preset, dict(win.active_values)),
+            slot=(win._preset_slot, dict(win._slot_presets)))
+        real_write, real_read = window_module.write_values, win._read_value
+        real_notify, real_status = win._notify, win._set_status
+        device_path = win.device_path
+        events, facts = [], []
+        failing, unread = [], set()     # what the next write and reads give
+
+        def write(writes):
+            events.append(("write", list(writes.items())))
+            outside = [p for p in writes if not fake_file(p)]
+            if outside:                 # never handed on to write_values()
+                raise AssertionError(f"write outside the fake wheelbase: {outside}")
+            refused = list(failing)     # may hold a path elsewhere (13.)
+            return real_write({p: v for p, v in writes.items()
+                               if p not in refused}) + refused
+
+        def read(attr_id):
+            value = None if attr_id in unread else real_read(attr_id)
+            events.append(("read", attr_id, value))
+            return value
+
+        def notify(text, button=None, action=None):
+            events.append(("notify", text, button))
+            real_notify(text, button, action)
+
+        def status(text):
+            events.append(("status", text))
+            real_status(text)
+
+        def place(v):
+            facts.append(TunerWindow._place_values(win, v))
+            return facts[-1]
+
+        def write_pending():
+            facts.append(TunerWindow._write_pending(win))
+            return facts[-1]
+
+        def run(call, *args):
+            events.clear()
+            facts.clear()
+            return call(*args)
+
+        def path(attr_id):              # as _attr_file() makes it
+            return os.path.join(win.device_path, attr_id)
+
+        def other(attr_id, *choices):
+            return next(v for v in choices if v != win.device_values[attr_id])
+
+        def is_file(attr_id, value):
+            return (dev / attr_id).read_text().strip() == str(value)
+
+        synced = ("status", i18n._("In sync with device"))
+        waiting = ("status", i18n._("Changes not applied yet"))
+        written_twice = [synced, synced]    # pending bar, then the result
+        put = []                            # the stand-ins in place
+        try:
+            window_module.write_values = write
+            for name, stand_in in zip(names, (read, notify, status, place,
+                                              write_pending)):
+                setattr(win, name, stand_in)
+                put.append(name)
+            ff1, ff2, ff3 = other("FF", 41, 42), 43, 44
+            sho1, sho2 = other("SHO", 40, 50), 60
+            fo1 = other("FOR", 70, 80)
+
+            # 1. Every value supported, written directly
+            win.writable = True
+            result = run(win._apply_values, {"FF": ff1, "SHO": sho1}, "one")
+            check(result == ("written", []), f"1: {result}")
+            check(events == [("write", [(path("FF"), ff1), (path("SHO"), sho1)]),
+                             ("read", "FF", ff1), ("read", "SHO", sho1),
+                             *written_twice, ("notify", "one", None)],
+                  f"1: written in one go, then read back: {events}")
+            placed, written = facts
+            check(dict(placed.queued) == {"FF": ff1, "SHO": sho1}
+                  and placed.left_out == () and not placed.skipped
+                  and dict(placed.shown) == {"FF": ff1, "SHO": sho1}
+                  and not placed.adjusted and placed.change("FF") == "added",
+                  f"1: placed {placed}")
+            check(dict(written.paths) == {"FF": path("FF"), "SHO": path("SHO")}
+                  and dict(written.writes) == {path("FF"): ff1, path("SHO"): sho1}
+                  and written.failed == () and written.failed_ids == ()
+                  and written.unmatched == () and written.ok == ("FF", "SHO")
+                  and dict(written.readback) == {"FF": ff1, "SHO": sho1},
+                  f"1: written {written}")
+            check(not win.pending and is_file("FF", ff1) and is_file("SHO", sho1),
+                  f"1: on the wheelbase, nothing pending: {win.pending}")
+            try:
+                placed.queued["FF"] = 0
+                check(False, "1: facts can be changed")
+            except TypeError:
+                pass
+
+            # 2. The same value again, written directly: written all the same
+            result = run(win._apply_values, {"FF": ff1})
+            check(result == ("written", []) and events == [
+                ("write", [(path("FF"), ff1)]), ("read", "FF", ff1),
+                *written_twice], f"2: written again: {result} {events}")
+            check(dict(facts[0].queued) == {"FF": ff1}, f"2: {facts[0]}")
+
+            # 3. The value the wheelbase has, every write asks a password
+            win.writable = False
+            result = run(win._apply_values, {"FF": ff1}, "three", "wait")
+            check(result == ("written", []) and events == [
+                synced, ("notify", "three", None)],
+                f"3: nothing to write, nothing asked: {result} {events}")
+            placed, = facts
+            check(placed.left_out == ("FF",) and not placed.queued
+                  and placed.change("FF") == "left out" and not win.pending,
+                  f"3: left out: {placed}")
+
+            # 4. Another value, every write asks a password: waits for Apply
+            result = run(win._apply_values, {"FF": ff2}, "four", "wait")
+            check(result == ("pending", []) and events == [
+                waiting, ("notify", "wait", None)] and win.pending == {"FF": ff2}
+                and is_file("FF", ff1), f"4: waits: {result} {events}")
+            check(facts[0].change("FF") == "added"
+                  and dict(facts[0].pending_after) == {"FF": ff2}, f"4: {facts[0]}")
+
+            # 9. A new value for a pending one
+            result = run(win._apply_values, {"FF": ff3})
+            placed, = facts
+            check(result == ("pending", []) and events == [waiting]
+                  and win.pending == {"FF": ff3} and placed.change("FF") == "replaced"
+                  and dict(placed.pending_before) == {"FF": ff2},
+                  f"9: replaced: {result} {events} {placed}")
+
+            # 10. The pending value asked for again, then the wheelbase's one
+            result = run(win._apply_values, {"FF": ff3})
+            check(result == ("pending", []) and win.pending == {"FF": ff3}
+                  and facts[0].change("FF") == "again"
+                  and dict(facts[0].pending_before) == dict(facts[0].pending_after),
+                  f"10: again: {result} {facts[0]}")
+            result = run(win._apply_values, {"FF": ff1})
+            check(result == ("written", []) and events == [synced]
+                  and not win.pending and facts[0].change("FF") == "removed",
+                  f"10: taken out of pending: {result} {events} {facts[0]}")
+
+            # 8. A change pending before: not one of the values applied
+            win.rows["FOR"].set(fo1, silent=False)      # by hand
+            check(win.pending == {"FOR": fo1} and not win._live_timer,
+                  f"8: pending by hand, no live write: {win.pending}")
+            result = run(win._apply_values, {"FF": ff2})
+            placed, = facts
+            check(result == ("pending", []) and placed.earlier == ("FOR",)
+                  and placed.change("FOR") is None and dict(placed.queued) == {"FF": ff2}
+                  and win.pending == {"FOR": fo1, "FF": ff2},
+                  f"8: kept apart: {result} {placed}")
+            # 15./16. Apply: both in one go, in the order pending has them
+            result = run(win._flush_pending)
+            check(result == [] and events == [
+                ("write", [(path("FOR"), fo1), (path("FF"), ff2)]),
+                ("read", "FOR", fo1), ("read", "FF", ff2), *written_twice],
+                f"15: Apply: {result} {events}")
+            check(dict(facts[0].readback) == {"FOR": fo1, "FF": ff2}
+                  and facts[0].ok == ("FOR", "FF") and not win.pending,
+                  f"15: read back, also what was pending before: {facts[0]}")
+
+            # 7. Nothing pending
+            result = run(win._flush_pending)
+            check(result == [] and events == [] and facts == [None],
+                  f"7: nothing written, nothing told: {result} {events} {facts}")
+
+            # 5. Partly not supported, and an id without a tile
+            win.writable = True
+            win.rows["SHO"].set_supported(False)
+            result = run(win._apply_values, {"FF": ff1, "SHO": sho2, "XYZ": 5})
+            placed = facts[0]
+            check(result == ("written", []) and events == [
+                ("write", [(path("FF"), ff1)]), ("read", "FF", ff1), *written_twice]
+                and win.rows["SHO"].get() == sho1,
+                f"5: only FF written: {result} {events}")
+            check(dict(placed.skipped) == {"SHO": "not supported", "XYZ": "no control"}
+                  and dict(placed.queued) == {"FF": ff1}, f"5: skipped: {placed}")
+
+            # 6. Nothing supported: as before told as written (U-007, c3)
+            result = run(win._apply_values, {"SHO": sho2, "XYZ": 5}, "six")
+            check(result == ("written", []) and events == [("notify", "six", None)]
+                  and facts[1] is None and not facts[0].shown,
+                  f"6: nothing written: {result} {events} {facts}")
+            win.rows["SHO"].set_supported(True)
+
+            # 11. The steering angle as its tile shows it: in steps of ten,
+            # and kept within the wheelbase's range by GTK
+            upper = int(win.rows["SEN"].adj.get_upper())
+            check(upper == win.angle_max == 2520, f"11: up to {upper}")
+            for asked, shown in ((1085, 1080), (upper + 80, upper)):
+                result = run(win._apply_values, {"SEN": asked})
+                placed = facts[0]
+                check(result == ("written", []) and events[:2] == [
+                    ("write", [(path("SEN"), shown)]), ("read", "SEN", shown)]
+                    and win.rows["SEN"].get() == shown
+                    and placed.adjusted == {"SEN": shown}
+                    and dict(placed.queued) == {"SEN": shown},
+                    f"11: {asked} shown and written as {shown}: {events} {placed}")
+
+            # 12. No wheelbase: shown, nothing queued or written
+            win.device_path = None
+            try:
+                result = run(win._apply_values, {"FF": ff3}, "twelve")
+            finally:
+                win.device_path = device_path
+            placed, = facts
+            check(result == ("no device", []) and events == [
+                ("notify", "twelve", None)] and win.rows["FF"].get() == ff3
+                and dict(placed.shown) == {"FF": ff3} and not placed.queued
+                and placed.left_out == () and is_file("FF", ff1),
+                f"12: without a wheelbase: {result} {events} {placed}")
+
+            # 13. One write fails, the other one doesn't
+            failing[:] = [path("SHO")]
+            result = run(win._apply_values, {"FF": ff3, "SHO": sho2}, "thirteen")
+            check(result == ("failed", ["SHO"]) and events == [
+                ("write", [(path("FF"), ff3), (path("SHO"), sho2)]),
+                ("read", "FF", ff3), ("read", "SHO", sho1), synced,
+                ("status", i18n._("Write failed: {names}").format(names="SHO")),
+                ("notify", i18n._("Could not write: {names}").format(names="SHO"),
+                 i18n._("Report…"))], f"13: told as before: {result} {events}")
+            written = facts[1]
+            check(written.failed == (path("SHO"),) and written.failed_ids == ("SHO",)
+                  and written.ok == ("FF",) and written.unmatched == ()
+                  and dict(written.readback) == {"FF": ff3, "SHO": sho1},
+                  f"13: by the exact path: {written}")
+            # ... or a path elsewhere with the name of one is reported: only
+            # returned by the stand-in, never written
+            elsewhere = os.path.join(str(scratch), "elsewhere", "FF")
+            failing[:] = [elsewhere]
+            result = run(win._apply_values, {"FF": ff1})
+            written = facts[1]
+            check(result == ("failed", ["FF"]) and events[-1] == (
+                "notify", i18n._("Could not write: {names}").format(names="FF"),
+                i18n._("Report…")), f"13: shown by its name as before: {result}")
+            check(written.failed == (elsewhere,) and written.failed_ids == ()
+                  and written.unmatched == (elsewhere,) and written.ok == ("FF",)
+                  and not os.path.exists(elsewhere),
+                  f"13: attributed to no setting: {written}")
+            failing.clear()
+
+            # 14. A value that can't be read back
+            unread.add("SHO")
+            result = run(win._apply_values, {"FF": ff2, "SHO": sho2})
+            unread.clear()
+            check(result == ("written", []) and events == [
+                ("write", [(path("FF"), ff2), (path("SHO"), sho2)]),
+                ("read", "FF", ff2), ("read", "SHO", None), *written_twice]
+                and dict(facts[1].readback) == {"FF": ff2, "SHO": None}
+                and facts[1].ok == ("FF", "SHO")
+                and win.device_values["SHO"] is None,
+                f"14: written, not read back: {result} {events} {facts}")
+        finally:
+            # The stand-ins first, each one that was put in place, so that
+            # what follows runs on the window's own code again
+            failing.clear()
+            unread.clear()
+            for name in reversed(put):
+                delattr(win, name)
+            window_module.write_values = real_write
+            win.device_path = device_path
+            win._cancel_pending()       # nothing was pending before
+            win.writable = kept["writable"]
+            odd = not_fake(kept["files"])   # every one before the first write
+            check(not odd, f"write core: not put back, no fake files: {odd}")
+            if not odd:
+                for a, data in kept["files"].items():
+                    (dev / a).write_bytes(data)     # the fake wheelbase as it was
+            win.device_values = dict(kept["device_values"])
+            for a, row in win.rows.items():
+                if row.row.get_sensitive() != kept["supported"][a]:
+                    row.set_supported(kept["supported"][a])
+                if row.get() != kept["shown"][a]:
+                    row.set(kept["shown"][a])           # silent: not queued
+                row.set_baseline(kept["baselines"][a])
+            win._update_preset_indicator()
+        check(window_module.write_values is real_write
+              and win._read_value == real_read and win._notify == real_notify
+              and win._set_status == real_status
+              and win._place_values.__func__ is TunerWindow._place_values
+              and win._write_pending.__func__ is TunerWindow._write_pending,
+              "write core: every stand-in taken away again")
+        after = dict(
+            writable=win.writable, device_values=dict(win.device_values),
+            files=None if not_fake(touched) else  # not read: differs below
+            {a: (dev / a).read_bytes() for a in touched},
+            shown={a: r.get() for a, r in win.rows.items()},
+            baselines={a: r.baseline for a, r in win.rows.items()},
+            supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+            active=(win.active_preset, dict(win.active_values)),
+            slot=(win._preset_slot, dict(win._slot_presets)))
+        check(after == kept and not win.pending and not win._live_timer,
+              "write core: left as found: " + ", ".join(
+                  k for k in kept if after[k] != kept[k]))
+    yield "write core", write_core
+
+    def preset_results():
+        """_apply_preset() tells what classify() makes of its values: the
+        active preset and its mark, the tray, Undo, the display and the
+        messages. Its writes and reads are those of _apply_values() (see
+        "write core"): one write_values() of what is pending, then a read
+        of every id written, in that order; nothing else is written."""
+        from understeer.ui import presets as presets_module
+        TunerWindow = window_module.TunerWindow
+        names = ("_read_value", "_notify", "_set_status", "_desktop_notify",
+                 "_show_preset_name", "_finish_preset")
+        # Every setting file: presets holding them all are applied below
+        touched = tuple(win.rows)
+        fake = os.path.join(os.path.realpath(scratch), "sysfs", "ftec_tuning",
+                            dev.name)
+        allowed = {os.path.join(str(dev), a) for a in VALUES}
+
+        def fake_dir():
+            return (not os.path.islink(dev) and os.path.isdir(dev)
+                    and os.path.realpath(dev) == fake)
+
+        def fake_file(p):
+            if p not in allowed or not fake_dir() or os.path.islink(p):
+                return False
+            try:
+                links = os.lstat(p).st_nlink
+            except OSError:
+                return False
+            return (os.path.isfile(p) and links == 1 and os.path.realpath(p)
+                    == os.path.join(fake, os.path.basename(p)))
+
+        def not_fake(attr_ids):
+            return [a for a in attr_ids
+                    if not fake_file(os.path.join(str(dev), a))]
+
+        # As "write core" leaves it; checked before anything is read there
+        if not (win.device_path == str(dev) and fake_dir()):
+            check(False, f"preset results: not run, not the fake wheelbase: "
+                         f"{win.device_path!r}")
+            return
+        odd = not_fake(touched)
+        if odd:
+            check(False, f"preset results: not run, no fake files: {odd}")
+            return
+        problems = [what for what, ok in (
+            ("nothing pending", not win.pending),
+            ("no live write waiting", not win._live_timer),
+            ("its tiles supported", all(win.rows[a].row.get_sensitive()
+                                        for a in touched)),
+            ("display option off", not config.get_setting("preset_on_display")),
+            ("the fake display", win._display_path() is not None
+             and os.path.realpath(win._display_path())
+             == os.path.realpath(hid / "display")),
+            ("window shown", not win._in_background),
+            ("no stand-ins in place", window_module.write_values
+             is device.write_values and all(
+                 getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                 for n in names)),
+        ) if not ok]
+        if not problems and not all(win.device_values.get(a) == win._read_value(a)
+                                    for a in touched):
+            problems.append("device_values as on the fake wheelbase")
+        check(not problems, f"preset results: not run, not as expected: {problems}")
+        if problems:
+            return
+        if not_fake(touched):
+            check(False, "preset results: not run, fake files changed")
+            return
+        sen = win.rows["SEN"]
+
+        def state():
+            return dict(
+                writable=win.writable, device_values=dict(win.device_values),
+                files=None if not_fake(touched) else
+                {a: (dev / a).read_bytes() for a in touched},
+                shown={a: r.get() for a, r in win.rows.items()},
+                baselines={a: r.baseline for a, r in win.rows.items()},
+                supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+                active=(win.active_preset, dict(win.active_values),
+                        win.preset_state, dict(win.preset_adjusted)),
+                unwritten=win._preset_unwritten,      # c5b
+                confirmed=(win._confirmed_here, dict(win._slot_confirmed)),   # E9-b
+                unsure=win._slot_unsure,
+                waiting=win._pending_preset,          # c5c
+                slot=(win._preset_slot, dict(win._slot_presets)),
+                upper=(int(win.rows["SEN"].adj.get_upper()),
+                       win.rows["SEN"].has_auto),
+                background=win._in_background,
+                display=(config.get_setting("preset_on_display"),
+                         win._display_shown),
+                model=presets_module.PresetApply,
+                # tiles whose set() is a stand-in of this step (c4)
+                tile_stand_ins=sorted(a for a, r in win.rows.items()
+                                      if "set" in vars(r)))
+        kept = state()
+        display_path = win._display_path()
+        presets_dir = os.path.realpath(config.CONFIG_DIR)
+        untold_message = "What became of the values of a preset can't be told"
+        untold_logged = []
+        # A tile that took another value than the one read back (c4)
+        tile_messages = ("Tile %s took %s for %s read back; shows %s again",
+                         "Tile %s shows %s: neither %s read back nor %s shown "
+                         "before")
+        tile_logged = []
+
+        class Untold(logging.Handler):
+            """The log entry of a PresetApply that can't be made, and those
+            of a tile that took another value than the one read back."""
+            def emit(self, record):
+                if record.getMessage() == untold_message:
+                    untold_logged.append(record.exc_info is not None)
+                elif record.msg in tile_messages:
+                    tile_logged.append((record.msg, record.args))
+        untold_handler = Untold()
+        real_write, real_read = window_module.write_values, win._read_value
+        real_notify, real_status = win._notify, win._set_status
+        real_show, real_display = win._show_preset_name, window_module.display.write
+        real_finish = win._finish_preset
+        device_path, violations = win.device_path, len(guard.violations)
+        events = []
+        # The test presets: "reserved" (checked not there, nothing written
+        # yet), "made" (written by this step, a plain file there after
+        # each write: saving may replace the file, so no inode is kept),
+        # "gone" (renamed or deleted on purpose, checked not there).
+        owned = {}
+        failing, unread, otherwise = [], set(), {}
+        # c4: tiles greyed out once their setting is read back (a stand-in
+        # of a tile that can't show it any more, not of the wheelbase)
+        grey = set()
+        display_results = []    # what the next display writes return
+
+        def write(writes):
+            events.append(("write", list(writes.items())))
+            outside = [p for p in writes if not fake_file(p)]
+            if outside:                 # never handed on to write_values()
+                raise AssertionError(f"write outside the fake wheelbase: {outside}")
+            refused = list(failing)
+            return real_write({p: v for p, v in writes.items()
+                               if p not in refused}) + refused
+
+        def read(attr_id):
+            if attr_id in unread:
+                value = None
+            elif attr_id in otherwise:
+                value = otherwise[attr_id]      # read back as another value
+            elif not fake_file(os.path.join(win.device_path, attr_id)):
+                raise AssertionError(f"read outside the fake wheelbase: {attr_id}")
+            else:
+                value = real_read(attr_id)
+            events.append(("read", attr_id))
+            if attr_id in grey:
+                win.rows[attr_id].set_supported(False)
+            return value
+
+        def notify(text, button=None, action=None):
+            events.append(("notify", text, button))
+            real_notify(text, button, action)
+
+        def status(text):
+            events.append(("status", text))
+            real_status(text)
+
+        def desktop(key, title, body):
+            events.append(("desktop", key, title, body))   # not sent
+
+        def show_name(name, confirmed=True):
+            events.append(("display", name, confirmed))
+            real_show(name, confirmed)
+
+        def finish(*args, **kwargs):
+            """_finish_preset() as it is, recorded with the result it was
+            given (PresetApply or None) and the Classification it told."""
+            cls = real_finish(*args, **kwargs)
+            events.append(("finish", args[3], cls))
+            return cls
+
+        def display_write(path, text):
+            """Seen, and never written: the display file is the fake one, the
+            result the one asked for (OK unless display_results says else)."""
+            events.append(("display write", text))
+            if path != display_path or os.path.islink(path) or (
+                    os.path.realpath(path) != os.path.realpath(hid / "display")):
+                raise AssertionError(f"display write elsewhere: {path}")
+            return display_results.pop(0) if display_results else \
+                window_module.display.OK
+
+        def path(attr_id):
+            return os.path.join(win.device_path, attr_id)
+
+        def other(attr_id, *choices):
+            return next(v for v in choices if v != win.device_values[attr_id])
+
+        def plain_there(preset):
+            """preset is a plain file in the folder of the test's presets."""
+            return (os.path.isfile(preset) and not os.path.islink(preset)
+                    and not os.path.islink(preset.parent)
+                    and os.path.realpath(preset.parent) == presets_dir)
+
+        def reserve(name):
+            """The file for a new test preset: not there before, not taken."""
+            preset = config.preset_path(name)
+            if (preset in owned or os.path.lexists(preset)
+                    or os.path.islink(preset.parent)
+                    or os.path.realpath(preset.parent) != presets_dir
+                    or not presets_dir.startswith(os.path.realpath(scratch) + os.sep)):
+                raise AssertionError(f"no new test preset there: {preset}")
+            owned[preset] = "reserved"
+            return preset
+
+        def may_write(preset):
+            """Before a write: reserved and still not there, or made here and
+            still a plain file; nothing else is written."""
+            state = owned.get(preset)
+            if not (state == "reserved" and not os.path.lexists(preset)
+                    or state == "made" and plain_there(preset)):
+                raise AssertionError(f"test preset not its own: {preset} {state}")
+
+        def made(preset):
+            """After a write: the file is there, as a plain one."""
+            if not plain_there(preset):
+                raise AssertionError(f"test preset not written as expected: {preset}")
+            owned[preset] = "made"
+
+        def gone(preset):
+            """After a rename or delete: the file isn't there any more."""
+            if os.path.lexists(preset):
+                raise AssertionError(f"test preset still there: {preset}")
+            owned[preset] = "gone"
+
+        def write_own(preset, call):
+            """call(), which writes preset (through the window's own code),
+            checked before and after."""
+            may_write(preset)
+            result = call()
+            made(preset)
+            return result
+
+        def new_preset(name):
+            """A test preset made here before, or a reserved new one."""
+            preset = config.preset_path(name)
+            if owned.get(preset) == "made":
+                may_write(preset)
+                return preset
+            return reserve(name)
+
+        def apply(stored, name="C3 Result", **how):
+            preset = new_preset(name)
+            write_own(preset, lambda: config.write_preset(preset, name, stored))
+            events.clear()
+            win._apply_preset(preset, **how)
+            return preset
+
+        def of(kind):
+            return [e for e in events if e[0] == kind]
+
+        def toast():
+            told = of("notify")
+            return told[-1][1:] if told else None
+
+        def io_as_before():
+            """At most one write of what is pending, then a read of each id
+            written, in its order; no other read, no display written."""
+            writes = of("write")
+            ids = [os.path.basename(p) for p, _v in writes[0][1]] if writes else []
+            return (len(writes) <= 1 and [e[1] for e in of("read")] == ids
+                    and not of("display write"))
+
+        def tray():
+            return {e[0]: e[2] for e in application._tray_presets() if len(e) == 3}
+
+        def label():
+            return win.preset_label.get_label()
+
+        def shown_text(name):
+            """What the display shows for a name, as display.py tells it."""
+            return window_module.display.name_text(name) \
+                or window_module.display.CLEAR_TEXT
+
+        def by_hand(attr_id, value):
+            """A change by hand that waits (no live write): pending."""
+            win.writable = False
+            try:
+                win.rows[attr_id].set(value, silent=False)
+            finally:
+                win.writable = True
+
+        def unlike(attr_id, *choices):
+            """A value neither shown nor known for the wheelbase: queued even
+            where every write asks a password."""
+            return next(v for v in choices if v != win.rows[attr_id].get()
+                        and v != win.device_values.get(attr_id))
+
+        def other_for():
+            return unlike("FOR", 70, 80, 90, 110)
+
+        def faults(f=(), u=(), o=None, g=()):
+            failing[:] = list(f)
+            unread.clear()
+            unread.update(u)
+            otherwise.clear()
+            otherwise.update(o or {})
+            grey.clear()
+            grey.update(g)
+
+        report = i18n._("Report…")
+        not_confirmed = ("status", i18n._("Not confirmed by the wheelbase"))
+        put = []
+        logging.getLogger("understeer.window").addHandler(untold_handler)
+        try:
+            window_module.write_values = write
+            window_module.display.write = display_write
+            for name, stand_in in zip(names, (read, notify, status, desktop,
+                                              show_name, finish)):
+                setattr(win, name, stand_in)
+                put.append(name)
+            win.writable = True
+            ff1, ff2, ff3 = other("FF", 41, 42), 43, 44
+            sho1, sho2 = other("SHO", 40, 50), 60
+            fo1, fo2, fo3 = other("FOR", 70, 80), 90, 100
+
+            def fresh():
+                """The preset applied as asked for, as the state before."""
+                faults()
+                result = apply({"FF": ff1})
+                check(win.preset_state == "applied", f"applied before: {win.preset_state}")
+                return result
+
+            # 1. Every setting supported and confirmed
+            p = apply({"FF": ff1, "SHO": sho1})
+            check(of("write") == [("write", [(path("FF"), ff1), (path("SHO"), sho1)])]
+                  and io_as_before(), f"1: written once, read back: {events}")
+            check(win.active_preset == p and win.preset_state == "applied"
+                  and win.preset_label.get_label() == "C3 Result"
+                  and tray().get("C3 Result") is True
+                  and toast() == ("Preset “C3 Result” applied", None)
+                  and of("display") == [("display", "C3 Result", True)],
+                  f"1: applied: {win.preset_state} {toast()} {tray()}")
+            check(win.rows["FF"].baseline == ff1 and win.rows["SHO"].baseline == sho1,
+                  "1: Undo goes back to the preset")
+
+            # 2. Partly supported: applied with limits
+            win.rows["SHO"].set_supported(False)
+            apply({"FF": ff2, "SHO": sho2})
+            check(of("write") == [("write", [(path("FF"), ff2)])] and io_as_before()
+                  and win.preset_state == "limited"
+                  and win.preset_label.get_label() == "C3 Result ≈"
+                  and tray().get("C3 Result (with limits)") is True
+                  and toast() == ("Preset “C3 Result” applied with limits. Details: "
+                                  "not supported here: SHO.", None)
+                  and len(of("display")) == 1,
+                  f"2: with limits: {win.preset_state} {toast()} {tray()}")
+
+            # 3. None supported (the generic _apply_values() still says
+            # "written", see "write core" 6): not applied, the preset
+            # before stays as it was
+            apply({"SHO": sho2}, name="C3 None")
+            check(not of("write") and io_as_before() and win.active_preset == p
+                  and win.preset_state == "limited" and not of("display")
+                  and toast() == ("Preset “C3 None” not applied: the wheelbase "
+                                  "supports none of its settings. Details: not "
+                                  "supported here: SHO.", None),
+                  f"3: none applicable: {win.active_preset} {toast()}")
+            win.rows["SHO"].set_supported(True)
+
+            # 4. Nothing in it, 5. only entries this version can't use
+            apply({}, name="C3 Empty")
+            check(not of("write") and win.active_preset == p and not of("display")
+                  and toast() == ("Preset “C3 Empty” not applied: it holds no "
+                                  "settings.", None), f"4: empty: {toast()}")
+            apply({"XYZ": 1, "FF": "x"}, name="C3 Unknown")
+            check(not of("write") and win.active_preset == p
+                  and toast() == ("Preset “C3 Unknown” not applied: this version "
+                                  "can use none of its settings. Details: entries "
+                                  "this version can't use: 2.", None),
+                  f"5: not known: {toast()}")
+
+            # 6. Valid ones and an unknown one
+            apply({"FF": ff1, "XYZ": 1})
+            check(of("write") == [("write", [(path("FF"), ff1)])]
+                  and win.active_preset == p and win.preset_state == "limited"
+                  and toast() == ("Preset “C3 Result” applied with limits. Details: "
+                                  "entries this version can't use: 1.", None),
+                  f"6: valid and unknown: {toast()}")
+
+            # 7. No wheelbase: loaded, nothing written, not checked
+            win.device_path = None
+            try:
+                apply({"FF": ff2})
+            finally:
+                win.device_path = device_path
+            check(not of("write") and not of("read") and not of("display")
+                  and win.preset_state == "offline"
+                  and win.preset_label.get_label() == "C3 Result ○"
+                  and tray().get("C3 Result (not written)") is False
+                  and toast() == ("No wheelbase is connected, so preset “C3 Result” "
+                                  "was not written.", None),
+                  f"7: no wheelbase: {win.preset_state} {toast()} {tray()}")
+
+            # 8. Every write asks a password, the values known for the
+            # wheelbase match: left out, but not confirmed
+            win.writable = False
+            baselines = {a: win.rows[a].baseline for a in ("FF", "SHO")}
+            apply({"FF": ff1, "SHO": sho1})
+            check(not of("write") and not of("read") and not win.pending
+                  and win.preset_state == "unconfirmed"
+                  and win.preset_label.get_label() == "C3 Result ?"
+                  and tray().get("C3 Result (not confirmed)") is False
+                  and not_confirmed in events and not of("display")
+                  and toast() == ("Preset “C3 Result” is not confirmed by the "
+                                  "wheelbase. Details: taken as already set, not "
+                                  "checked: FF, SHO.", None)
+                  and {a: win.rows[a].baseline for a in ("FF", "SHO")} == baselines,
+                  f"8: unverified: {win.preset_state} {toast()}")
+
+            # 22. Another value: waits for Apply
+            apply({"FF": ff3})
+            check(not of("write") and win.pending == {"FF": ff3}
+                  and win.preset_state == "pending"
+                  and win.preset_label.get_label() == "C3 Result …"
+                  and tray().get("C3 Result (waiting for Apply)") is False
+                  and not of("display")
+                  and toast() == ("Preset “C3 Result” loaded — click Apply to write "
+                                  "it", None), f"22: pending: {toast()}")
+            # 23. Apply writes it, as before, but confirms nothing of the preset
+            events.clear()
+            check(win._flush_pending() == [] and of("write") == [
+                ("write", [(path("FF"), ff3)])] and io_as_before()
+                and win.preset_state == "unconfirmed"
+                and win.preset_label.get_label() == "C3 Result ?"
+                and not of("display"), f"23: after Apply: {win.preset_state}")
+            win.writable = True
+
+            # 10. A steering angle beyond the wheelbase: shown and written cut,
+            # applied with limits, not marked as changed (25.)
+            sen.set_upper(900, True)
+            apply({"SEN": 1080, "FF": ff1})
+            check(of("write") == [("write", [(path("SEN"), 900), (path("FF"), ff1)])]
+                  and io_as_before() and win.preset_state == "limited"
+                  and win.active_values["SEN"] == 1080
+                  and win.preset_adjusted == {"SEN": (1080, 900)}
+                  and not win._unsaved_preset_changes()
+                  and win.preset_label.get_label() == "C3 Result ≈"
+                  and toast() == ("Preset “C3 Result” applied with limits. Details: "
+                                  "adjusted to the wheelbase: SEN.", None),
+                  f"10: adjusted: {win.preset_label.get_label()} {toast()}")
+            win.rows["FF"].set(ff2)                     # by hand, not written
+            win._update_preset_indicator()
+            check(win.preset_label.get_label() == "C3 Result ≈ •",
+                  f"25: a change by hand is marked: {win.preset_label.get_label()}")
+            win.rows["FF"].set(ff1)
+            # 27. Another language keeps what the preset is known to be
+            win.relocalize()
+            sen = win.rows["SEN"]
+            check(win.active_preset == p and win.preset_state == "limited"
+                  and win.preset_adjusted == {"SEN": (1080, 900)}
+                  and win.preset_label.get_label() == "C3 Result ≈",
+                  f"27: kept: {win.preset_state} {win.preset_label.get_label()}")
+
+            # 11. One write fails: not applied completely, one confirmed; FF
+            # read back as written before (10.), shown so (c4)
+            faults(f=[path("FF")])
+            apply({"FF": ff2, "SHO": sho2})
+            text = (f"Preset “C3 Result” could not be written completely. Failed: "
+                    f"FF ({ff2} → {ff1})")
+            check(io_as_before() and win.preset_state == "unconfirmed"
+                  and win.rows["FF"].get() == ff1
+                  and ("status", i18n._("Write failed: {names}").format(names="FF"))
+                  in events and toast() == (text, report)
+                  and win.rows["SHO"].baseline == sho2 and not of("display"),
+                  f"11: one failed: {win.preset_state} {toast()}")
+
+            # 12. Every write fails: the preset before stays, not confirmed now
+            fresh()
+            faults(f=[path("FF"), path("SHO")])
+            apply({"FF": ff2, "SHO": sho1}, name="C3 Fail")
+            # c4: as read back, FF as fresh() wrote it, SHO as 11. did
+            check(win.active_preset == p and win.preset_state == "unconfirmed"
+                  and toast() == (f"Preset “C3 Fail” could not be written. Details: "
+                                  f"could not write: FF ({ff2} → {ff1}), SHO "
+                                  f"({sho1} → {sho2}).", report)
+                  and win.rows["FF"].get() == ff1 and win.rows["SHO"].get() == sho2
+                  and not of("display"), f"12: failed: {toast()}")
+            # 14b. Failed although read back as asked for
+            fresh()
+            faults(f=[path("FF")])
+            apply({"FF": ff1}, name="C3 Fail")
+            check(win.active_preset == p and win.preset_state == "unconfirmed"
+                  and toast() == ("Preset “C3 Fail” could not be written. Details: "
+                                  "could not write: FF.", report),
+                  f"14b: failed, read back as asked for: {toast()}")
+
+            # 13. Not read back: told, not only in a tooltip
+            fresh()
+            faults(u=["SHO"])
+            apply({"FF": ff2, "SHO": sho2})
+            check(win.preset_state == "unconfirmed" and not_confirmed in events
+                  and toast() == ("Preset “C3 Result” is not confirmed by the "
+                                  "wheelbase. Details: not read back: SHO.", None)
+                  and win.rows["FF"].baseline == ff2 and not of("display"),
+                  f"13: unread: {toast()}")
+            # 14. Read back as another value: shown so, compared to that (c4)
+            faults(o={"SHO": 70})
+            apply({"FF": ff1, "SHO": sho1})
+            check(win.preset_state == "unconfirmed" and not_confirmed in events
+                  and toast() == (f"Preset “C3 Result” was not applied completely. "
+                                  f"Details: read back otherwise: SHO ({sho1} → 70).",
+                                  None)
+                  and win.rows["SHO"].get() == 70
+                  and win.preset_adjusted == {"SHO": (sho1, 70)},
+                  f"14: mismatch: {toast()}")
+
+            # 16. Partly, with nothing confirmed: the preset before stays
+            fresh()
+            faults(f=[path("FF")], o={"SHO": 70})
+            apply({"FF": ff2, "SHO": sho2}, name="C3 Partly")
+            check(win.active_preset == p and win.preset_state == "unconfirmed"
+                  and toast() == (f"Preset “C3 Partly” could not be written "
+                                  f"completely. Failed: FF ({ff2} → {ff1}). Details: "
+                                  f"read back otherwise: SHO ({sho2} → 70).", report),
+                  f"16: partly, nothing confirmed: {toast()}")
+
+            # 17./18. A failed path that is none written: nothing confirmed,
+            # whatever was read back; the usual report stays
+            fresh()
+            baseline = win.rows["SHO"].baseline
+            elsewhere = os.path.join(str(scratch), "elsewhere", "FF")
+            faults(f=[elsewhere])
+            apply({"FF": ff2, "SHO": sho1})
+            check(win.preset_state == "unconfirmed" and not of("display")
+                  and win.rows["SHO"].baseline == baseline
+                  and ("status", i18n._("Write failed: {names}").format(names="FF"))
+                  in events and toast() == ("Preset “C3 Result” is not confirmed by "
+                                            "the wheelbase. Details: the results of "
+                                            "the write are not certain.", report)
+                  and not os.path.exists(elsewhere),
+                  f"17: unmatched: {win.preset_state} {toast()}")
+
+            # 19. A change pending before is written with it, as before; it
+            # is no setting of the preset
+            fresh()
+            win.writable = False
+            win.rows["FOR"].set(fo1, silent=False)      # by hand: pending
+            win.writable = True
+            apply({"FF": ff2})
+            check(of("write") == [("write", [(path("FOR"), fo1), (path("FF"), ff2)])]
+                  and io_as_before() and win.preset_state == "applied"
+                  and toast() == ("Preset “C3 Result” applied", None),
+                  f"19: with a change pending before: {events}")
+            # 20. ... whose write fails: told with the preset, not lost
+            win.writable = False
+            win.rows["FOR"].set(fo2, silent=False)
+            win.writable = True
+            faults(f=[path("FOR")])
+            apply({"FF": ff1})
+            # c4: FOR read back as 19. wrote it, shown so; FF still confirmed
+            check(io_as_before() and win.preset_state == "applied"
+                  and ("status", i18n._("Write failed: {names}").format(names="FOR"))
+                  in events and toast() == (f"Preset “C3 Result” applied. Details: "
+                                            f"other changes could not be written: "
+                                            f"FOR ({fo2} → {fo1}).", report)
+                  and win.rows["FOR"].get() == fo1 and win.rows["FF"].baseline == ff1
+                  and win.status_label.get_label()
+                  == i18n._("Write failed: {names}").format(names="FOR"),
+                  f"20: other change failed: {toast()}")
+            # 21. An empty preset brings a pending change to be written, as
+            # before, in a batch that can't be told apart: still not applied,
+            # the preset before not confirmed any more
+            win.writable = False
+            win.rows["FOR"].set(fo3, silent=False)
+            win.writable = True
+            faults(f=[elsewhere])
+            apply({}, name="C3 Empty")
+            check(of("write") == [("write", [(path("FOR"), fo3)])] and io_as_before()
+                  and win.active_preset == p and win.preset_state == "unconfirmed"
+                  and toast() == ("Preset “C3 Empty” not applied: it holds no "
+                                  "settings. Details: the results of the write are "
+                                  "not certain.", report),
+                  f"21: empty, other batch unreliable: {toast()}")
+
+            # 32. The same words from the tray and for a game
+            fresh()
+            faults(u=["FF"])
+            win._in_background = True
+            try:
+                text = ("Preset “C3 Result” is not confirmed by the wheelbase. "
+                        "Details: not read back: FF.")
+                apply({"FF": ff2})
+                check(of("desktop") == [("desktop", "tray-preset", "Understeer", text)]
+                      and toast() == (text, None), f"32: tray: {events}")
+                apply({"FF": ff1}, game="C3 Game")
+                check(of("desktop") == [("desktop", "game-preset", "C3 Game started",
+                                         text)]
+                      and toast() == ("C3 Game started: " + text, None),
+                      f"32: game: {events}")
+            finally:
+                win._in_background = kept["background"]
+            faults()
+            # --- R4: an empty preset brings changes by hand to be written
+            # (as before); what that does to the preset active before, A
+            empty = "Preset “C3 Empty” not applied: it holds no settings."
+            # R4-1. A setting not of A, written and read back
+            fresh()
+            by_hand("FOR", other_for())
+            apply({}, name="C3 Empty")
+            check(len(of("write")) == 1 and io_as_before() and win.active_preset == p
+                  and win.preset_state == "applied" and label() == "C3 Result"
+                  and tray().get("C3 Result") is True and toast() == (empty, None)
+                  and win.rows["FF"].baseline == ff1,
+                  f"R4-1: other setting written: {win.preset_state} {toast()}")
+            # R4-2. ... whose write fails: told, A stays applied (c4: with
+            # the value read back, the one there before, shown so)
+            fresh()
+            fo_hand, fo_there = other_for(), win.device_values["FOR"]
+            by_hand("FOR", fo_hand)
+            faults(f=[path("FOR")])
+            apply({}, name="C3 Empty")
+            check(win.preset_state == "applied" and tray().get("C3 Result") is True
+                  and ("status", i18n._("Write failed: {names}").format(names="FOR"))
+                  in events and toast() == (empty + f" Details: other changes could "
+                                            f"not be written: FOR ({fo_hand} → "
+                                            f"{fo_there}).", report)
+                  and win.rows["FOR"].get() == fo_there,
+                  f"R4-2: other setting failed: {win.preset_state} {toast()}")
+            # R4-3. A setting of A changed by hand, written, read back: A
+            # stays applied, the change is marked
+            fresh()
+            by_hand("FF", ff2)
+            apply({}, name="C3 Empty")
+            check(win.preset_state == "applied" and label() == "C3 Result •"
+                  and tray().get("C3 Result") is True and toast() == (empty, None),
+                  f"R4-3: change of A by hand: {label()} {toast()}")
+            # R4-4. ... and back to the value of A
+            by_hand("FF", ff1)
+            apply({}, name="C3 Empty")
+            check(win.preset_state == "applied" and label() == "C3 Result",
+                  f"R4-4: back to the value of A: {label()}")
+            # R4-5. A setting of A whose write fails: A not confirmed now; FF
+            # read back as A has it, shown so (c4): no "•" any more
+            fresh()
+            by_hand("FF", ff2)
+            faults(f=[path("FF")])
+            apply({}, name="C3 Empty")
+            check(win.active_preset == p and win.preset_state == "unconfirmed"
+                  and label() == "C3 Result ?" and win.rows["FF"].get() == ff1
+                  and tray().get("C3 Result (not confirmed)") is False
+                  and toast() == (empty + f" Details: other changes could not be "
+                                  f"written: FF ({ff2} → {ff1}).", report),
+                  f"R4-5: write of A failed: {label()} {toast()}")
+            # R4-6./7. A setting of A not read back (shown as written), or
+            # read back otherwise (shown so, c4): unlike A either way, "•"
+            for fault, case, named, now in (
+                    (dict(u=["FF"]), "R4-6", "FF", ff2),
+                    (dict(o={"FF": 70}), "R4-7", f"FF ({ff2} → 70)", 70)):
+                fresh()
+                by_hand("FF", ff2)
+                faults(**fault)
+                apply({}, name="C3 Empty")
+                check(win.preset_state == "unconfirmed" and not_confirmed in events
+                      and toast() == (empty + f" Details: other changes not "
+                                      f"confirmed: {named}.", None)
+                      and win.rows["FF"].get() == now and label() == "C3 Result ? •"
+                      and win.status_label.get_label() == not_confirmed[1],
+                      f"{case}: written, not as written: {toast()} {label()}")
+            # R4-8. A batch that can't be told apart
+            fresh()
+            by_hand("FOR", other_for())
+            faults(f=[elsewhere])
+            apply({}, name="C3 Empty")
+            check(win.preset_state == "unconfirmed"
+                  and toast() == (empty + " Details: the results of the write are "
+                                  "not certain.", report),
+                  f"R4-8: unreliable batch: {toast()}")
+            # (R4-9, the preset applied with another change failing: 20. above)
+
+            # --- R7: a preset waiting for Apply, discarded, doesn't wait
+            # again for changes made later by hand
+            fresh()
+            win.writable = False
+            apply({"FF": ff2})
+            check(win.preset_state == "pending" and label() == "C3 Result …",
+                  f"R7: waits: {label()}")
+            win._undo_all()         # Discard (Undo puts the tiles back, as before)
+            check(win.preset_state == "unconfirmed",
+                  f"R7: discarded: {win.preset_state} {win.pending}")
+            win.rows["SHO"].set(unlike("SHO", 70, 80, 90), silent=False)   # by hand
+            check(win.pending and win.preset_state == "unconfirmed"
+                  and label().startswith("C3 Result ?")
+                  and tray().get("C3 Result (not confirmed)") is False,
+                  f"R7: not waiting again: {label()} {win.pending}")
+            win._cancel_pending()
+            win.writable = True
+
+            # --- R7a: the last pending value taken back by hand (through the
+            # tile and _queue(), as the user does): nothing waits any more,
+            # and a later change by hand doesn't make the preset wait again
+            fresh()                     # FF as the preset has it, known so
+            win.writable = False
+            try:
+                apply({"FF": ff2})
+                check(win.pending == {"FF": ff2} and win.preset_state == "pending"
+                      and not of("write") and not of("read"),
+                      f"R7a: one value waits: {win.pending} {win.preset_state}")
+                events.clear()
+                win.rows["FF"].set(win.device_values["FF"], silent=False)
+                check(not win.pending and win.preset_state == "unconfirmed"
+                      and not of("write") and not of("read"),
+                      f"R7a: taken back: {win.pending} {win.preset_state} {events}")
+                win.rows["SHO"].set(unlike("SHO", 70, 80, 90), silent=False)
+                check(win.pending and win.preset_state == "unconfirmed"
+                      and label().startswith("C3 Result ?")
+                      and tray().get("C3 Result (not confirmed)") is False
+                      and not of("write") and not of("read"),
+                      f"R7a: not waiting again: {label()} {win.pending} {events}")
+            finally:
+                win._cancel_pending()
+                win.writable = True
+
+            # --- c4: the tiles of what was written show what was read back,
+            # silently, where they can show it as it is; that confirms
+            # nothing: classify(), the state, Undo and the messages tell
+            # what they told, the messages with the values
+            from understeer.apply_result import (APPLIED, CONFIRMED, EMPTY,
+                                                 MISMATCH, NOT_KNOWN, PARTLY,
+                                                 UNCONFIRMED, UNREAD,
+                                                 WRITE_FAILED)
+            tile_set = type(win.rows["SHO"]).set
+            partly = "Preset “C3 Result” was not applied completely. Details: "
+            unsure = "Preset “C3 Result” is not confirmed by the wheelbase. Details: "
+            cut = "Preset “C3 Result” could not be written completely. Failed: "
+            not_shown = "read back as a value that can't be shown here: "
+
+            def last():
+                """(PresetApply, Classification) of the one preset applied
+                since events were cleared, (None, None) unless just one."""
+                found = of("finish")
+                return found[0][1:] if len(found) == 1 else (None, None)
+
+            def quiet():
+                """io_as_before(), the preset applied once, nothing pending
+                and no live write waiting after it."""
+                return (io_as_before() and len(of("finish")) == 1
+                        and not win.pending and not win._live_timer)
+
+            def written_ids():
+                writes = of("write")
+                return sorted(os.path.basename(p) for p, _v in writes[0][1]) \
+                    if writes else []
+
+            def undo_to():
+                return {a: r.baseline for a, r in win.rows.items()}
+
+            def tiles(*attr_ids):
+                return [win.rows[a].get() for a in attr_ids]
+
+            def known(*attr_ids):
+                return [win.device_values.get(a) for a in attr_ids]
+
+            # C4-1. Read back as written: as before, shown as it was
+            fresh()
+            base = undo_to()
+            apply({"FF": ff2, "SHO": sho1})
+            result, cls = last()
+            check(quiet() and written_ids() == ["FF", "SHO"] and cls == (APPLIED, False)
+                  and [result.status(a) for a in ("FF", "SHO")] == [CONFIRMED] * 2
+                  and tiles("FF", "SHO") == known("FF", "SHO") == [ff2, sho1]
+                  and win.preset_state == "applied" and label() == "C3 Result"
+                  and win.preset_adjusted == {} and tray().get("C3 Result") is True
+                  and undo_to() == dict(base, FF=ff2, SHO=sho1)
+                  and toast() == ("Preset “C3 Result” applied", None),
+                  f"C4-1: confirmed: {cls} {toast()} {tiles('FF', 'SHO')}")
+
+            # C4-2., 11., 13. and choices: read back as another value the tile
+            # shows as it is: shown so, compared to that (no "•"), not
+            # confirmed, no Undo to it; C4-30. a change by hand is marked
+            for case, attr, asked, back, upper in (
+                    ("C4-2", "SHO", 40, 30, None),
+                    ("C4-11 Auto", "SEN", 720, 0, (900, True)),
+                    ("C4-13 negative", "DRI", -1, -3, None),
+                    ("C4-2 toggle", "FFS", 0, 1, None),
+                    ("C4-2 list", "ACP", 2, 3, None)):
+                fresh()
+                if upper:
+                    win.rows["SEN"].set_upper(*upper)
+                base = undo_to()
+                faults(o={attr: back})
+                apply({"FF": ff2, attr: asked})
+                faults()
+                result, cls = last()
+                check(quiet() and written_ids() == sorted(["FF", attr])
+                      and cls == (PARTLY, False) and result.status(attr) == MISMATCH
+                      and result.confirmed == ("FF",)
+                      and tiles(attr) == known(attr) == [back]
+                      and win.active_values == {"FF": ff2, attr: asked}
+                      and win.preset_adjusted == {attr: (asked, back)}
+                      and win.preset_state == "unconfirmed" and label() == "C3 Result ?"
+                      and tray().get("C3 Result (not confirmed)") is False
+                      and undo_to() == dict(base, FF=ff2) and not_confirmed in events
+                      and toast() == (partly + f"read back otherwise: {attr} "
+                                      f"({asked} → {back}).", None),
+                      f"{case}: shown as read back: {cls} {toast()} {tiles(attr)} "
+                      f"{win.preset_adjusted}")
+                if attr == "SHO":
+                    win.rows["SHO"].set(asked)          # by hand, not written
+                    win._update_preset_indicator()
+                    check(label() == "C3 Result ? •" and not win.pending,
+                          f"C4-30: a change by hand is marked: {label()}")
+                    win.rows["SHO"].set(back)
+                    win._update_preset_indicator()
+                if upper:
+                    win.rows["SEN"].set_upper(*kept["upper"])
+
+            # C4-7.-10., 12., 14. read back as a value the tile can't show as
+            # it is: it keeps what was written, and the message tells so
+            for case, attr, asked, back, upper in (
+                    ("C4-7 toggle", "FFS", 0, 7, None),
+                    ("C4-7 list", "ACP", 2, 9, None),
+                    ("C4-8 between steps", "SHO", 40, 35, None),
+                    ("C4-9 beyond the range", "SHO", 40, 110, None),
+                    ("C4-10 beyond the angle", "SEN", 720, 1080, (900, True)),
+                    ("C4-12 no Auto", "SEN", 720, 0, (900, False)),
+                    ("C4-14 negative", "DRI", -1, -7, None)):
+                fresh()
+                if upper:
+                    win.rows["SEN"].set_upper(*upper)
+                base = undo_to()
+                faults(o={attr: back})
+                apply({"FF": ff2, attr: asked})
+                faults()
+                result, cls = last()
+                check(quiet() and written_ids() == sorted(["FF", attr])
+                      and cls == (PARTLY, False) and result.status(attr) == MISMATCH
+                      and tiles(attr) == [asked] and known(attr) == [back]
+                      and win.active_values == {"FF": ff2, attr: asked}
+                      and win.preset_adjusted == {}
+                      and win.preset_state == "unconfirmed" and label() == "C3 Result ?"
+                      and undo_to() == dict(base, FF=ff2)
+                      and toast() == (partly + not_shown + f"{attr} ({asked} → "
+                                      f"{back}).", None),
+                      f"{case}: not shown: {cls} {toast()} {tiles(attr)}")
+                if upper:
+                    win.rows["SEN"].set_upper(*kept["upper"])
+
+            # C4-3. A write that failed, read back as asked for: still failed,
+            # no Undo to it (the tile showed that value already)
+            fresh()
+            base = undo_to()
+            faults(f=[path("FF")], o={"FF": ff2})
+            apply({"FF": ff2, "SHO": sho1})
+            faults()
+            result, cls = last()
+            check(quiet() and of("write") == [("write", [(path("FF"), ff2), (path("SHO"), sho1)])]
+                  and result.status("FF") == WRITE_FAILED
+                  and cls == (PARTLY, False) and result.confirmed == ("SHO",)
+                  and tiles("FF") == known("FF") == [ff2]
+                  and undo_to() == dict(base, SHO=sho1) and base["FF"] == ff1
+                  and win.preset_state == "unconfirmed" and win.preset_adjusted == {}
+                  and toast() == (cut + "FF", report),
+                  f"C4-3: failed, read back as asked for: {cls} {toast()}")
+            # C4-4. ... read back as it was before: shown so, compared to that
+            fresh()
+            base = undo_to()
+            faults(f=[path("FF")])
+            apply({"FF": ff2, "SHO": sho1})
+            faults()
+            result, cls = last()
+            check(quiet() and of("write") == [("write", [(path("FF"), ff2), (path("SHO"), sho1)])]
+                  and result.status("FF") == WRITE_FAILED
+                  and tiles("FF") == known("FF") == [ff1]
+                  and win.preset_adjusted == {"FF": (ff2, ff1)}
+                  and label() == "C3 Result ?" and undo_to() == dict(base, SHO=sho1)
+                  and ("status", i18n._("Write failed: {names}").format(names="FF"))
+                  in events and toast() == (cut + f"FF ({ff2} → {ff1})", report),
+                  f"C4-4: failed, as before: {toast()} {tiles('FF')}")
+            # C4-5. ... read back as yet another value: shown so, still failed
+            fresh()
+            base = undo_to()
+            faults(f=[path("FF")], o={"FF": 60})
+            apply({"FF": ff2, "SHO": sho1})
+            faults()
+            result, cls = last()
+            check(quiet() and of("write") == [("write", [(path("FF"), ff2), (path("SHO"), sho1)])]
+                  and result.status("FF") == WRITE_FAILED
+                  and cls == (PARTLY, False)
+                  and tiles("FF") == known("FF") == [60]
+                  and win.preset_adjusted == {"FF": (ff2, 60)}
+                  and undo_to() == dict(base, SHO=sho1)
+                  and toast() == (cut + f"FF ({ff2} → 60)", report),
+                  f"C4-5: failed, read back otherwise: {toast()} {tiles('FF')}")
+            # C4-6. Not read back: no value made up, the tile as written
+            fresh()
+            base = undo_to()
+            faults(u=["SHO"])
+            apply({"FF": ff2, "SHO": sho1})
+            faults()
+            result, cls = last()
+            check(quiet() and of("write") == [("write", [(path("FF"), ff2), (path("SHO"), sho1)])]
+                  and result.status("SHO") == UNREAD
+                  and cls == (UNCONFIRMED, False)
+                  and tiles("SHO") == [sho1] and known("SHO") == [None]
+                  and win.preset_adjusted == {} and undo_to() == dict(base, FF=ff2)
+                  and toast() == (unsure + "not read back: SHO.", None),
+                  f"C4-6: not read back: {toast()} {tiles('SHO')}")
+
+            # C4-15.-17. An angle cut to the wheelbase (and a change by hand)
+            win.rows["SEN"].set_upper(900, True)
+            fresh()
+            base = undo_to()
+            apply({"SEN": 1080, "FF": ff2})
+            result, cls = last()
+            check(quiet() and of("write") == [("write", [(path("SEN"), 900), (path("FF"), ff2)])]
+                  and cls == (APPLIED, True) and result.status("SEN") == CONFIRMED
+                  and tiles("SEN") == known("SEN") == [900]
+                  and win.active_values == {"SEN": 1080, "FF": ff2}
+                  and win.preset_adjusted == {"SEN": (1080, 900)}
+                  and undo_to() == dict(base, SEN=900, FF=ff2)
+                  and label() == "C3 Result ≈"
+                  and toast() == ("Preset “C3 Result” applied with limits. Details: "
+                                  "adjusted to the wheelbase: SEN.", None),
+                  f"C4-15: cut, confirmed: {cls} {toast()}")
+            base = undo_to()
+            faults(o={"SEN": 540})
+            apply({"SEN": 1080, "FF": ff2})
+            faults()
+            result, cls = last()
+            check(quiet() and of("write") == [("write", [(path("SEN"), 900), (path("FF"), ff2)])]
+                  and cls == (PARTLY, True) and result.status("SEN") == MISMATCH
+                  and dict(result.adjusted) == {"SEN": 900}
+                  and tiles("SEN") == known("SEN") == [540]
+                  and win.active_values == {"SEN": 1080, "FF": ff2}
+                  and win.preset_adjusted == {"SEN": (1080, 540)}
+                  and not win._unsaved_preset_changes() and label() == "C3 Result ?"
+                  and undo_to() == base
+                  and toast() == (partly + "adjusted to the wheelbase: SEN; read back "
+                                  "otherwise: SEN (900 → 540).", None),
+                  f"C4-16: cut, read back otherwise: {cls} {toast()} "
+                  f"{win.preset_adjusted}")
+            win.rows["SEN"].set(720)                    # by hand, not written
+            win._update_preset_indicator()
+            check(label() == "C3 Result ? •" and not win.pending,
+                  f"C4-30: a change by hand is marked: {label()}")
+            win.rows["SEN"].set(540)
+            win._update_preset_indicator()
+            # C4-17. Read back as stored in the preset, more than the tile
+            # shows: it keeps the angle cut, as written, and so does the
+            # reference; nothing of it counts as adjusted back
+            faults(o={"SEN": 1080})
+            apply({"SEN": 1080, "FF": ff2})
+            faults()
+            result, cls = last()
+            check(quiet() and of("write") == [("write", [(path("SEN"), 900), (path("FF"), ff2)])]
+                  and cls == (PARTLY, True) and result.status("SEN") == MISMATCH
+                  and tiles("SEN") == [900] and known("SEN") == [1080]
+                  and win.preset_adjusted == {"SEN": (1080, 900)}
+                  and label() == "C3 Result ?" and undo_to() == base
+                  and toast() == (partly + "adjusted to the wheelbase: SEN; "
+                                  + not_shown + "SEN (900 → 1080).", None),
+                  f"C4-17: read back as stored: {toast()} {win.preset_adjusted}")
+            win.rows["SEN"].set_upper(*kept["upper"])
+
+            # C4-18./19. A batch that can't be told apart: shown as read back
+            # all the same, nothing confirmed, A stays (not confirmed)
+            for case, back, named in (
+                    ("C4-18", 30, f"read back otherwise: SHO ({sho1} → 30)"),
+                    ("C4-19", 35, not_shown + f"SHO ({sho1} → 35)")):
+                fresh()
+                base = undo_to()
+                faults(f=[elsewhere], o={"SHO": back})
+                apply({"FF": ff2, "SHO": sho1}, name="C3 Batch")
+                faults()
+                result, cls = last()
+                check(quiet() and cls == (PARTLY, False) and result.confirmed == ()
+                      and result.status("SHO") == MISMATCH
+                      and tiles("SHO") == [back if back == 30 else sho1]
+                      and known("SHO") == [back]
+                      and win.active_preset == p and win.active_values == {"FF": ff1}
+                      and win.preset_state == "unconfirmed"
+                      and label() == "C3 Result ? •" and undo_to() == base
+                      and toast() == (partly.replace("C3 Result", "C3 Batch") + named
+                                      + "; the results of the write are not "
+                                      "certain.", report),
+                      f"{case}: unreliable: {cls} {toast()} {tiles('SHO')}")
+
+            # C4-21./22. Another change written with it, not of A, read back
+            # otherwise: shown so where the tile can, told apart from the
+            # preset; A stays applied, its Undo as it was
+            for case, back, named in (
+                    ("C4-21", 60, "other changes read back otherwise: "),
+                    ("C4-22", 65, "other changes " + not_shown)):
+                fresh()
+                fo_hand = other_for()
+                by_hand("FOR", fo_hand)
+                base = undo_to()
+                faults(o={"FOR": back})
+                apply({}, name="C3 Empty")
+                faults()
+                result, cls = last()
+                check(quiet() and written_ids() == ["FOR"] and not result.queued
+                      and tiles("FOR") == [back if back == 60 else fo_hand]
+                      and known("FOR") == [back]
+                      and win.active_preset == p and win.preset_state == "applied"
+                      and label() == "C3 Result" and tray().get("C3 Result") is True
+                      and undo_to() == base and not of("display")
+                      and win.status_label.get_label() == not_confirmed[1]
+                      and toast() == (empty + f" Details: {named}FOR ({fo_hand} → "
+                                      f"{back}).", None),
+                      f"{case}: other change: {toast()} {tiles('FOR')}")
+            # C4-21b. ... with a preset applied as confirmed: still applied
+            fresh()
+            fo_hand = other_for()
+            by_hand("FOR", fo_hand)
+            base = undo_to()
+            faults(o={"FOR": 60})
+            apply({"FF": ff2})
+            faults()
+            result, cls = last()
+            check(quiet() and cls == (APPLIED, False) and result.confirmed == ("FF",)
+                  and tiles("FOR") == known("FOR") == [60]
+                  and win.preset_state == "applied" and win.preset_adjusted == {}
+                  and tray().get("C3 Result") is True
+                  and undo_to() == dict(base, FF=ff2)
+                  and of("display") == [("display", "C3 Result", True)]
+                  and win.status_label.get_label() == not_confirmed[1]
+                  and toast() == (f"Preset “C3 Result” applied. Details: other changes "
+                                  f"read back otherwise: FOR ({fo_hand} → 60).", None),
+                  f"C4-21b: other change, preset confirmed: {toast()}")
+
+            # C4-24. One batch of everything: failed, confirmed, read back
+            # otherwise (shown, not shown), not read back
+            fresh()
+            base = undo_to()
+            fo_set, ffs = other_for(), other("FFS", 0, 1)
+            faults(f=[path("FF")], u=["DRI"], o={"SHO": 30, "FFS": 7})
+            apply({"FF": ff2, "FOR": fo_set, "FFS": ffs, "SHO": sho1, "DRI": -2})
+            faults()
+            result, cls = last()
+            check(quiet() and written_ids() == ["DRI", "FF", "FFS", "FOR", "SHO"]
+                  and cls == (PARTLY, False) and result.confirmed == ("FOR",)
+                  and [result.status(a) for a in ("FF", "FOR", "FFS", "SHO", "DRI")]
+                  == [WRITE_FAILED, CONFIRMED, MISMATCH, MISMATCH, UNREAD]
+                  and tiles("FF", "FOR", "FFS", "SHO", "DRI")
+                  == [ff1, fo_set, ffs, 30, -2]
+                  and known("FF", "FOR", "FFS", "SHO", "DRI")
+                  == [ff1, fo_set, 7, 30, None]
+                  and win.preset_adjusted == {"FF": (ff2, ff1), "SHO": (sho1, 30)}
+                  and win.preset_state == "unconfirmed" and label() == "C3 Result ?"
+                  and undo_to() == dict(base, FOR=fo_set)
+                  and win.status_label.get_label()
+                  == i18n._("Write failed: {names}").format(names="FF")
+                  and toast() == (cut + f"FF ({ff2} → {ff1}). Details: read back "
+                                  f"otherwise: SHO ({sho1} → 30); not read back: DRI; "
+                                  + not_shown + f"FFS ({ffs} → 7).", report),
+                  f"C4-24: everything at once: {toast()} {win.preset_adjusted}")
+
+            # C4-25. No tile, or a greyed out one: not shown, none set, also
+            # where it shows that value (R1b: looked at before the value);
+            # a tile shown that shows it already: shown
+            events.clear()
+            sho_before, for_before = win.rows["SHO"].get(), win.rows["FOR"].get()
+            win.rows["SHO"].set_supported(False)
+            try:
+                parts = win._show_read_back(window_module.Written(
+                    paths={}, writes={}, failed=(), failed_ids=(), unmatched=(),
+                    ok=(), readback={"XYZ": 5, "SHO": sho_before, "FF": None,
+                                     "FOR": for_before}),
+                    ("XYZ", "SHO", "FF", "FOR"))
+            finally:
+                win.rows["SHO"].set_supported(True)
+            check(parts == ({"FOR": for_before}, {"XYZ": 5, "SHO": sho_before})
+                  and win.rows["SHO"].get() == sho_before and not events
+                  and not win.pending and not win._live_timer,
+                  f"C4-25: no tile, greyed out: {parts}")
+
+            # C4-27. A tile that takes another value than looked up (a stand-in
+            # of the tile, not GTK): put back to what it showed, not shown
+            # as read back, logged; nothing written by that
+            sho_row = win.rows["SHO"]
+            for case, put_back in (("C4-27", True), ("C4-27b", False)):
+                fresh()
+                base = undo_to()
+                calls = []
+
+                def odd_set(value, silent=True):
+                    """Shows 20 for 30 (and, unless put_back, for everything
+                    after the preset's own value)."""
+                    calls.append(value)
+                    tile_set(sho_row, 20 if value == 30 or (
+                        not put_back and len(calls) > 1) else value, silent)
+                sho_row.set = odd_set
+                logged = len(tile_logged)
+                try:
+                    faults(o={"SHO": 30})
+                    apply({"FF": ff2, "SHO": sho1})
+                    faults()
+                finally:
+                    del sho_row.set
+                result, cls = last()
+                check(quiet() and calls == [sho1, 30, sho1]
+                      and cls == (PARTLY, False) and result.status("SHO") == MISMATCH
+                      and tiles("SHO") == [sho1 if put_back else 20]
+                      and known("SHO") == [30] and win.preset_adjusted == {}
+                      and undo_to() == dict(base, FF=ff2)
+                      and label() == ("C3 Result ?" if put_back else "C3 Result ? •")
+                      and tile_logged[logged:] == [
+                          (tile_messages[0], ("SHO", 20, 30, sho1)) if put_back
+                          else (tile_messages[1], ("SHO", 20, 30, sho1))]
+                      and toast() == (partly + not_shown + f"SHO ({sho1} → 30).", None),
+                      f"{case}: another value taken: {calls} {tiles('SHO')} "
+                      f"{tile_logged[logged:]} {toast()}")
+                if not put_back:
+                    sho_row.set(sho1)               # the tile only, nothing written
+                    win._update_preset_indicator()
+            check("set" not in vars(sho_row) and not win.pending,
+                  "C4-27: the tile's stand-in taken away")
+
+            # --- c4b-R2: the last status line, values not shown (R1a), tiles
+            # that show the value read back already (R1b)
+            in_sync = i18n._("In sync with device")
+            unshowable = i18n._("Some values of the wheelbase can't be shown here")
+
+            def status_line():
+                return win.status_label.get_label()
+
+            # R1b-1. A tile that shows the value read back already: shown,
+            # not set again (only the preset's own value is set, once)
+            fresh()
+            ff_row, calls = win.rows["FF"], []
+
+            def counted(value, silent=True):
+                calls.append(value)
+                tile_set(ff_row, value, silent)
+            ff_row.set = counted
+            try:
+                apply({"FF": ff2, "SHO": sho1})
+            finally:
+                del ff_row.set
+            result, cls = last()
+            check(quiet() and of("write") == [
+                ("write", [(path("FF"), ff2), (path("SHO"), sho1)])]
+                  and calls == [ff2] and cls == (APPLIED, False)
+                  and tiles("FF") == [ff2] and win.rows["FF"].baseline == ff2
+                  and status_line() == in_sync and "set" not in vars(ff_row),
+                  f"R1b-1: shown already, not set: {calls} {status_line()!r}")
+            # R1b-2. An angle at a largest value off the steps (1075): shown
+            # as read back, though not in the steps the look-up wants
+            win.rows["SEN"].set_upper(1075, True)
+            try:
+                fresh()
+                base = undo_to()
+                apply({"SEN": 1080, "FF": ff2})
+                result, cls = last()
+                check(quiet() and of("write") == [
+                    ("write", [(path("SEN"), 1075), (path("FF"), ff2)])]
+                      and not presets_module._shows_exactly(win.rows["SEN"], 1075)
+                      and cls == (APPLIED, True) and result.status("SEN") == CONFIRMED
+                      and tiles("SEN") == known("SEN") == [1075]
+                      and win.preset_adjusted == {"SEN": (1080, 1075)}
+                      and undo_to() == dict(base, SEN=1075, FF=ff2)
+                      and label() == "C3 Result ≈" and status_line() == in_sync
+                      and toast() == ("Preset “C3 Result” applied with limits. "
+                                      "Details: adjusted to the wheelbase: SEN.", None),
+                      f"R1b-2: off the steps: {cls} {toast()} {status_line()!r}")
+            finally:
+                win.rows["SEN"].set_upper(*kept["upper"])
+
+            # R2-A. Applied, another change written with it as it was asked
+            fresh()
+            fo_hand = other_for()
+            by_hand("FOR", fo_hand)
+            base = undo_to()
+            apply({"FF": ff2})
+            result, cls = last()
+            check(quiet() and written_ids() == ["FF", "FOR"] and cls == (APPLIED, False)
+                  and win.preset_state == "applied" and tray().get("C3 Result") is True
+                  and of("display") == [("display", "C3 Result", True)]
+                  and undo_to() == dict(base, FF=ff2) and win.preset_adjusted == {}
+                  and status_line() == in_sync
+                  and toast() == ("Preset “C3 Result” applied", None),
+                  f"R2-A: other change confirmed: {toast()} {status_line()!r}")
+            # R2-C. ... read back as a value its tile can't show, and not as
+            # written: not confirmed, but the preset stays applied
+            fresh()
+            fo_hand = other_for()
+            by_hand("FOR", fo_hand)
+            base = undo_to()
+            faults(o={"FOR": 65})
+            apply({"FF": ff2})
+            faults()
+            result, cls = last()
+            check(quiet() and cls == (APPLIED, False) and result.confirmed == ("FF",)
+                  and win.preset_state == "applied" and tray().get("C3 Result") is True
+                  and of("display") == [("display", "C3 Result", True)]
+                  and tiles("FOR") == [fo_hand] and known("FOR") == [65]
+                  and undo_to() == dict(base, FF=ff2)
+                  and status_line() == not_confirmed[1]
+                  and toast() == (f"Preset “C3 Result” applied. Details: other changes "
+                                  f"read back as a value that can't be shown here: "
+                                  f"FOR ({fo_hand} → 65).", None),
+                  f"R2-C: other change not shown: {toast()} {status_line()!r}")
+            # R2-F. A preset this version can use none of, with another change
+            # read back as a value its tile can't show: A stays applied
+            fresh()
+            fo_hand = other_for()
+            by_hand("FOR", fo_hand)
+            base = undo_to()
+            faults(o={"FOR": 65})
+            apply({"XYZ": 1}, name="C3 Unknown")
+            faults()
+            result, cls = last()
+            check(quiet() and written_ids() == ["FOR"] and cls == (NOT_KNOWN, True)
+                  and win.active_preset == p and win.preset_state == "applied"
+                  and tray().get("C3 Result") is True and not of("display")
+                  and undo_to() == base and status_line() == not_confirmed[1]
+                  and toast() == (f"Preset “C3 Unknown” not applied: this version can "
+                                  f"use none of its settings. Details: entries this "
+                                  f"version can't use: 1; other changes read back as a "
+                                  f"value that can't be shown here: FOR ({fo_hand} → "
+                                  f"65).", None),
+                  f"R2-F: not known, other change not shown: {toast()}")
+            # R2-G. Not confirmed itself, another change read back otherwise
+            fresh()
+            fo_hand = other_for()
+            by_hand("FOR", fo_hand)
+            base = undo_to()
+            faults(u=["SHO"], o={"FOR": 60})
+            apply({"FF": ff2, "SHO": sho1})
+            faults()
+            result, cls = last()
+            check(quiet() and cls == (UNCONFIRMED, False)
+                  and win.preset_state == "unconfirmed"
+                  and tray().get("C3 Result (not confirmed)") is False
+                  and not of("display") and tiles("FOR") == [60]
+                  and undo_to() == dict(base, FF=ff2)
+                  and status_line() == not_confirmed[1]
+                  and toast() == (unsure + f"not read back: SHO; other changes read "
+                                  f"back otherwise: FOR ({fo_hand} → 60).", None),
+                  f"R2-G: unconfirmed and other change: {toast()}")
+            # R2-P. Confirmed, but the tile can't show it any more (R1a: with
+            # both values, the same): the display problem alone is told; no
+            # Undo to it; from the tray, the same words
+            fresh()
+            base = undo_to()
+            faults(g=["SHO"])
+            win._in_background = True
+            try:
+                apply({"FF": ff2, "SHO": sho1})
+            finally:
+                faults()
+                win._in_background = kept["background"]
+                win.rows["SHO"].set_supported(True)
+            result, cls = last()
+            text = (f"Preset “C3 Result” applied. Details: read back as a value that "
+                    f"can't be shown here: SHO ({sho1} → {sho1}).")
+            check(quiet() and of("write") == [
+                ("write", [(path("FF"), ff2), (path("SHO"), sho1)])]
+                  and cls == (APPLIED, False) and result.confirmed == ("FF", "SHO")
+                  and win.preset_state == "applied" and tray().get("C3 Result") is True
+                  and of("display") == [("display", "C3 Result", True)]
+                  and tiles("SHO") == known("SHO") == [sho1]
+                  and undo_to() == dict(base, FF=ff2) and win.preset_adjusted == {}
+                  and status_line() == unshowable and toast() == (text, None)
+                  and of("desktop") == [("desktop", "tray-preset", "Understeer", text)],
+                  f"R2-P: only not shown: {toast()} {status_line()!r} {events}")
+            # R2-P2. ... another change the same way (R1a), the preset A stays
+            fresh()
+            fo_hand = other_for()
+            by_hand("FOR", fo_hand)
+            base = undo_to()
+            faults(g=["FOR"])
+            try:
+                apply({}, name="C3 Empty")
+            finally:
+                faults()
+                win.rows["FOR"].set_supported(True)
+            result, cls = last()
+            check(quiet() and written_ids() == ["FOR"] and cls == (EMPTY, False)
+                  and win.active_preset == p and win.preset_state == "applied"
+                  and tray().get("C3 Result") is True and undo_to() == base
+                  and tiles("FOR") == known("FOR") == [fo_hand]
+                  and status_line() == unshowable
+                  and toast() == (empty + f" Details: other changes read back as a "
+                                  f"value that can't be shown here: FOR ({fo_hand} → "
+                                  f"{fo_hand}).", None),
+                  f"R2-P2: other change only not shown: {toast()} {status_line()!r}")
+            check(all(r.row.get_sensitive() for r in win.rows.values())
+                  and not grey and "set" not in vars(win.rows["FF"]),
+                  "c4b-R2: tiles supported again, stand-ins taken away")
+
+            # --- R5: saving and the other ways a preset changes
+            fresh()
+            saved = reserve("C3 Saved")
+            check(write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                  and win.active_preset == saved and win.preset_state == "saved"
+                  and win.preset_adjusted == {} and label() == "C3 Saved"
+                  and tray().get("C3 Saved") is False,
+                  f"R5-1: saved new: {win.preset_state} {tray()}")
+            by_hand("FOR", other_for())             # pending, of no preset
+            two = reserve("C3 Saved Two")
+            check(write_own(two, lambda: win._write_preset(two, "C3 Saved Two"))
+                  and win.preset_state == "saved",
+                  f"R5-2: saved new, something pending: {win.preset_state}")
+            win._cancel_pending()
+            everything = win._collect_values()
+            apply(everything, name="C3 Saved")
+            check(win.preset_state == "applied", f"R5-3: applied: {win.preset_state}")
+            check(write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                  and win.preset_state == "applied"
+                  and tray().get("C3 Saved") is True,
+                  f"R5-3: saved again as it was: {win.preset_state}")
+            win.rows["FF"].set(other("FF", 41, 42))     # changed, not written
+            check(write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                  and win.preset_state == "saved" and win.preset_adjusted == {},
+                  f"R5-4: saved with other values: {win.preset_state}")
+            everything = win._collect_values()
+            apply(dict(everything, XYZ=1), name="C3 Saved")
+            check(win.preset_state == "limited"
+                  and write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                  and win.preset_state == "limited",
+                  f"R5-5: with limits, saved as it was: {win.preset_state}")
+            win.rows["SEN"].set_upper(900, True)
+            apply(dict(everything, SEN=1080), name="C3 Saved")
+            check(win.preset_state == "limited"
+                  and win.preset_adjusted == {"SEN": (1080, 900)},
+                  f"R5-6: adjusted: {win.preset_adjusted}")
+            check(write_own(saved, lambda: win._write_imported(
+                saved, "C3 Saved", dict(win.active_values)))
+                  and win.preset_state == "limited"
+                  and win.preset_adjusted == {"SEN": (1080, 900)},
+                  f"R5-6: imported the same: {win.preset_state} {win.preset_adjusted}")
+            check(write_own(saved, lambda: win._write_imported(
+                saved, "C3 Saved", dict(win.active_values, FF=other("FF", 41, 42))))
+                  and win.preset_state == "saved" and win.preset_adjusted == {},
+                  f"R5-7: imported other values: {win.preset_state}")
+            apply(dict(everything, SEN=1080), name="C3 Saved")
+            check(write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                  and win.preset_state == "saved" and win.preset_adjusted == {}
+                  and win.active_values["SEN"] == 900,
+                  f"R5-7: saved as cut: not what was applied: {win.preset_state}")
+            win.rows["SEN"].set_upper(*kept["upper"])
+            everything = win._collect_values()
+            faults(u=["FF"])
+            apply(everything, name="C3 Saved")
+            faults()
+            check(win.preset_state == "unconfirmed"
+                  and write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                  and win.preset_state == "unconfirmed",
+                  f"R5-8: not confirmed, saved: {win.preset_state}")
+            win.device_path = None
+            try:
+                apply(everything, name="C3 Saved")
+                check(win.preset_state == "offline"
+                      and write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                      and win.preset_state == "offline"
+                      and write_own(three := reserve("C3 Saved Three"),
+                                    lambda: win._write_preset(three, "C3 Saved Three"))
+                      and win.preset_state == "offline",
+                      f"R5-9: offline, saved: {win.preset_state}")
+            finally:
+                win.device_path = device_path
+            win.writable = False
+            try:
+                apply(dict(everything, FF=other("FF", 41, 42)), name="C3 Saved")
+                check(win.preset_state == "pending"
+                      and write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                      and win.preset_state == "pending",
+                      f"R5-10: waiting, saved: {win.preset_state}")
+            finally:
+                win._cancel_pending()
+                win.writable = True
+            state_before = (win.preset_state, dict(win.preset_adjusted))
+            renamed = reserve("C3 Renamed")
+            may_write(saved)
+            write_own(renamed, lambda: win._rename_preset(saved, "C3 Saved",
+                                                          "C3 Renamed"))
+            gone(saved)
+            check(win.active_preset == renamed and not os.path.lexists(saved)
+                  and (win.preset_state, win.preset_adjusted) == state_before,
+                  f"R5-11: renamed: {win.active_preset} {win.preset_state}")
+            apply(everything, name="C3 Renamed")
+            win.rows["FF"].set(other("FF", 41, 42))
+            write_own(renamed, lambda: win._overwrite_preset(renamed, "C3 Renamed"))
+            check(win.preset_state == "saved" and callable(win._toast_action),
+                  f"R5-12: overwritten: {win.preset_state}")
+            write_own(renamed, win._toast_action)       # Undo: the file back
+            check(win.preset_state == "saved"
+                  and win.active_values == config.read_preset(renamed)[1],
+                  f"R5-12: undone, not applied by that: {win.preset_state}")
+            may_write(renamed)
+            win._delete_presets([renamed])              # into the test's bin
+            gone(renamed)
+            check(win.active_preset is None and win.preset_state is None
+                  and win.preset_adjusted == {} and tray().get("C3 Renamed") is None,
+                  f"R5-13: deleted: {win.preset_state}")
+
+            # --- P1: what the display is asked to show, written for real
+            # only by the stand-in's result; the window's own decision runs
+            win.preset_display_row.set_active(True)
+            try:
+                # G. A write that fails: nothing is known shown, so the
+                # next one writes again
+                display_results[:] = [window_module.display.DENIED]
+                fresh()
+                check(of("display write") == [("display write", shown_text("C3 Result"))]
+                      and win._display_shown is None,
+                      f"G: failed write: {events} {win._display_shown!r}")
+                fresh()
+                check(of("display write") == [("display write", shown_text("C3 Result"))]
+                      and win._display_shown == shown_text("C3 Result"),
+                      f"G: written next time: {events}")
+                # The same preset applied again: shown already
+                fresh()
+                check(not of("display write"), f"again: nothing written: {events}")
+                # Not confirmed: nothing; E. then confirmed: shown
+                faults(u=["FF"])
+                apply({"FF": ff2}, name="Rally C3")
+                faults()
+                check(not of("display write")
+                      and win._display_shown == shown_text("C3 Result"),
+                      f"E: not confirmed: nothing written: {events}")
+                apply({"FF": ff1}, name="Rally C3")
+                check(of("display write") == [("display write", shown_text("Rally C3"))],
+                      f"E: confirmed: shown: {events}")
+                # Switching slots asks nothing written (P1), named or not
+                events.clear()
+                shown = win._display_shown
+                win._show_preset_name("C3 Result", confirmed=False)
+                win._show_preset_name(None, confirmed=False)
+                check(not of("display write") and win._display_shown == shown,
+                      f"slot: nothing written: {events}")
+                # D. then the same preset again: as shown, nothing written
+                fresh()
+                win._show_preset_name("Rally C3", confirmed=False)
+                win._show_preset_name(None, confirmed=False)
+                fresh()
+                check(not of("display write"), f"D: nothing more: {events}")
+                # J. another preset not confirmed, then its slot
+                faults(u=["FF"])
+                apply({"FF": ff2}, name="Rally C3")
+                faults()
+                win._show_preset_name("Rally C3", confirmed=False)
+                check(not of("display write")
+                      and win._display_shown == shown_text("C3 Result"),
+                      f"J: nothing written: {events}")
+                # K. a name the display can't show, not confirmed, then a slot
+                # without preset: nothing; applied as confirmed: cleared
+                faults(u=["FF"])
+                apply({"FF": ff1}, name="kmx")
+                faults()
+                win._show_preset_name(None, confirmed=False)
+                check(not of("display write")
+                      and win._display_shown == shown_text("C3 Result"),
+                      f"K: nothing written: {events}")
+                apply({"FF": ff2}, name="kmx")
+                check(of("display write") == [("display write",
+                                               window_module.display.CLEAR_TEXT)],
+                      f"K: applied: cleared as before: {events}")
+                # Taken out of the slot by the user: cleared, as before
+                fresh()
+                events.clear()
+                win._remove_preset_from_slot()
+                check(of("display write") == [("display write",
+                                               window_module.display.CLEAR_TEXT)]
+                      and win.active_preset is None,
+                      f"removed from the slot: cleared: {events}")
+
+                # --- R1: PresetApply can't be made after the write
+                real_model = presets_module.PresetApply
+
+                def broken(**_facts):
+                    raise ValueError("facts that don't fit (test)")
+
+                def untold(stored, **how):
+                    presets_module.PresetApply = broken
+                    try:
+                        apply(stored, name="C3 Untold", **how)
+                    finally:
+                        presets_module.PresetApply = real_model
+                    return True                 # back without the ValueError
+
+                told = ("Preset “C3 Untold”: what became of it could not be told "
+                        "for certain.")
+                # A. After a write that went well
+                fresh()
+                logged = len(untold_logged)
+                check(untold({"FF": ff2}) and of("write") == [
+                    ("write", [(path("FF"), ff2)])] and io_as_before()
+                    and win.active_preset == p and win.preset_state == "unconfirmed"
+                    and win.rows["FF"].baseline == ff1 and not of("display")
+                    and not_confirmed in events and toast() == (told, report)
+                    and untold_logged[logged:] == [True],
+                    f"R1-A: can't be told: {win.preset_state} {toast()} {untold_logged}")
+                # B. With another change whose write failed; c4 (E-4): no
+                # tile shows what was read back, FOR shows the value by hand
+                fresh()
+                fo_hand = other_for()
+                by_hand("FOR", fo_hand)
+                faults(f=[path("FOR")])
+                check(untold({"FF": ff2})
+                      and ("status", i18n._("Write failed: {names}").format(names="FOR"))
+                      in events and toast() == (told + " Details: could not write: "
+                                                "FOR.", report)
+                      and win.preset_state == "unconfirmed"
+                      and win.rows["FOR"].get() == fo_hand
+                      and win.device_values["FOR"] != fo_hand
+                      and of("finish") == [("finish", None, None)],
+                      f"R1-B: other write failed: {toast()}")
+                # C. With a failed path that is none written
+                fresh()
+                faults(f=[elsewhere])
+                check(untold({"FF": ff1}) and toast() == (
+                    told + " Details: the results of the write are not certain.",
+                    report), f"R1-C: unreliable batch: {toast()}")
+                faults()
+                # D. For a game and from the tray, while the window is closed
+                fresh()
+                win._in_background = True
+                try:
+                    check(untold({"FF": ff2}, game="C3 Game")
+                          and of("desktop") == [("desktop", "game-preset",
+                                                 "C3 Game started", told)]
+                          and toast() == ("C3 Game started: " + told, report),
+                          f"R1-D: game: {events}")
+                    check(untold({"FF": ff1}) and of("desktop") == [
+                        ("desktop", "tray-preset", "Understeer", told)],
+                        f"R1-D: tray: {events}")
+                finally:
+                    win._in_background = kept["background"]
+                check(not of("display write") and untold_logged[logged:] == [True] * 5,
+                      f"R1: nothing on the display, each logged: {untold_logged}")
+            finally:
+                display_results.clear()
+                win.preset_display_row.set_active(bool(kept["display"][0]))
+            faults()
+            # 33.-36. Nothing else written, read or asked for a password
+            check(len(guard.violations) == violations
+                  and device._run_write_batch is _privileged_batch,
+                  "no privileged write, no password asked for")
+        finally:
+            faults()
+            for name in reversed(put):
+                delattr(win, name)
+            window_module.write_values = real_write
+            window_module.display.write = real_display
+            presets_module.PresetApply = kept["model"]
+            logging.getLogger("understeer.window").removeHandler(untold_handler)
+            win.device_path = device_path
+            win._in_background = kept["background"]
+            win.preset_display_row.set_active(bool(kept["display"][0]))
+            win._display_shown = kept["display"][1]     # nothing was written
+            win._cancel_pending()       # nothing was pending before
+            win.writable = kept["writable"]
+            win.rows["SEN"].set_upper(*kept["upper"])
+            odd = not_fake(kept["files"])
+            check(not odd, f"preset results: not put back, no fake files: {odd}")
+            if not odd:
+                for a, data in kept["files"].items():
+                    (dev / a).write_bytes(data)
+            win.device_values = dict(kept["device_values"])
+            for a, row in win.rows.items():
+                if row.row.get_sensitive() != kept["supported"][a]:
+                    row.set_supported(kept["supported"][a])
+                if row.get() != kept["shown"][a]:
+                    row.set(kept["shown"][a])
+                row.set_baseline(kept["baselines"][a])
+            for preset, ownership_state in owned.items():
+                if ownership_state == "made" and plain_there(preset):
+                    preset.unlink()             # made by this step, nothing else
+                elif os.path.lexists(preset):
+                    # Not known for certain to be this step's own: left there
+                    check(False, f"preset results: not removed, not known as "
+                                 f"its own: {preset} ({ownership_state})")
+            win._set_active_preset(*kept["active"])
+            win._preset_unwritten = kept["unwritten"]
+            win._pending_preset = kept["waiting"]
+            win._preset_slot, win._slot_presets = kept["slot"][0], dict(kept["slot"][1])
+            win._confirmed_here = kept["confirmed"][0]
+            win._slot_confirmed = dict(kept["confirmed"][1])
+            win._slot_unsure = kept["unsure"]
+        check(window_module.write_values is real_write
+              and window_module.display.write is real_display
+              and presets_module.PresetApply is kept["model"]
+              and all(getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                      for n in names),
+              "preset results: every stand-in taken away again")
+        after = state()
+        check(after == kept and not win.pending and not win._live_timer,
+              "preset results: left as found: " + ", ".join(
+                  k for k in kept if after[k] != kept[k]))
+    yield "preset results", preset_results
+
+    def device_context():
+        """c5b (E10, NF-2): what is known of a preset holds for the wheelbase
+        and the slot it was applied in only. Connecting, disconnecting and
+        switching slots run through the window's own code; only the folder
+        the wheelbase is looked for in changes (device.SYSFS_GLOB, as in
+        "library wheelbase gone"), and a second fake wheelbase, made new in
+        the test's folder, is moved there and back to be unplugged."""
+        TunerWindow = window_module.TunerWindow
+        names = ("_read_value", "_notify")
+        root = os.path.realpath(scratch)
+        sysfs = os.path.join(root, "sysfs")
+        fake_glob = device.SYSFS_GLOB
+        none_glob = str(scratch / "sysfs" / "none" / "*")
+        other_root = scratch / "sysfs" / "other"
+        other = other_root / "ftec_tuning" / dev.name     # same model, own folder
+        away = other_root / "away" / dev.name
+        other_glob = str(other.parent / "*")
+        # Where each fake folder must be: from the test's own folder only
+        expected = {str(dev): os.path.join(sysfs, "ftec_tuning", dev.name),
+                    str(other): os.path.join(sysfs, "other", "ftec_tuning", dev.name),
+                    str(away): os.path.join(sysfs, "other", "away", dev.name)}
+        presets_dir = os.path.realpath(config.CONFIG_DIR)
+
+        def fake_dir(folder):
+            """folder, as the window has it, is the folder of one of the two
+            fake wheelbases: a plain folder, exactly where it must be."""
+            folder = str(folder)
+            return (folder in (str(dev), str(other)) and not os.path.islink(folder)
+                    and os.path.isdir(folder)
+                    and os.path.realpath(folder) == expected[folder])
+
+        def fake_file(p):
+            """p is a setting file of a fake wheelbase: its own plain file
+            (no link, no second name), exactly where it must be."""
+            folder, attr = os.path.split(str(p))
+            if attr not in VALUES or not fake_dir(folder) or os.path.islink(p):
+                return False
+            try:
+                links = os.lstat(p).st_nlink
+            except OSError:
+                return False
+            return (os.path.isfile(p) and links == 1
+                    and os.path.realpath(p) == os.path.join(expected[folder], attr))
+
+        def not_fake(folder):
+            return [a for a in VALUES if not fake_file(os.path.join(str(folder), a))]
+
+        problems = [what for what, ok in (
+            ("the fake wheelbase", win.device_path == str(dev) and fake_dir(dev)),
+            ("its files", not not_fake(dev)),
+            ("its folder looked in", fake_glob == str(scratch / "sysfs" / "ftec_tuning" / "*")),
+            ("nothing pending", not win.pending and not win._live_timer),
+            ("display option off", not config.get_setting("preset_on_display")),
+            ("window shown", not win._in_background),
+            ("no game running with a preset", not any(
+                g["auto"] and g["game"] in win._game_watch.running
+                for g in win.games_page.games)),
+            ("no second wheelbase yet", not os.path.lexists(other_root)),
+            ("the presets in the test's folder", presets_dir.startswith(root + os.sep)),
+            ("no stand-ins in place", window_module.write_values is device.write_values
+             and window_module.find_device_path is device.find_device_path
+             and all(getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                     for n in names)),
+        ) if not ok]
+        check(not problems, f"device context: not run, not as expected: {problems}")
+        if problems:
+            return
+
+        def state():
+            return dict(
+                device=(win.device_path, win.writable, win.rumble_path,
+                        win.angle_max, win.angle_auto, dict(win.wheel),
+                        win.capabilities, win.tuning_mode.advanced),
+                slot_names=(win.model, dict(win.slot_names),
+                            dict(win.standard_slot_names), dict(win._mode_slots)),
+                plug_tick=getattr(win, "_plug_tick", None),
+                device_values=dict(win.device_values),
+                files=None if not_fake(dev) else
+                {a: (dev / a).read_bytes() for a in VALUES},
+                shown={a: r.get() for a, r in win.rows.items()},
+                baselines={a: r.baseline for a, r in win.rows.items()},
+                supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+                active=(win.active_preset, dict(win.active_values),
+                        win.preset_state, dict(win.preset_adjusted)),
+                unwritten=win._preset_unwritten,
+                confirmed=(win._confirmed_here, dict(win._slot_confirmed)),   # E9-b
+                unsure=win._slot_unsure,
+                waiting=win._pending_preset,          # c5c
+                slot=(win._preset_slot, dict(win._slot_presets)),
+                upper=(int(win.rows["SEN"].adj.get_upper()), win.rows["SEN"].has_auto),
+                glob=device.SYSFS_GLOB,
+                display=(config.get_setting("preset_on_display"), win._display_shown),
+                games=([dict(g) for g in win.games_page.games],
+                       set(win._game_watch.running)),
+                background=win._in_background)
+        kept = state()
+        games_list = win.games_page.games       # the same list put back
+        real_write, real_read = window_module.write_values, win._read_value
+        real_notify, real_display = win._notify, window_module.display.write
+        real_find = window_module.find_device_path
+        reads, writes, shows, told, put = [], [], [], [], []
+
+        def read(attr_id):
+            path = os.path.join(win.device_path or "", attr_id)
+            if win.device_path is None or not fake_file(path):
+                raise AssertionError(f"read outside the fake wheelbases: {path}")
+            reads.append(attr_id)
+            return real_read(attr_id)
+
+        def write(values):
+            outside = [p for p in values if not fake_file(p)]
+            if outside:                 # never handed on to write_values()
+                raise AssertionError(f"write outside the fake wheelbases: {outside}")
+            writes.append(dict(values))
+            return real_write(values)
+
+        def display_write(path, text):
+            shows.append(text)          # never written
+            return window_module.display.OK
+
+        def notify(text, button=None, action=None):
+            told.append(text)
+            real_notify(text, button, action)
+
+        # The test presets, as in "preset results": "reserved" (checked not
+        # there, nothing written yet), "made" (written by this step, a plain
+        # file there after each write; saving may replace the file, so no
+        # inode is kept), "gone" (renamed on purpose, checked not there).
+        owned = {}
+
+        def plain_there(preset):
+            """preset is a plain file of its own in the folder of the test's
+            presets."""
+            return (os.path.isfile(preset) and not os.path.islink(preset)
+                    and not os.path.islink(preset.parent)
+                    and os.path.realpath(preset.parent) == presets_dir
+                    and os.path.realpath(preset) == os.path.join(presets_dir, preset.name)
+                    and os.lstat(preset).st_nlink == 1)
+
+        def reserve(name):
+            preset = config.preset_path(name)
+            if (preset in owned or os.path.lexists(preset)
+                    or os.path.islink(preset.parent)
+                    or os.path.realpath(preset.parent) != presets_dir):
+                raise AssertionError(f"no new test preset there: {preset}")
+            owned[preset] = "reserved"
+            return preset
+
+        def may_write(preset):
+            state_of = owned.get(preset)
+            if not (state_of == "reserved" and not os.path.lexists(preset)
+                    or state_of == "made" and plain_there(preset)):
+                raise AssertionError(f"test preset not its own: {preset} {state_of}")
+
+        def made(preset):
+            if not plain_there(preset):
+                raise AssertionError(f"test preset not written as expected: {preset}")
+            owned[preset] = "made"
+
+        def gone(preset):
+            if os.path.lexists(preset):
+                raise AssertionError(f"test preset still there: {preset}")
+            owned[preset] = "gone"
+
+        def write_own(preset, call):
+            """call(), which writes preset (through the window's own code or
+            config), checked before and after."""
+            may_write(preset)
+            result = call()
+            made(preset)
+            return result
+
+        def preset(name, values):
+            path = config.preset_path(name)
+            if owned.get(path) != "made":
+                path = reserve(name)
+            write_own(path, lambda: config.write_preset(path, name, values))
+            return path
+
+        # The second fake wheelbase: "none" (not made), "here" (in its
+        # folder, looked for), "away" (moved out: unplugged)
+        where = ["none"]
+
+        def make_other(slot):
+            """The second fake wheelbase, made new: folders and files that
+            weren't there, each checked where it must be."""
+            for folder in (other_root, other_root / "ftec_tuning", other,
+                           other_root / "away"):
+                folder.mkdir()          # an error if it is there already
+                rel = os.path.relpath(str(folder), str(scratch / "sysfs"))
+                if os.path.islink(folder) or os.path.realpath(folder) != \
+                        os.path.join(sysfs, rel):
+                    raise AssertionError(f"second wheelbase not where made: {folder}")
+            for k, v in dict(VALUES, SLOT=slot).items():
+                with open(other / k, "x") as f:     # never over another file
+                    f.write(f"{v}\n")
+            where[0] = "here"
+            odd = not_fake(other)
+            if odd:
+                raise AssertionError(f"second wheelbase not as made: {odd}")
+
+        def move(to_away):
+            """Unplug the second fake wheelbase (to_away) or plug it in
+            again: only from and to where this step keeps it."""
+            src, dst = (other, away) if to_away else (away, other)
+            if not (where[0] == ("here" if to_away else "away")
+                    and not os.path.islink(src) and os.path.isdir(src)
+                    and os.path.realpath(src) == expected[str(src)]
+                    and not os.path.lexists(dst) and not os.path.islink(dst.parent)
+                    and os.path.realpath(dst.parent)
+                    == os.path.dirname(expected[str(dst)])):
+                raise AssertionError(f"not moved, not as made: {src} -> {dst}")
+            os.rename(src, dst)
+            where[0] = "away" if to_away else "here"
+            if os.path.lexists(src) or not os.path.isdir(dst):
+                raise AssertionError(f"not moved as asked: {src} -> {dst}")
+
+        def io():
+            """(reads, writes, display writes) since the last call."""
+            result = (list(reads), list(writes), list(shows))
+            reads.clear(), writes.clear(), shows.clear()
+            return result
+
+        def reload_only(result):
+            """One read of every setting, nothing written or shown."""
+            return result == (list(win.rows), [], [])
+
+        def tray():
+            return {e[0]: e[2] for e in application._tray_presets() if len(e) == 3}
+
+        def label():
+            return win.preset_label.get_label()
+
+        def to_slot(slot):
+            """The wheelbase switched slots, as in "preset per slot": its
+            file (checked first), then the window reads the values again."""
+            path = os.path.join(win.device_path or "", "SLOT")
+            if win.device_path is None or not fake_file(path):
+                raise AssertionError(f"slot file not a fake one: {path}")
+            with open(path, "w") as f:
+                f.write(f"{slot}\n")
+            win._load_from_device()
+
+        def plug(glob):
+            """The folder looked in for a wheelbase, then a look right now."""
+            device.SYSFS_GLOB = glob
+            win._plug_tick = -1
+            return win._check_plugged()
+
+        def apply(path, writable=True):
+            """writable False: every write asks a password, until the next
+            preset applied right away (as R7 does it, by hand)."""
+            win.writable = writable
+            win._apply_preset(path)
+
+        first = int((dev / "SLOT").read_text())     # checked above
+        second = 2 if first != 2 else 3
+        ff = [v for v in (41, 42, 43, 44, 45) if v != win.device_values.get("FF")]
+        connected = i18n._("Wheelbase connected")
+        disconnected = i18n._("Wheelbase disconnected")
+        try:
+            win._slot_presets = {}          # this step's slots only (kept above)
+            window_module.write_values = write
+            window_module.display.write = display_write
+            for name, stand_in in zip(names, (read, notify)):
+                setattr(win, name, stand_in)
+                put.append(name)
+            win.writable = True
+            a = preset("C5 A", {"FF": ff[0]})
+            lim = preset("C5 L", {"FF": ff[1], "XYZ": 1})
+            p = preset("C5 P", {"FF": ff[2]})
+            off = preset("C5 O", {"FF": ff[3]})
+            # 1200, a valid value in the steps of the angle (as read, see
+            # sharing.clean_values()); the tile, cut to 1080 just before it is
+            # applied, shows and writes 1080: applied with limits
+            cut = preset("C5 Cut", {"SEN": 1200, "FF": ff[0]})
+            io()
+
+            # 1. The same wheelbase, still there: looked for, nothing changes
+            apply(a)
+            key = win._preset_slot
+            io()
+            check(not plug(fake_glob) and win.device_path == str(dev)
+                  and win.preset_state == "applied" and tray().get("C5 A") is True
+                  and win._preset_slot == key and io() == ([], [], []),
+                  f"c5b-1: same wheelbase: {win.preset_state} {win._preset_slot}")
+
+            # 2./5./6. Applied, a slot each, then the wheelbase goes away:
+            # not confirmed, no tick, the slots forgotten, nothing read
+            to_slot(second)
+            to_slot(first)
+            check(win._slot_presets.get((key[0], second)) is None
+                  and win.active_preset == a, f"slot back: {win._slot_presets}")
+            apply(a)
+            to_slot(second)
+            check(win._slot_presets.get(key) == a, f"A kept for its slot: {win._slot_presets}")
+            to_slot(first)
+            apply(a)                        # applied, as confirmed, when it goes
+            check(win.preset_state == "applied", f"applied: {win.preset_state}")
+            io()
+            device.SYSFS_GLOB = none_glob
+            win._detect_device()
+            check(win.device_path is None and win.active_preset == a
+                  and win.preset_state == "unconfirmed" and label() == "C5 A ?"
+                  and tray().get("C5 A (not confirmed)") is False
+                  and win._slot_presets == {} and win._preset_slot is None
+                  and win._preset_unwritten and not win.pending
+                  and not win._live_timer and io() == ([], [], []),
+                  f"c5b-2: applied, disconnected: {win.preset_state} {label()} "
+                  f"{win._slot_presets}")
+            # 7./13.-15. Connected again (the window's own look): read once,
+            # nothing confirmed by that; not in its first slot, nor in the
+            # one before when switching
+            check(plug(fake_glob) and win.device_path == str(dev)
+                  and reload_only(io()) and win.preset_state == "unconfirmed"
+                  and tray().get("C5 A (not confirmed)") is False
+                  and win._preset_slot == key and win._slot_presets == {}
+                  and connected in told,
+                  f"c5b-7: connected again: {win.preset_state} {win._preset_slot}")
+            to_slot(second)
+            check(win._slot_presets == {} and win.active_preset is None
+                  and reload_only(io()),
+                  f"c5b-15: no slot of it: {win._slot_presets} {win.active_preset}")
+            to_slot(first)
+            check(win.active_preset is None and win._slot_presets == {},
+                  f"c5b-14: none in its slot either: {win.active_preset}")
+
+            # 3. With limits (26.: and what its tiles showed is forgotten)
+            apply(lim)
+            check(win.preset_state == "limited", f"limited: {win.preset_state}")
+            io()
+            device.SYSFS_GLOB = none_glob
+            win._detect_device()
+            check(win.preset_state == "unconfirmed" and label() == "C5 L ?"
+                  and tray().get("C5 L (not confirmed)") is False
+                  and io() == ([], [], []),
+                  f"c5b-3: limited, disconnected: {win.preset_state} {label()}")
+            plug(fake_glob)
+            # 26. A value its tile showed otherwise (cut to the largest angle
+            # it had then): that was the wheelbase before; now a difference
+            # again ("•"). The events are taken before each check, so that
+            # one failing check leaves none of them to the next.
+            io()
+            win.rows["SEN"].set_upper(1080, True)       # shown, nothing queued
+            cut_set = io()
+            check(sharing.clean_values({"SEN": 1200}) == {"SEN": 1200}
+                  and int(win.rows["SEN"].adj.get_upper()) == 1080
+                  and not win.pending and not win._live_timer
+                  and cut_set == ([], [], []),
+                  f"cut: the tile cut to 1080 only: {win.pending} {cut_set}")
+            apply(cut)
+            cut_io = io()
+            check(win.preset_state == "limited"
+                  and win.preset_adjusted == {"SEN": (1200, 1080)}
+                  and win.active_values.get("SEN") == 1200
+                  and win.rows["SEN"].get() == 1080
+                  and win.device_values.get("SEN") == 1080
+                  and label() == "C5 Cut ≈"
+                  and cut_io == (["SEN", "FF"], [{os.path.join(str(dev), "SEN"): 1080,
+                                                  os.path.join(str(dev), "FF"): ff[0]}], []),
+                  f"cut: {win.preset_state} {win.preset_adjusted} {label()} {cut_io}")
+            device.SYSFS_GLOB = none_glob
+            win._detect_device()
+            gone_io = io()
+            check(win.preset_adjusted == {} and win.preset_state == "unconfirmed"
+                  and label() == "C5 Cut ? •"
+                  and tray().get("C5 Cut (not confirmed)") is False
+                  and win._slot_presets == {} and gone_io == ([], [], []),
+                  f"c5b-26: no reference of the wheelbase before: "
+                  f"{win.preset_adjusted} {label()} {gone_io}")
+            plug(fake_glob)
+            back_io = io()
+            check(win.preset_adjusted == {} and win.preset_state == "unconfirmed"
+                  and reload_only(back_io),
+                  f"c5b-26: none after connecting: {win.preset_adjusted} {back_io}")
+
+            # 4. Waiting for Apply, then the wheelbase goes away
+            apply(a)
+            io()
+            apply(p, writable=False)
+            check(win.preset_state == "pending" and win.pending
+                  and io() == ([], [], []),
+                  f"pending: {win.preset_state} {win.pending}")
+            device.SYSFS_GLOB = none_glob
+            win._detect_device()
+            check(win.preset_state == "unconfirmed" and not win.pending
+                  and not win._live_timer and label() == "C5 P ?"
+                  and tray().get("C5 P (not confirmed)") is False
+                  and io() == ([], [], []),
+                  f"c5b-4: pending, disconnected: {win.preset_state} {win.pending}")
+
+            # 11./12. Loaded without a wheelbase, then connected: still not
+            # written, in no slot
+            apply(off)
+            check(win.preset_state == "offline" and win._preset_unwritten
+                  and label() == "C5 O ○" and io() == ([], [], []),
+                  f"c5b-11: offline: {win.preset_state}")
+            plug(fake_glob)
+            check(win.preset_state == "offline" and win._preset_unwritten
+                  and tray().get("C5 O (not written)") is False
+                  and win._slot_presets == {} and reload_only(io()),
+                  f"c5b-12: offline, connected: {win.preset_state} {label()}")
+            to_slot(second)
+            to_slot(first)
+            check(win._slot_presets == {} and win.active_preset is None,
+                  f"c5b-12: in no slot: {win._slot_presets}")
+
+            # 16.-22. NF-2: A applied in the first slot, P chosen without
+            # write access and thrown away in several ways: the first slot
+            # keeps A; back there, A again, not confirmed (E9-a)
+            def a_in_first():
+                apply(a)
+                to_slot(second)
+                to_slot(first)
+                check(win.active_preset == a and win._slot_presets.get(key) == a,
+                      f"A in the first slot: {win._slot_presets}")
+                apply(a)
+                apply(p, writable=False)
+                io()
+
+            def back_to_a(case):
+                io()
+                to_slot(second)
+                check(win._slot_presets.get(key) == a and win.active_preset is None
+                      and reload_only(io()),
+                      f"{case}: the first slot keeps A: {win._slot_presets}")
+                to_slot(first)
+                check(win.active_preset == a and win.preset_state == "unconfirmed"
+                      and tray().get("C5 A (not confirmed)") is False
+                      and reload_only(io()),
+                      f"{case}: back: A, not confirmed: {win.active_preset} "
+                      f"{win.preset_state}")
+
+            a_in_first()
+            win._undo_all()                                 # 16. Discard
+            check(win.active_preset == p and win.preset_state == "unconfirmed"
+                  and win._preset_unwritten and not win.pending
+                  and io() == ([], [], []),
+                  f"c5b-16: discarded: {win.preset_state}")
+            back_to_a("c5b-16/20/21")
+            a_in_first()
+            win.writable = False                            # 17. taken back
+            try:
+                win.rows["FF"].set(win.device_values["FF"], silent=False)
+            finally:
+                win.writable = True
+            check(not win.pending and win.preset_state == "unconfirmed"
+                  and win._preset_unwritten and io() == ([], [], []),
+                  f"c5b-17: taken back: {win.pending}")
+            back_to_a("c5b-17")
+            a_in_first()
+            win._load_from_device()                         # 18. read again
+            check(not win.pending and win.active_preset == p
+                  and win._preset_unwritten and reload_only(io()),
+                  f"c5b-18: read again: {win.active_preset}")
+            back_to_a("c5b-18")
+            a_in_first()
+            to_slot(second)                                 # 19. on the wheelbase
+            check(not win.pending and win._slot_presets.get(key) == a
+                  and win.active_preset is None and reload_only(io()),
+                  f"c5b-19: slot switched while waiting: {win._slot_presets}")
+            to_slot(first)
+            check(win.active_preset == a and win.preset_state == "unconfirmed"
+                  and reload_only(io()),
+                  f"c5b-19: back: {win.active_preset}")
+            # 23./22. Taken out of the slot by hand, then P thrown away: the
+            # slot has none and keeps none
+            win._remove_preset_from_slot()
+            check(win.active_preset is None and key not in win._slot_presets
+                  and io() == ([], [], []),
+                  f"c5b-23: removed: {win._slot_presets}")
+            apply(p, writable=False)
+            win._undo_all()
+            to_slot(second)
+            to_slot(first)
+            check(key not in win._slot_presets and win.active_preset is None,
+                  f"c5b-22: no slot of P, none of A again: {win._slot_presets}")
+            # 24. Another language: P still kept out of the slots
+            apply(p, writable=False)
+            win._undo_all()
+            io()
+            win.relocalize()
+            check(win.active_preset == p and win._preset_unwritten
+                  and win.preset_state == "unconfirmed" and reload_only(io()),
+                  f"c5b-24: language: {win.active_preset} {win._preset_unwritten}")
+            to_slot(second)
+            to_slot(first)
+            check(key not in win._slot_presets, f"c5b-24: no slot: {win._slot_presets}")
+            # 25. Saved: the same preset as it is stays out; a new one saved
+            # from the values shown is in the slot, as before
+            apply(p, writable=False)
+            win._undo_all()
+            io()
+            check(write_own(p, lambda: win._write_preset(p, "C5 P"))
+                  and win.preset_state == "saved" and win._preset_unwritten
+                  and io() == ([], [], []),
+                  f"c5b-25: saved again: {win.preset_state}")
+            to_slot(second)
+            to_slot(first)
+            check(key not in win._slot_presets and p not in win._slot_presets.values(),
+                  f"c5b-25: still none: {win._slot_presets}")
+            # 28. Renamed (NF-2): a preset of its own (P is in no slot and so
+            # not active any more), chosen without write access and thrown
+            # away, then renamed while still active: the same choice under
+            # another name, still never written; nothing written or read,
+            # in no slot afterwards
+            chosen = preset("C5 R", {"FF": ff[2]})
+            apply(chosen, writable=False)
+            check(win.preset_state == "pending" and win.pending,
+                  f"c5b-28: waiting: {win.preset_state} {win.pending}")
+            win._undo_all()
+            check(win.active_preset == chosen and win.preset_state == "unconfirmed"
+                  and win._preset_unwritten and not win.pending,
+                  f"c5b-28: thrown away: {win.active_preset} {win.preset_state}")
+            renamed = reserve("C5 R Renamed")
+            may_write(chosen)
+            io()
+            write_own(renamed, lambda: win._rename_preset(chosen, "C5 R", "C5 R Renamed"))
+            gone(chosen)
+            check(win.active_preset == renamed and win.preset_state == "unconfirmed"
+                  and win._preset_unwritten and not win.pending and not win._live_timer
+                  and io() == ([], [], []),
+                  f"c5b-28: renamed: {win.active_preset} {win._preset_unwritten}")
+            to_slot(second)
+            to_slot(first)
+            check(key not in win._slot_presets
+                  and renamed not in win._slot_presets.values()
+                  and chosen not in win._slot_presets.values(),
+                  f"c5b-28: no slot: {win._slot_presets}")
+            new = reserve("C5 Saved")
+            check(write_own(new, lambda: win._write_preset(new, "C5 Saved"))
+                  and win.active_preset == new and not win._preset_unwritten,
+                  f"c5b-25: saved new: {win.active_preset}")
+            to_slot(second)
+            check(win._slot_presets.get(key) == new,
+                  f"c5b-25: a new one saved is in its slot, as before: {win._slot_presets}")
+            to_slot(first)
+
+            # 8. A second wheelbase (same model, its own folder, no HID part:
+            # no display, no firmware told): connected after the first went,
+            # unplugged and plugged in again under the same path; 9./10.
+            # nothing of the first one's slots
+            apply(a)
+            to_slot(second)
+            to_slot(first)
+            check(win._slot_presets.get(key) == a, f"A in its slot: {win._slot_presets}")
+            make_other(first)
+            device.SYSFS_GLOB = none_glob
+            win._detect_device()
+            io()
+            check(plug(other_glob) and win.device_path == str(other)
+                  and reload_only(io()) and win._slot_presets == {}
+                  and win.active_preset == a and win.preset_state == "unconfirmed"
+                  and tray().get("C5 A (not confirmed)") is False,
+                  f"c5b-9/10: another wheelbase: {win.device_path} {win._slot_presets}")
+            move(True)                                      # unplugged
+            check(plug(other_glob) and win.device_path is None
+                  and disconnected in told and io() == ([], [], []),
+                  f"c5b-8: unplugged: {win.device_path}")
+            move(False)                                     # plugged in again
+            apply(a)                                        # offline: chosen only
+            check(win.preset_state == "offline", f"offline: {win.preset_state}")
+            io()
+            check(plug(other_glob) and win.device_path == str(other)
+                  and reload_only(io()) and win.preset_state == "offline"
+                  and win._preset_unwritten and win._slot_presets == {},
+                  f"c5b-8: the same path again: {win.preset_state}")
+
+            # R4. Gone and back within one look: its folder is gone when
+            # looked at, found again (the same path) when looked for: the
+            # look for it is the stand-in that puts it back first, all else
+            # the window's own (_check_plugged, _detect_device). Never
+            # without a wheelbase in between, and still nothing kept of it.
+            # The tile cut to 1080 before each application (connecting gave
+            # it the largest angle of this one again; reading the slot's
+            # values doesn't change it, it is cut again all the same)
+            win.rows["SEN"].set_upper(1080, True)
+            apply(cut)
+            to_slot(second)
+            to_slot(first)
+            win.rows["SEN"].set_upper(1080, True)
+            apply(cut)
+            check(win.preset_state == "limited" and win._slot_presets.get(key) == cut
+                  and win.preset_adjusted == {"SEN": (1200, 1080)}
+                  and win.rows["SEN"].get() == 1080
+                  and win.device_values.get("SEN") == 1080,
+                  f"R4: applied there: {win.preset_state} {win._slot_presets} "
+                  f"{win.preset_adjusted}")
+            move(True)
+            seen = []
+
+            def find_back():
+                seen.append(win.device_path)
+                if where[0] == "away":
+                    move(False)         # back before it is looked for
+                return real_find()
+            io()
+            told.clear()
+            window_module.find_device_path = find_back
+            try:
+                looked = plug(other_glob)
+            finally:
+                window_module.find_device_path = real_find
+            found_io = io()
+            check(looked and seen == [str(other), str(other)] and where[0] == "here"
+                  and win.device_path == str(other) and connected in told
+                  and reload_only(found_io) and win.preset_state == "unconfirmed"
+                  and tray().get("C5 Cut (not confirmed)") is False
+                  and label() == "C5 Cut ? •" and win.preset_adjusted == {}
+                  and win._slot_presets == {} and win._preset_unwritten
+                  and not win.pending and not win._live_timer,
+                  f"R4: gone and back at once: {seen} {win.preset_state} {label()} "
+                  f"{win._slot_presets} {found_io}")
+
+            # 27. A game running with its preset: applied once connected, as
+            # before; that application is in the slot
+            move(True)
+            win.games_page.games = [dict(game="c5-game", name="C5 Game", auto=True,
+                                         preset=a.name)]
+            win._game_watch.running.add("c5-game")
+            io()
+            plug(fake_glob)                 # the other one gone, the first back
+            r, w, s = io()
+            check(win.device_path == str(dev) and r[:len(win.rows)] == list(win.rows)
+                  and w == [{os.path.join(str(dev), "FF"): ff[0]}] and not s
+                  and r[len(win.rows):] == ["FF"]
+                  and win.active_preset == a and win.preset_state == "applied"
+                  and not win._preset_unwritten and tray().get("C5 A") is True,
+                  f"c5b-27: the game's preset applied once: {w} {win.preset_state}")
+            win.games_page.games = games_list
+            win._game_watch.running.discard("c5-game")
+            to_slot(second)
+            check(win._slot_presets.get(key) == a,
+                  f"c5b-27: in its slot: {win._slot_presets}")
+            to_slot(first)
+            check(not shows, f"no display written: {shows}")
+        finally:
+            try:
+                # No game of this step: nothing applied by connecting below
+                win.games_page.games = games_list
+                win._game_watch.running.clear()
+                win._game_watch.running.update(kept["games"][1])
+                window_module.find_device_path = real_find
+                # The second wheelbase where it was made (out of every look)
+                if where[0] == "away":
+                    try:
+                        move(False)
+                    except AssertionError as e:
+                        check(False, f"device context: second wheelbase left: {e}")
+                # The first wheelbase again, read through the checked stand-ins
+                device.SYSFS_GLOB = fake_glob
+                if win.device_path != str(dev):
+                    win._detect_device()
+                win._cancel_pending()
+                win.writable = kept["device"][1]
+                win.rows["SEN"].set_upper(*kept["upper"])
+                odd = not_fake(dev)
+                check(not odd and kept["files"] is not None,
+                      f"device context: not put back, no fake files: {odd}")
+                if not odd:
+                    for k, data in kept["files"].items():
+                        (dev / k).write_bytes(data)
+                win.device_values = dict(kept["device_values"])
+                for k, row in win.rows.items():
+                    if row.row.get_sensitive() != kept["supported"][k]:
+                        row.set_supported(kept["supported"][k])
+                    if row.get() != kept["shown"][k]:
+                        row.set(kept["shown"][k])
+                    row.set_baseline(kept["baselines"][k])
+                for path, ownership in owned.items():
+                    if ownership == "made" and plain_there(path):
+                        path.unlink()           # made by this step, nothing else
+                    elif os.path.lexists(path):
+                        # Not known for certain to be this step's own: left there
+                        check(False, f"device context: not removed, not known as "
+                                     f"its own: {path} ({ownership})")
+                win._set_active_preset(*kept["active"])
+                win._preset_unwritten = kept["unwritten"]
+                win._pending_preset = kept["waiting"]
+                win._preset_slot, win._slot_presets = kept["slot"][0], dict(kept["slot"][1])
+                win._confirmed_here = kept["confirmed"][0]
+                win._slot_confirmed = dict(kept["confirmed"][1])
+                win._slot_unsure = kept["unsure"]
+                win._display_shown = kept["display"][1]     # nothing was written
+                if kept["plug_tick"] is None:
+                    vars(win).pop("_plug_tick", None)
+                else:
+                    win._plug_tick = kept["plug_tick"]
+            finally:
+                for name in reversed(put):
+                    delattr(win, name)
+                window_module.write_values = real_write
+                window_module.display.write = real_display
+                window_module.find_device_path = real_find
+        check(window_module.write_values is real_write
+              and window_module.display.write is real_display
+              and window_module.find_device_path is real_find
+              and all(getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                      for n in names),
+              "device context: every stand-in taken away again")
+        after = state()
+        check(after == kept and not win.pending and not win._live_timer,
+              "device context: left as found: " + ", ".join(
+                  k for k in kept if after[k] != kept[k]))
+    yield "device and slot context", device_context
+
+    def pending_context():
+        """c5c: a preset waiting for Apply (every write asks a password) is
+        told for what it is once Apply writes it, from the facts of placing
+        it and of that one write, if those still fit: nothing changed of it
+        meanwhile, same wheelbase, slot and tuning menu. Else, and for every
+        other write (switching slots, live, several values at once), the
+        write as before, telling nothing of it. The display is never
+        written then (C5-1). Apply is the real button of the window. The
+        recorders show what was handed to write_values() and read back, the
+        fake files what was written; no password is asked in this test."""
+        from understeer.apply_result import APPLIED, FAILED, PARTLY, UNCONFIRMED
+        from understeer.ui import presets as presets_module
+        TunerWindow = window_module.TunerWindow
+        names = ("_read_value", "_notify", "_set_status", "_desktop_notify",
+                 "_show_preset_name", "_finish_preset")
+        root = os.path.realpath(scratch)
+        sysfs = os.path.join(root, "sysfs")
+        fake_glob = device.SYSFS_GLOB
+        none_glob = str(scratch / "sysfs" / "none" / "*")
+        expected = os.path.join(sysfs, "ftec_tuning", dev.name)
+        presets_dir = os.path.realpath(config.CONFIG_DIR)
+
+        def fake_dir():
+            return (win.device_path == str(dev) and not os.path.islink(dev)
+                    and os.path.isdir(dev) and os.path.realpath(dev) == expected)
+
+        def fake_file(p):
+            """p is a setting file of the fake wheelbase: its own plain file
+            (no link, no second name), exactly where it must be."""
+            folder, attr = os.path.split(str(p))
+            if (folder != str(dev) or attr not in VALUES or not fake_dir()
+                    or os.path.islink(p)):
+                return False
+            try:
+                links = os.lstat(p).st_nlink
+            except OSError:
+                return False
+            return (os.path.isfile(p) and links == 1
+                    and os.path.realpath(p) == os.path.join(expected, attr))
+
+        def not_fake():
+            return [a for a in VALUES if not fake_file(os.path.join(str(dev), a))]
+
+        problems = [what for what, ok in (
+            ("the fake wheelbase", fake_dir()),
+            ("its files", not not_fake()),
+            ("its folder looked in", fake_glob == str(scratch / "sysfs" / "ftec_tuning" / "*")),
+            ("nothing pending", not win.pending and not win._live_timer),
+            ("no preset waiting", win._pending_preset is None),
+            ("display option off", not config.get_setting("preset_on_display")),
+            ("window shown", not win._in_background),
+            ("the presets in the test's folder", presets_dir.startswith(root + os.sep)),
+            ("no game running with a preset", not any(
+                g["auto"] and g["game"] in win._game_watch.running
+                for g in win.games_page.games)),
+            ("no stand-ins in place", window_module.write_values is device.write_values
+             and presets_module.PresetApply.__name__ == "PresetApply"
+             and "poll" not in vars(win.tuning_mode)
+             and all(getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                     for n in names)),
+        ) if not ok]
+        check(not problems, f"pending context: not run, not as expected: {problems}")
+        if problems:
+            return
+
+        def state():
+            """What this step changes, each as a copy of its own."""
+            mode = win.tuning_mode
+            return dict(
+                device=(win.device_path, win.writable, win.rumble_path,
+                        win.angle_max, win.angle_auto, dict(win.wheel),
+                        win.capabilities),
+                mode=(mode, mode.advanced, mode.switching, "poll" in vars(mode),
+                      dict(win._mode_slots)),
+                slot_names=(win.model, dict(win.slot_names),
+                            dict(win.standard_slot_names)),
+                plug_tick=getattr(win, "_plug_tick", None),
+                device_values=dict(win.device_values),
+                files=None if not_fake() else
+                {a: (dev / a).read_bytes() for a in VALUES},
+                shown={a: r.get() for a, r in win.rows.items()},
+                baselines={a: r.baseline for a, r in win.rows.items()},
+                supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+                active=(win.active_preset, dict(win.active_values),
+                        win.preset_state, dict(win.preset_adjusted)),
+                unwritten=win._preset_unwritten, waiting=win._pending_preset,
+                pending=dict(win.pending),
+                slot=(win._preset_slot, dict(win._slot_presets)),
+                confirmed=(win._confirmed_here, dict(win._slot_confirmed)),   # E9-b
+                unsure=win._slot_unsure,
+                upper=(int(win.rows["SEN"].adj.get_upper()), win.rows["SEN"].has_auto),
+                glob=device.SYSFS_GLOB,
+                display=(config.get_setting("preset_on_display"), win._display_shown),
+                games=([dict(g) for g in win.games_page.games],
+                       set(win._game_watch.running)),
+                background=win._in_background, model=presets_module.PresetApply)
+        kept = state()
+        real_write, real_read = window_module.write_values, win._read_value
+        real_notify, real_status = win._notify, win._set_status
+        real_show, real_display = win._show_preset_name, window_module.display.write
+        real_finish = win._finish_preset
+        real_mode = win.tuning_mode
+        events, put, display_writes = [], [], []
+        failing, unread, otherwise = [], set(), {}
+        elsewhere = os.path.join(str(scratch), "elsewhere", "FF")     # never written
+
+        def faults(f=(), u=(), o=None):
+            failing[:] = list(f)
+            unread.clear()
+            unread.update(u)
+            otherwise.clear()
+            otherwise.update(o or {})
+
+        def read(attr_id):
+            if attr_id in unread:
+                value = None
+            elif attr_id in otherwise:
+                value = otherwise[attr_id]      # read back as another value
+            elif not fake_file(os.path.join(win.device_path or "", attr_id)):
+                raise AssertionError(f"read outside the fake wheelbase: {attr_id}")
+            else:
+                value = real_read(attr_id)
+            events.append(("read", attr_id))
+            return value
+
+        def write(values):
+            outside = [p for p in values if not fake_file(p)]
+            if outside:                 # never handed on to write_values()
+                raise AssertionError(f"write outside the fake wheelbase: {outside}")
+            events.append(("write", dict(values)))
+            refused = list(failing)     # returned as failed, never written
+            return real_write({p: v for p, v in values.items()
+                               if p not in refused}) + refused
+
+        def display_write(path, text):
+            events.append(("display write", text))      # never written
+            display_writes.append(text)
+            return window_module.display.OK
+
+        def notify(text, button=None, action=None):
+            events.append(("notify", text, button))
+            real_notify(text, button, action)
+
+        def status(text):
+            events.append(("status", text))
+            real_status(text)
+
+        def desktop(key, title, body):
+            events.append(("desktop", key, title, body))   # not sent
+
+        def show_name(name, confirmed=True):
+            events.append(("display", name, confirmed))
+            real_show(name, confirmed)
+
+        def finish(*args, **kwargs):
+            cls = real_finish(*args, **kwargs)
+            events.append(("finish", args[3], cls, kwargs.get("show_name", True)))
+            return cls
+
+        # The test presets, as in "preset results"; reserved targets and
+        # their folder are checked again right before each write
+        owned = {}
+
+        def plain_there(preset):
+            return (os.path.isfile(preset) and not os.path.islink(preset)
+                    and not os.path.islink(preset.parent)
+                    and os.path.realpath(preset.parent) == presets_dir
+                    and os.path.realpath(preset) == os.path.join(presets_dir, preset.name)
+                    and os.lstat(preset).st_nlink == 1)
+
+        def reserve(name):
+            preset = config.preset_path(name)
+            if (preset in owned or os.path.lexists(preset)
+                    or os.path.islink(preset.parent)
+                    or os.path.realpath(preset.parent) != presets_dir):
+                raise AssertionError(f"no new test preset there: {preset}")
+            owned[preset] = "reserved"
+            return preset
+
+        def may_write(preset):
+            state_of = owned.get(preset)
+            if not (state_of == "reserved" and not os.path.lexists(preset)
+                    and not os.path.islink(preset.parent)
+                    and os.path.realpath(preset.parent) == presets_dir
+                    or state_of == "made" and plain_there(preset)):
+                raise AssertionError(f"test preset not its own: {preset} {state_of}")
+
+        def made(preset):
+            if not plain_there(preset):
+                raise AssertionError(f"test preset not written as expected: {preset}")
+            owned[preset] = "made"
+
+        def gone(preset):
+            if os.path.lexists(preset):
+                raise AssertionError(f"test preset still there: {preset}")
+            owned[preset] = "gone"
+
+        def write_own(preset, call):
+            may_write(preset)
+            result = call()
+            made(preset)
+            return result
+
+        def preset(name, values):
+            path = config.preset_path(name)
+            if owned.get(path) != "made":
+                path = reserve(name)
+            write_own(path, lambda: config.write_preset(path, name, values))
+            return path
+
+        def take():
+            """The events since the last call, which are gone then."""
+            got = list(events)
+            events.clear()
+            return got
+
+        def of(got, kind):
+            return [e[1:] for e in got if e[0] == kind]
+
+        def path(attr_id):
+            return os.path.join(str(dev), attr_id)
+
+        def once(got, *values):
+            """One write_values() of these (id, value), in this very order,
+            then a read of each of them in that order, nothing on the
+            display."""
+            return ([list(w.items()) for (w,) in of(got, "write")]
+                    == [[(path(a), v) for a, v in values]]
+                    and [e[0] for e in of(got, "read")] == [a for a, _v in values]
+                    and not of(got, "display write"))
+
+        def told_once(got):
+            """What became of the preset, told once by Apply: (PresetApply,
+            Classification), or (None, None)."""
+            found = of(got, "finish")
+            return found[0][:2] if len(found) == 1 and found[0][2] is False \
+                else (None, None)
+
+        def on_file(attr_id):
+            p = path(attr_id)
+            if not fake_file(p):
+                raise AssertionError(f"not the fake file: {p}")
+            return int(open(p).read())
+
+        def set_file(attr_id, value):
+            """A value on the fake wheelbase itself, its file checked first."""
+            p = path(attr_id)
+            if not fake_file(p):
+                raise AssertionError(f"not the fake file: {p}")
+            with open(p, "w") as f:
+                f.write(f"{value}\n")
+
+        def unlike(attr_id, *choices):
+            """A value neither shown, known, on file nor the tile's Undo."""
+            return next(v for v in choices if v != win.rows[attr_id].get()
+                        and v != win.device_values.get(attr_id)
+                        and v != on_file(attr_id)
+                        and v != win.rows[attr_id].baseline)
+
+        def by_hand(attr_id, value):
+            """A change by hand, every write asking a password: pending."""
+            win.rows[attr_id].set(value, silent=False)
+
+        def pend(name, values):
+            """name applied with values, every write asking a password."""
+            p = preset(name, values)
+            win.writable = False
+            take()
+            win._apply_preset(p)
+            return p, take(), win._pending_preset
+
+        def apply_button():
+            return next(w for w in walk(win.pending_bar) if isinstance(w, Gtk.Button)
+                        and w.get_label() == i18n._("Apply"))
+
+        def click():
+            """Apply, the window's own button."""
+            take()
+            apply_button().emit("clicked")
+            return take()
+
+        def tray():
+            return {e[0]: e[2] for e in application._tray_presets() if len(e) == 3}
+
+        def label():
+            return win.preset_label.get_label()
+
+        def status_line():
+            return win.status_label.get_label()
+
+        def undo_to():
+            return {a: r.baseline for a, r in win.rows.items()}
+
+        def to_slot(slot):
+            set_file("SLOT", slot)
+            win._load_from_device()
+
+        def plug(glob):
+            device.SYSFS_GLOB = glob
+            win._plug_tick = -1
+            return win._check_plugged()
+
+        report = i18n._("Report…")
+        in_sync = i18n._("In sync with device")
+        not_confirmed = i18n._("Not confirmed by the wheelbase")
+
+        def write_failed(names):
+            return i18n._("Write failed: {names}").format(names=names)
+
+        first = on_file("SLOT")
+        second = 2 if first != 2 else 3
+        try:
+            window_module.write_values = write
+            window_module.display.write = display_write
+            for name, stand_in in zip(names, (read, notify, status, desktop,
+                                              show_name, finish)):
+                setattr(win, name, stand_in)
+                put.append(name)
+            win._slot_presets = {}          # this step's slots only (kept above)
+
+            def a_in_slot():
+                """A applied right away (41.: as before, the display asked
+                for its name) and kept for this slot: shown to be so."""
+                a = preset("C5c A", {"FF": unlike("FF", 41, 42, 43, 44, 45)})
+                win.writable = True
+                take()
+                win._apply_preset(a)
+                got = take()
+                to_slot(second)
+                to_slot(first)
+                check(of(got, "display") == [("C5c A", True)]
+                      and [e[2] for e in of(got, "finish")] == [True]
+                      and win._slot_presets.get(win._preset_slot) == a,
+                      f"c5c-41: applied right away, as before: {got} {win._slot_presets}")
+                take()
+                return a
+
+            def in_slot_after(expected):
+                """Leaving the slot and back: which preset the slot has."""
+                to_slot(second)
+                found = win._slot_presets.get(key)
+                to_slot(first)
+                take()
+                return found == expected
+
+            def placed(p, got, ctx, own, left_out=()):
+                """p waits for Apply, placed as own (id: value queued)."""
+                return (win.active_preset == p and win.preset_state == "pending"
+                        and ctx is not None and ctx.path == p
+                        and dict(ctx.placed.queued) == own
+                        and tuple(ctx.placed.left_out) == tuple(left_out)
+                        and ctx.device_path == str(dev)
+                        and ctx.slot_key == (win.tuning_mode.advanced, first)
+                        and not of(got, "write") and not of(got, "read")
+                        and win._preset_unwritten)
+
+            # C5c-1./2./39. Placed, then Apply: that write once, told as
+            # applied; Undo to it; in its slot now; nothing on the display
+            a = a_in_slot()
+            key = win._preset_slot
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            p, got, ctx = pend("C5c P", {"FF": ff, "SHO": sho})
+            check(placed(p, got, ctx, {"FF": ff, "SHO": sho})
+                  and dict(ctx.values) == {"FF": ff, "SHO": sho}
+                  and label() == "C5c P …"
+                  and tray().get("C5c P (waiting for Apply)") is False,
+                  f"c5c-1: placed: {win.preset_state} {ctx} {got}")
+            got = click()
+            result, cls = told_once(got)
+            check(once(got, ("FF", ff), ("SHO", sho)) and cls == (APPLIED, False)
+                  and win.preset_state == "applied" and label() == "C5c P"
+                  and tray().get("C5c P") is True and win.preset_adjusted == {}
+                  and win.rows["FF"].baseline == ff and win.rows["SHO"].baseline == sho
+                  and not win._preset_unwritten and win._pending_preset is None
+                  and not win.pending and not win._live_timer
+                  and of(got, "notify") == [("Preset “C5c P” applied", None)]
+                  and not of(got, "display") and not of(got, "desktop")
+                  and status_line() == in_sync,
+                  f"c5c-2: applied by Apply: {cls} {win.preset_state} {got}")
+            check(in_slot_after(p), f"c5c-39: in its slot now: {win._slot_presets}")
+
+            # C5c-3. With limits: the preset 1200, the tile cut to 1080; the
+            # wheelbase first at 900 (its file, read again as usual)
+            take()
+            set_file("SEN", 900)
+            win._load_from_device()
+            reload_got = take()
+            win.rows["SEN"].set_upper(1080, True)
+            ready = (sharing.clean_values({"SEN": 1200}) == {"SEN": 1200}
+                     and int(win.rows["SEN"].adj.get_upper()) == 1080
+                     and win.device_values.get("SEN") == 900
+                     and win.rows["SEN"].get() == 900 and "SEN" not in win.pending
+                     and [e[0] for e in of(reload_got, "read")] == list(win.rows)
+                     and not of(reload_got, "write"))
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            lim, got, ctx = pend("C5c Lim", {"SEN": 1200, "FF": ff})
+            check(ready and placed(lim, got, ctx, {"SEN": 1080, "FF": ff})
+                  and dict(ctx.placed.adjusted) == {"SEN": 1080}
+                  and dict(ctx.values)["SEN"] == 1200 and win.pending.get("SEN") == 1080,
+                  f"c5c-3: placed cut: {ready} {ctx} {got}")
+            got = click()
+            result, cls = told_once(got)
+            check(once(got, ("SEN", 1080), ("FF", ff)) and cls == (APPLIED, True)
+                  and win.preset_state == "limited" and label() == "C5c Lim ≈"
+                  and win.preset_adjusted == {"SEN": (1200, 1080)}
+                  and win.active_values.get("SEN") == 1200
+                  and win.rows["SEN"].get() == win.device_values.get("SEN") == 1080
+                  and win.rows["SEN"].baseline == 1080 and win.rows["FF"].baseline == ff
+                  and tray().get("C5c Lim (with limits)") is True
+                  and not win._preset_unwritten and not of(got, "display"),
+                  f"c5c-3: with limits: {cls} {win.preset_adjusted} {got}")
+            check(in_slot_after(lim), f"c5c-39: limited, in its slot: {win._slot_presets}")
+            win.rows["SEN"].set_upper(*kept["upper"])
+
+            # C5c-4.-11. What became of it, as for a preset applied right
+            # away: failed, not read back, read back otherwise, not certain,
+            # the result not to be told; never confirmed by a read back alone,
+            # Undo only to what is confirmed, and (R3) never in the slot: A
+            # stays there, shown to be there before each try
+            cut = "Preset “C5c P” could not be written completely. Failed: "
+            partly = "Preset “C5c P” was not applied completely. Details: "
+            unsure = "Preset “C5c P” is not confirmed by the wheelbase. Details: "
+            told = ("Preset “C5c P”: what became of it could not be told for "
+                    "certain.")
+            for case in ("4 one failed", "5 all failed", "6 not read back",
+                         "7 read back otherwise", "8 not shown", "9 failed, as asked",
+                         "10 not certain", "11 not to be told"):
+                n = case.split()[0]
+                a = a_in_slot()                 # 40.: A in the slot, just now
+                ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+                old_ff, old_sho = on_file("FF"), on_file("SHO")
+                p, got, ctx = pend("C5c P", {"FF": ff, "SHO": sho})
+                ok = placed(p, got, ctx, {"FF": ff, "SHO": sho})
+                base = undo_to()
+                faults(**{
+                    "4": dict(f=[path("FF")]),
+                    "5": dict(f=[path("FF"), path("SHO")]),
+                    "6": dict(u=["SHO"]),
+                    "7": dict(o={"SHO": 30}),
+                    "8": dict(o={"SHO": 35}),
+                    "9": dict(f=[path("FF")], o={"FF": ff}),
+                    "10": dict(f=[elsewhere]),
+                    "11": dict(o={"SHO": 30}),
+                }[n])
+                if n == "11":
+                    def no_model(**_facts):
+                        raise ValueError("facts that don't fit (test)")
+                    presets_module.PresetApply = no_model
+                try:
+                    got = click()
+                finally:
+                    presets_module.PresetApply = kept["model"]
+                    faults()
+                result, cls = told_once(got)
+                toast = of(got, "notify")
+                # outcome, toast, status, what Undo goes to now, the
+                # reference of the tiles, and what they show
+                expect = {
+                    "4": ((PARTLY, False), (cut + f"FF ({ff} → {old_ff})", report),
+                          write_failed("FF"), dict(base, SHO=sho),
+                          {"FF": (ff, old_ff)}, (old_ff, sho)),
+                    "5": ((FAILED, False),
+                          (f"Preset “C5c P” could not be written. Details: could not "
+                           f"write: FF ({ff} → {old_ff}), SHO ({sho} → {old_sho}).",
+                           report), write_failed("FF, SHO"), base, {},
+                          (old_ff, old_sho)),
+                    "6": ((UNCONFIRMED, False), (unsure + "not read back: SHO.", None),
+                          not_confirmed, dict(base, FF=ff), {}, (ff, sho)),
+                    "7": ((PARTLY, False),
+                          (partly + f"read back otherwise: SHO ({sho} → 30).", None),
+                          not_confirmed, dict(base, FF=ff), {"SHO": (sho, 30)},
+                          (ff, 30)),
+                    "8": ((PARTLY, False),
+                          (partly + "read back as a value that can't be shown "
+                           f"here: SHO ({sho} → 35).", None), not_confirmed,
+                          dict(base, FF=ff), {}, (ff, sho)),
+                    "9": ((PARTLY, False), (cut + "FF", report), write_failed("FF"),
+                          dict(base, SHO=sho), {}, (ff, sho)),
+                    "10": ((UNCONFIRMED, False),
+                           (unsure + "the results of the write are not certain.",
+                            report), write_failed("FF"), base, {}, (ff, sho)),
+                    "11": (None, (told, report), not_confirmed, base, {}, (ff, sho)),
+                }[n]
+                check(ok and once(got, ("FF", ff), ("SHO", sho))
+                      and (cls == expect[0] if n != "11"
+                           else of(got, "finish") == [(None, None, False)])
+                      and win.active_preset == p and win.preset_state == "unconfirmed"
+                      and label().startswith("C5c P ?")
+                      and tray().get("C5c P (not confirmed)") is False
+                      and toast == [expect[1]] and status_line() == expect[2]
+                      and undo_to() == expect[3] and win.preset_adjusted == expect[4]
+                      and (win.rows["FF"].get(), win.rows["SHO"].get()) == expect[5]
+                      and win._preset_unwritten
+                      and win._pending_preset is None and not win.pending
+                      and not win._live_timer and not of(got, "display")
+                      and not of(got, "desktop"),
+                      f"c5c-{case}: {cls} {win.preset_state} {toast} {status_line()!r} "
+                      f"{win.preset_adjusted} {got}")
+                if n == "7":
+                    # Compared to what it shows now, read back: a change by hand
+                    win.rows["SHO"].set(sho)            # the tile only
+                    win._update_preset_indicator()
+                    marked = label() == "C5c P ? •" and not win.pending
+                    win.rows["SHO"].set(30)
+                    win._update_preset_indicator()
+                    check(marked and label() == "C5c P ?",
+                          f"c5c-7: a change by hand marked: {marked} {label()}")
+                check(in_slot_after(a), f"c5c-40 ({case}): the slot keeps A: "
+                                        f"{win._slot_presets}")
+
+            # C5c-12.-15., 43.-46. Others' changes, and its own values pending
+            # before: written with it, as before; it still told for what it is
+            for case in ("12 before", "13 after", "14 changed after", "15 taken back",
+                         "43 other write failed", "44 other read back otherwise",
+                         "45 its own value pending already",
+                         "46 another value of its own pending"):
+                n = case.split()[0]
+                fo = unlike("FOR", 70, 80, 90, 110)
+                ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+                old_fo = on_file("FOR")
+                win.writable = False
+                if n in ("12", "14", "15", "43", "44"):
+                    by_hand("FOR", fo)
+                elif n == "45":
+                    by_hand("FF", ff)
+                elif n == "46":
+                    by_hand("FF", next(v for v in (41, 42, 43, 44, 45, 46, 47)
+                                       if v not in (ff, win.rows["FF"].get(),
+                                                    win.device_values.get("FF"))))
+                p, got, ctx = pend("C5c P", {"FF": ff, "SHO": sho})
+                ok = placed(p, got, ctx, {"FF": ff, "SHO": sho})
+                order = [("FF", ff), ("SHO", sho)]
+                if n in ("12", "43", "44"):
+                    order = [("FOR", fo)] + order
+                elif n == "13":
+                    by_hand("FOR", fo)
+                    order = order + [("FOR", fo)]
+                elif n == "14":
+                    fo = unlike("FOR", 70, 80, 90, 110)
+                    by_hand("FOR", fo)
+                    order = [("FOR", fo)] + order
+                elif n == "15":
+                    by_hand("FOR", win.device_values["FOR"])    # out of pending
+                if n in ("45", "46"):
+                    ok = ok and ctx.placed.change("FF") == ("again" if n == "45"
+                                                            else "replaced")
+                kept_ctx = win._pending_preset is ctx
+                faults(**{"43": dict(f=[path("FOR")]),
+                          "44": dict(o={"FOR": 60})}.get(n, {}))
+                try:
+                    got = click()
+                finally:
+                    faults()
+                result, cls = told_once(got)
+                note = {"43": (f"Preset “C5c P” applied. Details: other changes could "
+                               f"not be written: FOR ({fo} → {old_fo}).", report),
+                        "44": (f"Preset “C5c P” applied. Details: other changes read "
+                               f"back otherwise: FOR ({fo} → 60).", None)}.get(
+                                   n, ("Preset “C5c P” applied", None))
+                line = {"43": write_failed("FOR"), "44": not_confirmed}.get(n, in_sync)
+                check(ok and kept_ctx and once(got, *order) and cls == (APPLIED, False)
+                      and win.preset_state == "applied" and not win._preset_unwritten
+                      and of(got, "notify") == [note] and status_line() == line,
+                      f"c5c-{case}: {cls} {of(got, 'notify')} {status_line()!r} {got}")
+
+            # C5c-16.-19. One of its own settings changed meanwhile (also
+            # back to its value, also one left out as there already): its
+            # result isn't told; written as before, not confirmed
+            for case in ("16 changed", "17 taken out", "18 changed and back",
+                         "19 left out, changed"):
+                ff = unlike("FF", 41, 42, 43, 44, 45)
+                sho = (win.device_values["SHO"] if case.startswith("19")
+                       else unlike("SHO", 40, 50, 60, 70))
+                p, got, ctx = pend("C5c P", {"FF": ff, "SHO": sho})
+                ok = (placed(p, got, ctx, {"FF": ff}, left_out=("SHO",))
+                      if case.startswith("19")
+                      else placed(p, got, ctx, {"FF": ff, "SHO": sho}))
+                if case.startswith("16"):
+                    by_hand("FF", unlike("FF", 41, 42, 43, 44, 45))
+                elif case.startswith("17"):
+                    by_hand("FF", win.device_values["FF"])
+                elif case.startswith("18"):
+                    by_hand("FF", unlike("FF", 41, 42, 43, 44, 45))
+                    by_hand("FF", ff)
+                else:
+                    by_hand("SHO", unlike("SHO", 40, 50, 60, 70))
+                dropped = win._pending_preset is None and win.preset_state == "pending"
+                waiting = list(win.pending.items())
+                got = click()
+                check(ok and dropped and not of(got, "finish") and once(got, *waiting)
+                      and win.preset_state == "unconfirmed" and win._preset_unwritten
+                      and not of(got, "notify") and status_line() == in_sync,
+                      f"c5c-{case}: not told: {dropped} {win.preset_state} {got}")
+
+            # C5c-20./21./47. Another preset: the one before is no more; an
+            # empty one, or one this version can use none of, drops it too
+            # (the values stay pending, as before)
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            p, got, ctx = pend("C5c P", {"FF": ff})
+            sho = unlike("SHO", 40, 50, 60, 70)
+            q, got, ctx = pend("C5c Q", {"SHO": sho})
+            ok = (placed(q, got, ctx, {"SHO": sho})
+                  and dict(ctx.placed.pending_before) == {"FF": ff})
+            got = click()
+            result, cls = told_once(got)
+            check(ok and once(got, ("FF", ff), ("SHO", sho)) and cls == (APPLIED, False)
+                  and win.active_preset == q and win.preset_state == "applied",
+                  f"c5c-20: the other preset told: {cls} {got}")
+            for case, other in (("21 empty", {}), ("47 none of it known", {"XYZ": 1})):
+                ff = unlike("FF", 41, 42, 43, 44, 45)
+                p, got, ctx = pend("C5c P", {"FF": ff})
+                e, got, ctx = pend("C5c E", other)
+                ok = (ctx is None and win.active_preset == p
+                      and win.preset_state == "pending" and win.pending == {"FF": ff})
+                got = click()
+                check(ok and not of(got, "finish") and win.preset_state == "unconfirmed"
+                      and once(got, ("FF", ff)),
+                      f"c5c-{case}: drops it: {ok} {got}")
+
+            # C5c-22.-25. Thrown away, taken back, undone by hand: no more
+            for case in ("22 Discard", "23 last value back", "24 Undo of a tile",
+                         "25 Undo All with another change"):
+                ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+                values = {"FF": ff} if case.startswith("23") else {"FF": ff, "SHO": sho}
+                if case.startswith("25"):
+                    win.writable = False
+                    by_hand("FOR", unlike("FOR", 70, 80, 90, 110))
+                p, got, ctx = pend("C5c P", values)
+                ok = ctx is not None
+                if case.startswith(("22", "25")):
+                    win._undo_all()
+                elif case.startswith("23"):
+                    by_hand("FF", win.device_values["FF"])
+                else:
+                    win.rows["FF"].revert()         # back to its Undo value
+                got = take()
+                check(ok and win._pending_preset is None and win.active_preset == p
+                      and win.preset_state in ("unconfirmed", "pending")
+                      and not of(got, "write") and not of(got, "finish"),
+                      f"c5c-{case}: dropped: {win._pending_preset} {win.preset_state}")
+                if win.pending:
+                    waiting = list(win.pending.items())
+                    got = click()
+                    check(not of(got, "finish") and once(got, *waiting)
+                          and win.preset_state == "unconfirmed",
+                          f"c5c-{case}: Apply tells nothing of it: {got}")
+                win._cancel_pending()
+
+            # C5c-26./27. The wheelbase gone, and back under the same path
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            p, got, ctx = pend("C5c P", {"FF": ff})
+            ok = ctx is not None
+            device.SYSFS_GLOB = none_glob
+            win._detect_device()
+            gone_ok = win._pending_preset is None and not win.pending
+            plug(fake_glob)
+            got = take()
+            check(ok and gone_ok and win.device_path == str(dev)
+                  and win._pending_preset is None and win.preset_state == "unconfirmed"
+                  and not of(got, "write") and not of(got, "finish")
+                  and [e[0] for e in of(got, "read")] == list(win.rows),
+                  f"c5c-26/27: gone and back: {win._pending_preset} {got}")
+
+            # C5c-29. Another slot (on the wheelbase): thrown away, no more
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            p, got, ctx = pend("C5c P", {"FF": ff})
+            ok = ctx is not None
+            to_slot(second)
+            check(ok and win._pending_preset is None and not win.pending,
+                  f"c5c-29: another slot: {win._pending_preset}")
+            to_slot(first)
+
+            # C5c-30. The tuning menu seen to change (the window's own poll
+            # of it, the event a stand-in): no more, though it is the same
+            # menu again; and switching (a stand-in of TuningMode with the
+            # two values looked at)
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            p, got, ctx = pend("C5c P", {"FF": ff})
+            ok = ctx is not None
+            events_left = [real_mode.CHANGED]
+            real_mode.poll = lambda: events_left.pop() if events_left else None
+            try:
+                changed = win._check_tuning_mode()
+            finally:
+                del real_mode.poll
+            seen = take()
+            dropped = (changed and win._pending_preset is None and win.pending == {"FF": ff}
+                       and not of(seen, "write") and not of(seen, "read"))
+            got = click()
+            check(ok and dropped and not of(got, "finish") and once(got, ("FF", ff))
+                  and win.preset_state == "unconfirmed",
+                  f"c5c-30: the tuning menu changed: {dropped} {got}")
+
+            class Mode:
+                pass
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            p, got, ctx = pend("C5c P", {"FF": ff})
+            ok = ctx is not None
+            mode = Mode()
+            mode.advanced, mode.switching = real_mode.advanced, True
+            win.tuning_mode = mode
+            try:
+                got = click()
+            finally:
+                win.tuning_mode = real_mode
+            check(ok and not of(got, "finish") and win._pending_preset is None
+                  and once(got, ("FF", ff)) and win.preset_state == "unconfirmed",
+                  f"c5c-30: switching: {got}")
+
+            # C5c-31./32. Renamed while waiting: still it, under its new name;
+            # renamed after a change of it: still not told
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            r, got, ctx = pend("C5c R", {"FF": ff})
+            ok = ctx is not None
+            new = reserve("C5c R New")
+            may_write(r)
+            write_own(new, lambda: win._rename_preset(r, "C5c R", "C5c R New"))
+            gone(r)
+            moved_ctx = win._pending_preset
+            got = click()
+            result, cls = told_once(got)
+            check(ok and moved_ctx is not None and moved_ctx.path == new
+                  and moved_ctx.name == "C5c R New" and moved_ctx.placed is ctx.placed
+                  and once(got, ("FF", ff)) and cls == (APPLIED, False)
+                  and win.active_preset == new
+                  and of(got, "notify") == [("Preset “C5c R New” applied", None)],
+                  f"c5c-31: renamed: {moved_ctx} {cls} {got}")
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            r2, got, ctx = pend("C5c S", {"FF": ff})
+            by_hand("FF", unlike("FF", 41, 42, 43, 44, 45))
+            waiting = list(win.pending.items())
+            new2 = reserve("C5c S New")
+            may_write(r2)
+            write_own(new2, lambda: win._rename_preset(r2, "C5c S", "C5c S New"))
+            gone(r2)
+            got = click()
+            check(win.active_preset == new2 and not of(got, "finish")
+                  and once(got, *waiting)
+                  and win._pending_preset is None and win.preset_state == "unconfirmed",
+                  f"c5c-32: renamed after a change: {got}")
+
+            # C5c-33./48. Other values imported into it, or saved with other
+            # values shown (the tile only): not what waits any more
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            i, got, ctx = pend("C5c I", {"FF": ff})
+            ok = ctx is not None
+            write_own(i, lambda: win._write_imported(
+                i, "C5c I", {"FF": ff, "SHO": unlike("SHO", 40, 50, 60, 70)}))
+            dropped = win._pending_preset is None and win.preset_state == "saved"
+            got = click()
+            check(ok and dropped and not of(got, "finish") and once(got, ("FF", ff)),
+                  f"c5c-33: other values imported: {got}")
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            sv, got, ctx = pend("C5c Sv", {"FF": ff})
+            ok = ctx is not None
+            win.rows["SHO"].set(unlike("SHO", 40, 50, 60, 70))     # shown, not queued
+            write_own(sv, lambda: win._write_preset(sv, "C5c Sv"))
+            dropped = win._pending_preset is None and win.preset_state == "saved"
+            got = click()
+            check(ok and dropped and not of(got, "finish") and once(got, ("FF", ff)),
+                  f"c5c-48: saved with other values: {dropped} {got}")
+
+            # C5c-34. Deleted while waiting (into the test's bin)
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            d, got, ctx = pend("C5c D", {"FF": ff})
+            ok = ctx is not None
+            may_write(d)
+            win._delete_presets([d])
+            gone(d)
+            got = click()
+            check(ok and win.active_preset is None and win._pending_preset is None
+                  and not of(got, "finish") and once(got, ("FF", ff)),
+                  f"c5c-34: deleted: {got}")
+
+            # C5c-35./49. Another language: still waiting as placed, told
+            # then; one dropped before stays dropped
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            p, got, ctx = pend("C5c P", {"FF": ff})
+            win.relocalize()
+            take()
+            same = win._pending_preset is ctx and win.preset_state == "pending"
+            got = click()
+            result, cls = told_once(got)
+            check(same and once(got, ("FF", ff)) and cls == (APPLIED, False)
+                  and win.preset_state == "applied",
+                  f"c5c-35: language: {same} {cls} {got}")
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            p, got, ctx = pend("C5c P", {"FF": ff, "SHO": unlike("SHO", 40, 50, 60, 70)})
+            win.rows["SHO"].set(win.device_values["SHO"], silent=False)   # dropped
+            win.relocalize()
+            take()
+            waiting = list(win.pending.items())
+            still = win._pending_preset is None and waiting == [("FF", ff)]
+            got = click()
+            check(still and not of(got, "finish") and once(got, *waiting),
+                  f"c5c-49: dropped before the language: {still} {got}")
+
+            # C5c-36. Write access now (the window's own look after setting
+            # up permissions, which reads everything again): no more
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            p, got, ctx = pend("C5c P", {"FF": ff})
+            win._recheck_permissions()
+            got = take()
+            check(ctx is not None and win.writable and win._pending_preset is None
+                  and not win.pending and not of(got, "write")
+                  and [e[0] for e in of(got, "read")] == list(win.rows),
+                  f"c5c-36: write access meanwhile: {win._pending_preset} {got}")
+
+            # C5c-37. Written another way (as switching slots does it first):
+            # nothing of it told, not in the slot
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            p, got, ctx = pend("C5c P", {"FF": ff})
+            take()
+            win._flush_pending()
+            got = take()
+            check(ctx is not None and not of(got, "finish") and once(got, ("FF", ff))
+                  and win._pending_preset is None and win.preset_state == "unconfirmed"
+                  and win._preset_unwritten,
+                  f"c5c-37: written another way: {got}")
+
+            # C5c-38./50. Chosen for a game, or from the tray, waiting: Apply
+            # by hand later tells it as applied, not for the game or the tray
+            # again; no desktop note then
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            g = preset("C5c G", {"FF": ff})
+            win.writable = False
+            take()
+            win._apply_preset(g, game="C5c Game")
+            got = take()
+            ok = (win._pending_preset is not None and of(got, "notify") == [
+                ("C5c Game started: preset “C5c G” loaded — click Apply to write it",
+                 None)])
+            got = click()
+            result, cls = told_once(got)
+            check(ok and cls == (APPLIED, False) and once(got, ("FF", ff))
+                  and of(got, "notify") == [("Preset “C5c G” applied", None)]
+                  and not of(got, "desktop") and not of(got, "display"),
+                  f"c5c-38: for a game, applied by hand: {got}")
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            tr = preset("C5c T", {"FF": ff})
+            win.writable = False
+            take()
+            win._in_background = True       # chosen in the tray, window closed
+            try:
+                win._apply_preset(tr)
+            finally:
+                win._in_background = kept["background"]
+            got = take()
+            ok = (win._pending_preset is not None and of(got, "desktop") == [
+                ("tray-preset", "Understeer", "Preset “C5c T” loaded, but not "
+                 "written: open Understeer and click Apply.")])
+            got = click()
+            result, cls = told_once(got)
+            check(ok and cls == (APPLIED, False) and once(got, ("FF", ff))
+                  and of(got, "notify") == [("Preset “C5c T” applied", None)]
+                  and not of(got, "desktop"),
+                  f"c5c-50: from the tray, applied by hand: {got}")
+            check(not display_writes, f"c5c-42: no display written: {display_writes}")
+        finally:
+            try:
+                faults()
+                vars(real_mode).pop("poll", None)
+                win.tuning_mode = real_mode
+                presets_module.PresetApply = kept["model"]
+                win._in_background = kept["background"]
+                device.SYSFS_GLOB = fake_glob
+                if win.device_path != str(dev):
+                    win._detect_device()                # through the checked stand-ins
+                win._cancel_pending()
+                win.writable = kept["device"][1]
+                win.rows["SEN"].set_upper(*kept["upper"])
+                odd = not_fake()
+                check(not odd and kept["files"] is not None,
+                      f"pending context: not put back, no fake files: {odd}")
+                if not odd:
+                    for k, data in kept["files"].items():
+                        if fake_file(path(k)):          # each checked again
+                            (dev / k).write_bytes(data)
+                        else:
+                            check(False, f"pending context: not put back: {k}")
+                win.device_values = dict(kept["device_values"])
+                for k, row in win.rows.items():
+                    if row.row.get_sensitive() != kept["supported"][k]:
+                        row.set_supported(kept["supported"][k])
+                    if row.get() != kept["shown"][k]:
+                        row.set(kept["shown"][k])
+                    row.set_baseline(kept["baselines"][k])
+                for p_, ownership in owned.items():
+                    if ownership == "made" and plain_there(p_):
+                        p_.unlink()             # made by this step, nothing else
+                    elif os.path.lexists(p_):
+                        check(False, f"pending context: not removed, not known as "
+                                     f"its own: {p_} ({ownership})")
+                win._set_active_preset(*kept["active"])
+                win._preset_unwritten = kept["unwritten"]
+                win._pending_preset = kept["waiting"]
+                win._preset_slot, win._slot_presets = kept["slot"][0], dict(kept["slot"][1])
+                win._confirmed_here = kept["confirmed"][0]
+                win._slot_confirmed = dict(kept["confirmed"][1])
+                win._slot_unsure = kept["unsure"]
+                win._display_shown = kept["display"][1]     # nothing was written
+                if kept["plug_tick"] is None:
+                    vars(win).pop("_plug_tick", None)
+                else:
+                    win._plug_tick = kept["plug_tick"]
+            finally:
+                for name in reversed(put):
+                    delattr(win, name)
+                window_module.write_values = real_write
+                window_module.display.write = real_display
+                presets_module.PresetApply = kept["model"]
+                vars(real_mode).pop("poll", None)
+                win.tuning_mode = real_mode
+        check(window_module.write_values is real_write
+              and window_module.display.write is real_display
+              and presets_module.PresetApply is kept["model"]
+              and win.tuning_mode is real_mode and "poll" not in vars(real_mode)
+              and all(getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                      for n in names),
+              "pending context: every stand-in taken away again")
+        after = state()
+        check(after == kept and not win.pending and not win._live_timer,
+              "pending context: left as found: " + ", ".join(
+                  k for k in kept if after[k] != kept[k]))
+    yield "pending preset context", pending_context
+    def slot_return():
+        """E9-b: a preset applied as confirmed in a slot (APPLIED, also with
+        limits; right away or by Apply later) counts as applied again on
+        coming back to that slot, from the values read there just then, if
+        they are still those confirmed then and nothing seen meanwhile could
+        make that untrue; else it is there again, as before, not confirmed.
+        Coming back reads only what reading the slot reads anyway, writes
+        nothing, tells nothing and shows nothing on the display (P1). The
+        slot switches are those of the fake wheelbase: its SLOT file, then
+        the window reads its values again. The recorders show what was
+        handed to write_values() and read back; no password is asked."""
+        from understeer.apply_result import APPLIED
+        from understeer.ui import presets as presets_module
+        TunerWindow = window_module.TunerWindow
+        names = ("_read_value", "_notify", "_desktop_notify", "_show_preset_name",
+                 "_finish_preset")
+        root = os.path.realpath(scratch)
+        sysfs = os.path.join(root, "sysfs")
+        fake_glob = device.SYSFS_GLOB
+        none_glob = str(scratch / "sysfs" / "none" / "*")
+        expected = os.path.join(sysfs, "ftec_tuning", dev.name)
+        presets_dir = os.path.realpath(config.CONFIG_DIR)
+
+        def fake_dir():
+            return (win.device_path == str(dev) and not os.path.islink(dev)
+                    and os.path.isdir(dev) and os.path.realpath(dev) == expected)
+
+        def fake_file(p):
+            """p is a setting file of the fake wheelbase: its own plain file
+            (no link, no second name), exactly where it must be."""
+            folder, attr = os.path.split(str(p))
+            if (folder != str(dev) or attr not in VALUES or not fake_dir()
+                    or os.path.islink(p)):
+                return False
+            try:
+                links = os.lstat(p).st_nlink
+            except OSError:
+                return False
+            return (os.path.isfile(p) and links == 1
+                    and os.path.realpath(p) == os.path.join(expected, attr))
+
+        def not_fake():
+            return [a for a in VALUES if not fake_file(os.path.join(str(dev), a))]
+
+        problems = [what for what, ok in (
+            ("the fake wheelbase", fake_dir()),
+            ("its files", not not_fake()),
+            ("its folder looked in", fake_glob == str(scratch / "sysfs" / "ftec_tuning" / "*")),
+            ("nothing pending", not win.pending and not win._live_timer),
+            ("no preset waiting", win._pending_preset is None),
+            ("the slot known", not win._slot_unsure),
+            ("display option off", not config.get_setting("preset_on_display")),
+            ("window shown", not win._in_background),
+            ("write access", win.writable),
+            ("the presets in the test's folder", presets_dir.startswith(root + os.sep)),
+            ("no game running with a preset", not any(
+                g["auto"] and g["game"] in win._game_watch.running
+                for g in win.games_page.games)),
+            ("no stand-ins in place", window_module.write_values is device.write_values
+             and presets_module.PresetApply.__name__ == "PresetApply"
+             and "poll" not in vars(win.tuning_mode)
+             and all(getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                     for n in names)),
+        ) if not ok]
+        check(not problems, f"slot return: not run, not as expected: {problems}")
+        if problems:
+            return
+
+        def state():
+            """What this step changes, each as a copy of its own."""
+            mode = win.tuning_mode
+            return dict(
+                device=(win.device_path, win.writable, win.rumble_path,
+                        win.angle_max, win.angle_auto, dict(win.wheel),
+                        win.capabilities),
+                mode=(mode, mode.advanced, mode.switching, "poll" in vars(mode),
+                      dict(win._mode_slots)),
+                slot_names=(win.model, dict(win.slot_names),
+                            dict(win.standard_slot_names)),
+                ticks=(getattr(win, "_plug_tick", None), getattr(win, "_caps_tick", None)),
+                device_values=dict(win.device_values),
+                files=None if not_fake() else
+                {a: (dev / a).read_bytes() for a in VALUES},
+                shown={a: r.get() for a, r in win.rows.items()},
+                baselines={a: r.baseline for a, r in win.rows.items()},
+                supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+                active=(win.active_preset, dict(win.active_values),
+                        win.preset_state, dict(win.preset_adjusted)),
+                unwritten=win._preset_unwritten, waiting=win._pending_preset,
+                pending=dict(win.pending),
+                slot=(win._preset_slot, dict(win._slot_presets)),
+                confirmed=(win._confirmed_here, dict(win._slot_confirmed)),
+                unsure=win._slot_unsure,
+                upper=(int(win.rows["SEN"].adj.get_upper()), win.rows["SEN"].has_auto),
+                glob=device.SYSFS_GLOB,
+                display=(config.get_setting("preset_on_display"), win._display_shown),
+                display_ui=(win.preset_display_row.get_active(),
+                            win.display_entry.get_text(), win._display_text_sent),
+                games=([dict(g) for g in win.games_page.games],
+                       set(win._game_watch.running)),
+                background=win._in_background, model=presets_module.PresetApply)
+        kept = state()
+        real_write, real_read = window_module.write_values, win._read_value
+        real_notify, real_show = win._notify, win._show_preset_name
+        real_display, real_finish = window_module.display.write, win._finish_preset
+        real_mode = win.tuning_mode
+        events, put, display_writes = [], [], []
+        failing, unread, otherwise = [], set(), {}
+        elsewhere = os.path.join(str(scratch), "elsewhere", "FF")     # never written
+
+        def faults(f=(), u=(), o=None):
+            failing[:] = list(f)
+            unread.clear()
+            unread.update(u)
+            otherwise.clear()
+            otherwise.update(o or {})
+
+        def read(attr_id):
+            if attr_id in unread:
+                value = None
+            elif attr_id in otherwise:
+                value = otherwise[attr_id]      # read back as another value
+            elif not fake_file(os.path.join(win.device_path or "", attr_id)):
+                raise AssertionError(f"read outside the fake wheelbase: {attr_id}")
+            else:
+                value = real_read(attr_id)
+            events.append(("read", attr_id))
+            return value
+
+        def write(values):
+            outside = [p for p in values if not fake_file(p)]
+            if outside:                 # never handed on to write_values()
+                raise AssertionError(f"write outside the fake wheelbase: {outside}")
+            events.append(("write", dict(values)))
+            refused = list(failing)     # returned as failed, never written
+            return real_write({p: v for p, v in values.items()
+                               if p not in refused}) + refused
+
+        display_results = []        # what it returns next (E9b-39), else OK
+
+        def display_write(path, text):
+            events.append(("display write", text))      # never written
+            display_writes.append((path, text))
+            return display_results.pop(0) if display_results else window_module.display.OK
+
+        def notify(text, button=None, action=None):
+            events.append(("notify", text, button))
+            real_notify(text, button, action)
+
+        def desktop(key, title, body):
+            events.append(("desktop", key, title, body))   # not sent
+
+        def show_name(name, confirmed=True):
+            events.append(("display", name, confirmed))
+            real_show(name, confirmed)
+
+        def finish(*args, **kwargs):
+            cls = real_finish(*args, **kwargs)
+            events.append(("finish", args[3], cls, kwargs.get("show_name", True)))
+            return cls
+
+        # The test presets: reserved targets and their folder are checked
+        # again right before each write
+        owned = {}
+
+        def plain_there(preset):
+            return (os.path.isfile(preset) and not os.path.islink(preset)
+                    and not os.path.islink(preset.parent)
+                    and os.path.realpath(preset.parent) == presets_dir
+                    and os.path.realpath(preset) == os.path.join(presets_dir, preset.name)
+                    and os.lstat(preset).st_nlink == 1)
+
+        def reserve(name):
+            preset = config.preset_path(name)
+            if (preset in owned or os.path.lexists(preset)
+                    or os.path.islink(preset.parent)
+                    or os.path.realpath(preset.parent) != presets_dir):
+                raise AssertionError(f"no new test preset there: {preset}")
+            owned[preset] = "reserved"
+            return preset
+
+        def may_write(preset):
+            state_of = owned.get(preset)
+            if not (state_of == "reserved" and not os.path.lexists(preset)
+                    and not os.path.islink(preset.parent)
+                    and os.path.realpath(preset.parent) == presets_dir
+                    or state_of == "made" and plain_there(preset)):
+                raise AssertionError(f"test preset not its own: {preset} {state_of}")
+
+        def made(preset):
+            if not plain_there(preset):
+                raise AssertionError(f"test preset not written as expected: {preset}")
+            owned[preset] = "made"
+
+        def gone(preset):
+            if os.path.lexists(preset):
+                raise AssertionError(f"test preset still there: {preset}")
+            owned[preset] = "gone"
+
+        def write_own(preset, call):
+            may_write(preset)
+            result = call()
+            made(preset)
+            return result
+
+        def preset(name, values):
+            p = config.preset_path(name)
+            if owned.get(p) != "made":
+                p = reserve(name)
+            write_own(p, lambda: config.write_preset(p, name, values))
+            return p
+
+        def take():
+            """The events since the last call, which are gone then."""
+            got = list(events)
+            events.clear()
+            return got
+
+        def of(got, kind):
+            return [e[1:] for e in got if e[0] == kind]
+
+        def path(attr_id):
+            return os.path.join(str(dev), attr_id)
+
+        def on_file(attr_id):
+            p = path(attr_id)
+            if not fake_file(p):
+                raise AssertionError(f"not the fake file: {p}")
+            return int(open(p).read())
+
+        def set_file(attr_id, value):
+            """A value on the fake wheelbase itself, its file checked first."""
+            p = path(attr_id)
+            if not fake_file(p):
+                raise AssertionError(f"not the fake file: {p}")
+            with open(p, "w") as f:
+                f.write(f"{value}\n")
+
+        def unlike(attr_id, *choices):
+            """A value neither shown, known, on file nor the tile's Undo."""
+            return next(v for v in choices if v != win.rows[attr_id].get()
+                        and v != win.device_values.get(attr_id)
+                        and v != on_file(attr_id)
+                        and v != win.rows[attr_id].baseline)
+
+        def by_hand(attr_id, value):
+            win.rows[attr_id].set(value, silent=False)
+
+        def apply(p, writable=True):
+            """p applied right away (writable False: placed, waiting for
+            Apply); its events."""
+            win.writable = writable
+            take()
+            win._apply_preset(p)
+            return take()
+
+        def apply_button():
+            return next(w for w in walk(win.pending_bar) if isinstance(w, Gtk.Button)
+                        and w.get_label() == i18n._("Apply"))
+
+        def click():
+            """Apply, the window's own button; then write access again."""
+            take()
+            apply_button().emit("clicked")
+            got = take()
+            win.writable = True
+            return got
+
+        def to_slot(slot):
+            set_file("SLOT", slot)
+            win._load_from_device()
+
+        def away_and_back():
+            """To the second slot and back to the first; their events."""
+            take()
+            to_slot(second)
+            to_slot(first)
+            return take()
+
+        def plug(glob):
+            device.SYSFS_GLOB = glob
+            win._plug_tick = -1
+            return win._check_plugged()
+
+        def tray():
+            return {e[0]: e[2] for e in application._tray_presets() if len(e) == 3}
+
+        def label():
+            return win.preset_label.get_label()
+
+        def undo_to():
+            return {a: r.baseline for a, r in win.rows.items()}
+
+        def reloads_only(got, n=2, named=None):
+            """n reads of every setting, as reading a slot does, nothing
+            written, nothing told, nothing on the display (the option off):
+            the display asked for nothing (P1); named: the last of them
+            back in a slot whose preset was read as confirmed there, its
+            name asked for, right after the reads of that slot, the only
+            one asked for so (D2-1)."""
+            asked = [e for e in got if e[0] == "display"]
+            if named is None:
+                shown = all(e[2] is False for e in asked)
+            else:
+                rows = len(win.rows)
+                shown = (len(got) > rows and got[-1] == ("display", named, True)
+                         and [e[0] for e in got[-rows - 1:-1]] == ["read"] * rows
+                         and all(e[2] is False for e in asked[:-1]))
+            return ([e[0] for e in of(got, "read")] == list(win.rows) * n
+                    and not of(got, "write") and not of(got, "notify")
+                    and not of(got, "desktop") and not of(got, "display write")
+                    and shown)
+
+        def confirmed(p, name, got, state="applied", adjusted=None, n=2):
+            """Back in the first slot: p applied, as confirmed then; its
+            reference and mark as then, checked in the tray; Undo to what
+            was read; nothing else done for it."""
+            here = win._confirmed_here
+            return (win.active_preset == p and win.preset_state == state
+                    and here is not None and here.path == p and here.slot_key == key
+                    and key not in win._slot_confirmed
+                    and win._slot_presets.get(key) == p
+                    and win.preset_adjusted == (adjusted or {})
+                    and label() == (f"{name} ≈" if state == "limited" else name)
+                    and tray().get(f"{name} (with limits)" if state == "limited"
+                                   else name) is True
+                    and not win._preset_unwritten and not win.pending
+                    and not win._live_timer and win._pending_preset is None
+                    and undo_to() == {a: r.get() for a, r in win.rows.items()}
+                    and reloads_only(got, n, named=name))
+
+        def not_confirmed(p, name, got, mark="", n=2):
+            """Back in the first slot: p there again, not confirmed."""
+            return (win.active_preset == p and win.preset_state == "unconfirmed"
+                    and win._confirmed_here is None and key not in win._slot_confirmed
+                    and win.preset_adjusted == {}
+                    and label() == f"{name} ?{mark}"
+                    and tray().get(f"{name} (not confirmed)") is False
+                    and not win.pending and not win._live_timer
+                    and undo_to() == {a: r.get() for a, r in win.rows.items()}
+                    and reloads_only(got, n))
+
+        def confirmed_in_first(name, values):
+            """name applied right away, as confirmed, and in the first slot,
+            shown to be so: away and back, confirmed there again."""
+            p = preset(name, values)
+            got = apply(p)
+            here = win._confirmed_here
+            ok = (here is not None and here.path == p and win.preset_state == "applied"
+                  and dict(here.read) == dict(values) and here.slot_key == key)
+            back = away_and_back()
+            check(ok and confirmed(p, name, back),
+                  f"slot return: {name} confirmed in the first slot: {here} "
+                  f"{win.preset_state} {label()} {got} {back}")
+            take()
+            return p
+
+        first = on_file("SLOT")
+        second = 2 if first != 2 else 3
+        key = (win.tuning_mode.advanced, first)
+        try:
+            window_module.write_values = write
+            window_module.display.write = display_write
+            for name, stand_in in zip(names, (read, notify, desktop, show_name, finish)):
+                setattr(win, name, stand_in)
+                put.append(name)
+            win._slot_presets, win._slot_confirmed = {}, {}     # this step's only (kept above)
+            check(win._preset_slot == key, f"slot return: in the first slot: "
+                                           f"{win._preset_slot} {key}")
+
+            # E9b-1./28./35. Applied right away, as confirmed; a slot without
+            # preset; back: applied again, as read then, nothing else done.
+            # 35.: the helper itself (directly): a value not shown as read
+            # back keeps nothing for the slot
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = preset("C5d A", {"FF": ff, "SHO": sho})
+            got = apply(a)
+            here = win._confirmed_here
+            result = of(got, "finish")[0][0] if len(of(got, "finish")) == 1 else None
+            made_ok = (win.preset_state == "applied" and here is not None
+                       and here.path == a and here.slot_key == key
+                       and dict(here.read) == {"FF": ff, "SHO": sho}
+                       and dict(here.values) == {"FF": ff, "SHO": sho}
+                       and here.applied == frozenset({"FF", "SHO"})
+                       and here.state == "applied" and dict(here.adjusted) == {}
+                       and here.ignored == frozenset() and here.device_path == str(dev)
+                       and set(here.limits) <= {"FF", "SHO"}
+                       and [list(w.items()) for (w,) in of(got, "write")]
+                       == [[(path("FF"), ff), (path("SHO"), sho)]]
+                       and [e[0] for e in of(got, "read")] == ["FF", "SHO"])
+            helper = (result is not None
+                      and win._slot_confirmation(a, {"FF": ff, "SHO": sho}, result,
+                                                 {"FF": ff, "SHO": sho}, "applied")
+                      is not None
+                      and win._slot_confirmation(a, {"FF": ff, "SHO": sho}, result,
+                                                 {"FF": ff}, "applied") is None)
+            take()
+            to_slot(second)
+            away = take()
+            empty = (win.active_preset is None and win._slot_confirmed.get(key) is here
+                     and win._confirmed_here is None and win._slot_presets.get(key) == a
+                     and reloads_only(away, 1))
+            to_slot(first)
+            back = take()
+            check(made_ok and helper and empty and confirmed(a, "C5d A", back, n=1)
+                  and win._confirmed_here is here,
+                  f"E9b-1: back, applied as confirmed: {made_ok} {helper} {empty} "
+                  f"{win.preset_state} {label()} {back}")
+
+            # E9b-2. Applied by Apply later, as confirmed: the same
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            p = preset("C5d P", {"FF": ff})
+            got = apply(p, writable=False)
+            waiting = win.preset_state == "pending" and win._confirmed_here is None
+            got = click()
+            told = of(got, "finish")
+            ok = (len(told) == 1 and told[0][1] is not None
+                  and told[0][1].outcome == APPLIED and told[0][2] is False
+                  and win._confirmed_here is not None and win._confirmed_here.path == p
+                  and not of(got, "display"))
+            back = away_and_back()
+            check(waiting and ok and confirmed(p, "C5d P", back),
+                  f"E9b-2: applied by Apply, back: {waiting} {ok} {label()} {back}")
+
+            # E9b-3./4. With limits: the preset 1200, the tile cut to 1080,
+            # the wheelbase first at 900 (its file, read again as usual).
+            # Back with the same limits: limited, its reference again; then
+            # the tile's limit not as then: not confirmed, no reference
+            take()
+            set_file("SEN", 900)
+            win._load_from_device()
+            reload_got = take()
+            win.rows["SEN"].set_upper(1080, True)
+            ready = (sharing.clean_values({"SEN": 1200}) == {"SEN": 1200}
+                     and int(win.rows["SEN"].adj.get_upper()) == 1080
+                     and win.device_values.get("SEN") == 900
+                     and win.rows["SEN"].get() == 900 and not win.pending
+                     and reloads_only(reload_got, 1))
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            cut = preset("C5d Cut", {"SEN": 1200, "FF": ff})
+            got = apply(cut)
+            here = win._confirmed_here
+            ok = (win.preset_state == "limited"
+                  and win.preset_adjusted == {"SEN": (1200, 1080)}
+                  and here is not None and here.state == "limited"
+                  and dict(here.adjusted) == {"SEN": (1200, 1080)}
+                  and dict(here.read) == {"SEN": 1080, "FF": ff}
+                  and here.limits["SEN"][1] == 1080
+                  and [list(w.items()) for (w,) in of(got, "write")]
+                  == [[(path("SEN"), 1080), (path("FF"), ff)]])
+            back = away_and_back()
+            check(ready and ok and confirmed(cut, "C5d Cut", back, "limited",
+                                             {"SEN": (1200, 1080)}),
+                  f"E9b-3: limited, back: {ready} {ok} {win.preset_state} "
+                  f"{win.preset_adjusted} {label()} {back}")
+            take()
+            to_slot(second)
+            win.rows["SEN"].set_upper(*kept["upper"])       # the tile as before
+            to_slot(first)
+            got = take()
+            check(kept["upper"][0] != 1080 and on_file("SEN") == 1080
+                  and win.rows["SEN"].get() == 1080
+                  and not_confirmed(cut, "C5d Cut", got, " •"),
+                  f"E9b-4: other limits: {win.preset_state} {win.preset_adjusted} "
+                  f"{label()} {got}")
+
+            # E9b-5. Read again otherwise there (the slot's value changed)
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            to_slot(second)
+            set_file("SHO", unlike("SHO", 40, 50, 60, 70))
+            to_slot(first)
+            got = take()
+            check(not_confirmed(a, "C5d A", got, " •"),
+                  f"E9b-5: read otherwise: {win.preset_state} {label()} {got}")
+
+            # E9b-6./7. Not read back (not supported then): not confirmed;
+            # read again as then later: still not (looked at once)
+            set_file("SHO", sho)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            to_slot(second)
+            faults(u=["SHO"])
+            try:
+                to_slot(first)
+            finally:
+                faults()
+            got = take()
+            gone_ok = (win.active_preset == a and win.preset_state == "unconfirmed"
+                       and win._confirmed_here is None
+                       and win.device_values.get("SHO") is None
+                       and not win.rows["SHO"].row.get_sensitive()
+                       and [e[0] for e in of(got, "read")] == list(win.rows) * 2)
+            win._load_from_device()                 # read as then again
+            got = away_and_back()
+            check(gone_ok and win.rows["SHO"].row.get_sensitive()
+                  and not_confirmed(a, "C5d A", got),
+                  f"E9b-6/7: not read back, then read again: {gone_ok} {label()} {got}")
+
+            # E9b-8. In its slot, applied but read back otherwise: not
+            # confirmed then; read again as stored later: still not
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            h = preset("C5d H", {"FF": ff, "SHO": sho})
+            faults(o={"SHO": next(v for v in (40, 50, 60, 70, 90) if v != sho)})
+            try:
+                got = apply(h)
+            finally:
+                faults()
+            ok = (win.active_preset == h and win.preset_state == "unconfirmed"
+                  and win._confirmed_here is None and not win._preset_unwritten)
+            got = away_and_back()
+            check(ok and on_file("FF") == ff and on_file("SHO") == sho
+                  and win._slot_presets.get(key) == h and not_confirmed(h, "C5d H", got),
+                  f"E9b-8: in the slot, never confirmed: {ok} {label()} {got}")
+
+            # E9b-9. Saved there (the settings shown): in the slot, not confirmed
+            s = reserve("C5d S")
+            write_own(s, lambda: win._write_preset(s, "C5d S"))
+            ok = win.preset_state == "saved" and win._confirmed_here is None
+            got = away_and_back()
+            check(ok and win._slot_presets.get(key) == s and not_confirmed(s, "C5d S", got),
+                  f"E9b-9: saved: {ok} {label()} {got}")
+
+            # E9b-10./11. Another preset waiting for Apply, never written:
+            # thrown away by switching slots, or by Discard; the slot keeps A,
+            # not confirmed any more
+            for case in ("10 switched away", "11 discarded"):
+                ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+                a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+                p = preset("C5d P", {"FF": unlike("FF", 41, 42, 43, 44, 45)})
+                got = apply(p, writable=False)
+                ok = win.preset_state == "pending" and win._confirmed_here is None
+                if case.startswith("11"):
+                    win._undo_all()
+                    ok = ok and not win.pending
+                got = away_and_back()
+                win.writable = True
+                check(ok and win._slot_presets.get(key) == a
+                      and not_confirmed(a, "C5d A", got),
+                      f"E9b-{case}: {ok} {win._slot_presets} {label()} {got}")
+
+            # E9b-12.-15. A confirmed in its slot, then B (none of A's
+            # settings) waiting, Apply: failed, partly, not read back, or
+            # results not certain. B shown, not confirmed (C5-3); the slot
+            # keeps A (R3), not confirmed any more; no tick for A
+            for case in ("12 failed", "13 partly", "14 not read back",
+                         "15 not certain"):
+                n = case.split()[0]
+                ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+                a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+                b_values = {"FOR": unlike("FOR", 70, 80, 90, 110)}
+                if n == "13":
+                    b_values["DPR"] = unlike("DPR", 10, 20, 30, 40)
+                b = preset("C5d B", b_values)
+                got = apply(b, writable=False)
+                ok = win.preset_state == "pending" and win._confirmed_here is None
+                faults(**{"12": dict(f=[path("FOR")]), "13": dict(f=[path("FOR")]),
+                          "14": dict(u=["FOR"]), "15": dict(f=[elsewhere])}[n])
+                try:
+                    got = click()
+                finally:
+                    faults()
+                told = of(got, "finish")
+                ok = (ok and len(told) == 1 and (told[0][1] is None
+                                                 or told[0][1].outcome != APPLIED)
+                      and win.active_preset == b and win.preset_state == "unconfirmed"
+                      and win._preset_unwritten and win._confirmed_here is None)
+                got = away_and_back()
+                check(ok and win._slot_presets.get(key) == a
+                      and tray().get("C5d A") is not True
+                      and not_confirmed(a, "C5d A", got),
+                      f"E9b-{case}: {ok} {told} {win._slot_presets} {label()} {got}")
+
+            # E9b-16./17. A setting of it written by hand; or changed and
+            # taken back before Apply (nothing written): not confirmed
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            by_hand("FF", unlike("FF", 41, 42, 43, 44, 45))
+            win.flush_live()
+            ok = win._confirmed_here is None and on_file("FF") != ff
+            got = away_and_back()
+            check(ok and not_confirmed(a, "C5d A", got, " •"),
+                  f"E9b-16: written by hand: {ok} {label()} {got}")
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            win.writable = False
+            try:
+                by_hand("FF", unlike("FF", 41, 42, 43, 44, 45))
+                by_hand("FF", win.device_values["FF"])      # taken back
+                ok = win._confirmed_here is None and not win.pending
+            finally:
+                win.writable = True
+            got = away_and_back()
+            check(ok and on_file("FF") == ff and not_confirmed(a, "C5d A", got),
+                  f"E9b-17: changed and taken back: {ok} {label()} {got}")
+
+            # E9b-18. Changed on the fake wheelbase itself, seen by the
+            # window's own watch, and back: not confirmed
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            other_sho = unlike("SHO", 40, 50, 60, 70)
+            set_file("SHO", other_sho)
+            win._check_device()
+            watch = take()
+            seen = (win.rows["SHO"].get() == other_sho and win._confirmed_here is None
+                    and not of(watch, "write"))
+            set_file("SHO", sho)
+            win._check_device()
+            back_seen = win.rows["SHO"].get() == sho and win._confirmed_here is None
+            got = away_and_back()
+            check(seen and back_seen and not_confirmed(a, "C5d A", got),
+                  f"E9b-18: on the wheelbase: {seen} {back_seen} {label()} {got}")
+
+            # E9b-19./20. Another setting written by hand: still confirmed;
+            # written with results not certain: not any more
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            take()
+            by_hand("FOR", unlike("FOR", 70, 80, 90, 110))
+            win.flush_live()
+            written = of(take(), "write")
+            ok = (win._confirmed_here is not None and len(written) == 1
+                  and list(written[0][0]) == [path("FOR")])
+            got = away_and_back()
+            check(ok and confirmed(a, "C5d A", got),
+                  f"E9b-19: another setting: {ok} {written} {label()} {got}")
+            faults(f=[elsewhere])
+            try:
+                by_hand("FOR", unlike("FOR", 70, 80, 90, 110))
+                win.flush_live()
+            finally:
+                faults()
+            ok = win._confirmed_here is None
+            got = away_and_back()
+            check(ok and not_confirmed(a, "C5d A", got),
+                  f"E9b-20: results not certain: {ok} {label()} {got}")
+
+            # E9b-21./22. Its file changed meanwhile (other values; another
+            # entry left out): not confirmed
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            to_slot(second)
+            changed = {"FF": ff, "SHO": unlike("SHO", 40, 50, 60, 70)}
+            write_own(a, lambda: config.write_preset(a, "C5d A", changed))
+            to_slot(first)
+            got = take()
+            check(win.active_values == changed
+                  and not_confirmed(a, "C5d A", got, " •"),
+                  f"E9b-21: other values in its file: {win.active_values} {label()} {got}")
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            to_slot(second)
+            write_own(a, lambda: config.write_preset(
+                a, "C5d A", {"FF": ff, "SHO": sho, "XYZ": 1}))
+            parts = win._read_preset_parts(a)
+            to_slot(first)
+            got = take()
+            check(parts[1:] == ({"FF": ff, "SHO": sho}, ("XYZ",))
+                  and not_confirmed(a, "C5d A", got),
+                  f"E9b-22: another entry left out: {parts} {label()} {got}")
+            write_own(a, lambda: config.write_preset(a, "C5d A", {"FF": ff, "SHO": sho}))
+
+            # E9b-23./24. Overwritten here with other values while in another
+            # slot: not confirmed for its slot any more, also once its
+            # values are back
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            to_slot(second)
+            away = take()
+            kept_there = win._slot_confirmed.get(key) is not None
+            write_own(a, lambda: win._write_imported(
+                a, "C5d A", {"FF": ff, "SHO": unlike("SHO", 40, 50, 60, 70)}))
+            dropped = key not in win._slot_confirmed and win.active_preset is None
+            write_own(a, lambda: win._write_imported(a, "C5d A", {"FF": ff, "SHO": sho}))
+            take()
+            to_slot(first)
+            got = take()
+            check(reloads_only(away, 1) and kept_there and dropped
+                  and not_confirmed(a, "C5d A", got, n=1),
+                  f"E9b-23/24: overwritten, then back: {kept_there} {dropped} "
+                  f"{label()} {away} {got}")
+
+            # E9b-25. Renamed, away and here: still confirmed, under its new name
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            r = confirmed_in_first("C5d R", {"FF": ff, "SHO": sho})
+            to_slot(second)
+            away = take()
+            new = reserve("C5d R New")
+            may_write(r)
+            write_own(new, lambda: win._rename_preset(r, "C5d R", "C5d R New"))
+            gone(r)
+            moved = (win._slot_confirmed.get(key) is not None
+                     and win._slot_confirmed[key].path == new)
+            take()
+            to_slot(first)
+            got = take()
+            ok = reloads_only(away, 1) and moved and confirmed(new, "C5d R New", got, n=1)
+            again = reserve("C5d R2")
+            may_write(new)
+            write_own(again, lambda: win._rename_preset(new, "C5d R New", "C5d R2"))
+            gone(new)
+            ok = (ok and win._confirmed_here is not None
+                  and win._confirmed_here.path == again)
+            got = away_and_back()
+            check(ok and confirmed(again, "C5d R2", got),
+                  f"E9b-25: renamed: {moved} {ok} {label()} {away} {got}")
+
+            # E9b-26. Deleted (into the test's bin) while in another slot
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            d = confirmed_in_first("C5d D", {"FF": ff, "SHO": sho})
+            to_slot(second)
+            may_write(d)
+            win._delete_presets([d])
+            gone(d)
+            ok = key not in win._slot_confirmed and d not in win._slot_presets.values()
+            take()
+            to_slot(first)
+            got = take()
+            check(ok and win.active_preset is None and win._confirmed_here is None
+                  and reloads_only(got, 1),
+                  f"E9b-26: deleted: {ok} {win.active_preset} {got}")
+
+            # E9b-27. Taken out of its slot by hand
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            win._remove_preset_from_slot()
+            ok = (win.active_preset is None and win._confirmed_here is None
+                  and key not in win._slot_presets)
+            got = away_and_back()
+            check(ok and win.active_preset is None and win._confirmed_here is None
+                  and key not in win._slot_confirmed and reloads_only(got),
+                  f"E9b-27: removed from the slot: {ok} {win.active_preset} {got}")
+
+            # E9b-29./30. The wheelbase gone (from another slot), and back
+            # under the same path; then gone and back from its own slot
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            to_slot(second)
+            kept_there = win._slot_confirmed.get(key) is not None
+            device.SYSFS_GLOB = none_glob
+            win._detect_device()
+            gone_ok = (win.device_path is None and win._slot_confirmed == {}
+                       and win._confirmed_here is None)
+            plug(fake_glob)
+            back_ok = (win.device_path == str(dev) and win._slot_confirmed == {}
+                       and win._confirmed_here is None)
+            take()
+            to_slot(first)
+            got = take()
+            check(kept_there and gone_ok and back_ok and win.active_preset is None
+                  and win._slot_confirmed == {} and reloads_only(got, 1),
+                  f"E9b-29: gone from another slot: {kept_there} {gone_ok} {back_ok} "
+                  f"{win.active_preset} {got}")
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            device.SYSFS_GLOB = none_glob
+            win._detect_device()
+            plug(fake_glob)
+            ok = (win.device_path == str(dev) and win.active_preset == a
+                  and win.preset_state == "unconfirmed" and win._confirmed_here is None
+                  and win._slot_confirmed == {})
+            got = away_and_back()
+            check(ok and win.active_preset is None and win._slot_confirmed == {}
+                  and reloads_only(got),
+                  f"E9b-30: connected again: {ok} {win.active_preset} {got}")
+
+            # E9b-31. The tuning menu seen to change (the window's own poll
+            # of it, the event a stand-in): none confirmed any more
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            to_slot(second)
+            kept_there = win._slot_confirmed.get(key) is not None
+            events_left = [real_mode.CHANGED]
+            real_mode.poll = lambda: events_left.pop() if events_left else None
+            take()
+            try:
+                changed = win._check_tuning_mode()
+            finally:
+                del real_mode.poll
+            seen = take()
+            ok = (changed and win._slot_confirmed == {} and win._confirmed_here is None
+                  and not of(seen, "write"))
+            take()
+            to_slot(first)
+            got = take()
+            check(kept_there and ok and win.active_preset == a
+                  and win.preset_state == "unconfirmed" and win._confirmed_here is None
+                  and reloads_only(got, 1),
+                  f"E9b-31: tuning menu changed: {kept_there} {ok} {label()} {got}")
+
+            # E9b-32. Another language: still confirmed, here and back
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            here = win._confirmed_here
+            win.relocalize()
+            take()
+            ok = (win._confirmed_here is here and win.preset_state == "applied"
+                  and win.active_preset == a)
+            got = away_and_back()
+            check(ok and confirmed(a, "C5d A", got),
+                  f"E9b-32: language: {ok} {label()} {got}")
+
+            # E9b-33. The same slot read again otherwise, or without a value
+            # of it: the state shown stays (c3), it isn't kept as confirmed;
+            # read as then again: still not
+            for case in ("otherwise", "not read"):
+                ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+                a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+                if case == "otherwise":
+                    set_file("SHO", unlike("SHO", 40, 50, 60, 70))
+                    win._load_from_device()
+                    set_file("SHO", sho)
+                else:
+                    faults(u=["SHO"])
+                    try:
+                        win._load_from_device()
+                    finally:
+                        faults()
+                ok = (win._confirmed_here is None and win.active_preset == a
+                      and win.preset_state == "applied")
+                win._load_from_device()                 # read as then again
+                ok = ok and win._confirmed_here is None
+                got = away_and_back()
+                check(ok and not_confirmed(a, "C5d A", got),
+                      f"E9b-33 ({case}): same slot read again: {ok} {label()} {got}")
+
+            # E9b-34. Applied while switching slots (the slot written, the
+            # new one not read yet; device_values["SLOT"] as _on_slot_selected()
+            # sets it): applied, but not kept for a slot
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = preset("C5d A", {"FF": ff, "SHO": sho})
+            win.device_values["SLOT"] = second
+            got = apply(a)
+            ok = win.preset_state == "applied" and win._confirmed_here is None
+            take()
+            to_slot(second)
+            to_slot(first)
+            got = take()
+            check(ok and win._slot_presets.get(key) == a and not_confirmed(a, "C5d A", got),
+                  f"E9b-34: while switching slots: {ok} {label()} {got}")
+
+            # E9b-36. A confirmed in its slot, then B (none of A's settings)
+            # applied right away, its facts not fitting (the model a
+            # stand-in): what was written stays, B isn't told; A stays, not
+            # confirmed any more (by _finish_preset() itself, nothing of A
+            # touched before); the slot keeps A, B nothing; Undo as before
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            fo = unlike("FOR", 70, 80, 90, 110)
+            b = preset("C5d B", {"FOR": fo})
+            base = undo_to()
+            ready = (presets_module.PresetApply is kept["model"]
+                     and kept["model"].__name__ == "PresetApply"
+                     and win._confirmed_here is not None and win._confirmed_here.path == a
+                     and on_file("FOR") != fo)
+
+            def no_model(**_facts):
+                raise ValueError("facts that don't fit (test)")
+
+            presets_module.PresetApply = no_model
+            try:
+                got = apply(b)
+            finally:
+                presets_module.PresetApply = kept["model"]
+            ok = (ready and presets_module.PresetApply is kept["model"]
+                  and [list(w.items()) for (w,) in of(got, "write")]
+                  == [[(path("FOR"), fo)]]
+                  and [e[0] for e in of(got, "read")] == ["FOR"]
+                  and of(got, "finish") == [(None, None, True)]
+                  and of(got, "notify") == [(
+                      "Preset “C5d B”: what became of it could not be told for "
+                      "certain.", i18n._("Report…"))]
+                  and not of(got, "desktop") and not of(got, "display")
+                  and not of(got, "display write") and on_file("FOR") == fo
+                  and win.active_preset == a and win.preset_state == "unconfirmed"
+                  and win._confirmed_here is None
+                  and win._slot_presets.get(key) == a and key not in win._slot_confirmed
+                  and all(i.path != b for i in win._slot_confirmed.values())
+                  and undo_to() == base and not win.pending and not win._live_timer
+                  and win._pending_preset is None)
+            got = away_and_back()
+            check(ok and win._slot_presets.get(key) == a
+                  and tray().get("C5d A") is not True
+                  and not_confirmed(a, "C5d A", got),
+                  f"E9b-36: B can't be told: {ready} {ok} {win._slot_presets} "
+                  f"{label()} {got}")
+
+            # E9b-37. Switching the slot in the slot menu (the window's own
+            # handler), the write reported failed but done all the same (the
+            # fake SLOT file switched: as device._Write.FAILED allows): no
+            # preset kept or told as confirmed in any slot, the presets of
+            # the slots kept, nothing read again; B applied then: applied,
+            # but not kept for a slot; the slot not read: still not known;
+            # read: known again, nothing confirmed before back, also where
+            # the values still fit; then confirmed again, as before
+            key2 = (win.tuning_mode.advanced, second)
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
+            fo = unlike("FOR", 70, 80, 90, 110)
+            to_slot(second)
+            c = preset("C5d C", {"FOR": fo})
+            got = apply(c)
+            c_ok = (win._confirmed_here is not None and win._confirmed_here.path == c
+                    and win._confirmed_here.slot_key == key2)
+            take()
+            to_slot(first)
+            take()
+            slot_menu = list(win._slot_list)
+            ready = (c_ok and win._confirmed_here is not None
+                     and win._confirmed_here.path == a
+                     and win._slot_confirmed.get(key2) is not None
+                     and win._slot_confirmed[key2].path == c
+                     and win._slot_presets.get(key) == a
+                     and win._slot_presets.get(key2) == c
+                     and not win._slot_unsure and not win.pending and not win._live_timer
+                     and on_file("SLOT") == first == win.device_values["SLOT"]
+                     and second in slot_menu and 0 < second <= window_module.SLOTS
+                     and slot_menu[win.slot_dropdown.get_selected()] == first)
+            slot_presets = dict(win._slot_presets)
+
+            def switched_but_failed(values):
+                """The slot of the fake wheelbase written, its file checked
+                first, and returned as failed."""
+                p = path("SLOT")
+                if list(values) != [p] or not fake_file(p):
+                    raise AssertionError(f"not the fake wheelbase's slot: {values}")
+                events.append(("slot write", dict(values)))
+                set_file("SLOT", values[p])         # checks the file again
+                return [p]
+
+            take()
+            window_module.write_values = switched_but_failed
+            try:
+                win.slot_dropdown.set_selected(slot_menu.index(second))
+            finally:
+                window_module.write_values = write
+            got = take()
+            failed_ok = (ready and [e[0] for e in got] == ["slot write", "notify"]
+                         and of(got, "slot write") == [({path("SLOT"): second},)]
+                         and of(got, "notify") == [(i18n._("Could not switch slot"), None)]
+                         and on_file("SLOT") == second
+                         and win.device_values["SLOT"] == first
+                         and win._preset_slot == key
+                         and slot_menu[win.slot_dropdown.get_selected()] == first
+                         and win._slot_unsure and win._confirmed_here is None
+                         and win._slot_confirmed == {}
+                         and win._slot_presets == slot_presets
+                         and win.active_preset == a and not win.pending
+                         and not win._live_timer)
+            b_sho = unlike("SHO", 40, 50, 60, 70)
+            b = preset("C5d B", {"SHO": b_sho})
+            got = apply(b)
+            told = of(got, "finish")
+            b_ok = (failed_ok and [list(w.items()) for (w,) in of(got, "write")]
+                    == [[(path("SHO"), b_sho)]]
+                    and [e[0] for e in of(got, "read")] == ["SHO"]
+                    and len(told) == 1 and told[0][1] is not None
+                    and told[0][1].outcome == APPLIED and told[0][2] is True
+                    and win.active_preset == b and win.preset_state == "applied"
+                    and win._confirmed_here is None and win._slot_confirmed == {}
+                    and win._slot_unsure
+                    and of(got, "display") == [("C5d B", True)]
+                    and not of(got, "display write"))
+            # The slot not read (its file holds no slot): still not known
+            set_file("SLOT", "unreadable")
+            take()
+            win._load_from_device()
+            got = take()
+            unread_ok = (win.device_values["SLOT"] is None and win._slot_unsure
+                         and win._confirmed_here is None and win._slot_confirmed == {}
+                         and [e[0] for e in of(got, "read")] == list(win.rows)
+                         and not of(got, "write") and not of(got, "display write"))
+            # Read again (the fake wheelbase on the second slot, as switched):
+            # known, nothing confirmed before back, C's value still on file
+            to_slot(second)
+            got = take()
+            known_ok = (not win._slot_unsure and win.device_values["SLOT"] == second
+                        and win._preset_slot == key2 and on_file("FOR") == fo
+                        and win.active_preset == c and win.preset_state == "unconfirmed"
+                        and win._confirmed_here is None and win._slot_confirmed == {}
+                        and label() == "C5d C ?"
+                        and tray().get("C5d C (not confirmed)") is False
+                        and reloads_only(got, 1))
+            to_slot(first)
+            got = take()
+            first_ok = (not win._slot_unsure and win._confirmed_here is None
+                        and win._slot_confirmed == {}
+                        and win.preset_state == "unconfirmed"
+                        and True not in tray().values() and reloads_only(got, 1))
+            check(ready and failed_ok and b_ok and unread_ok and known_ok and first_ok,
+                  f"E9b-37: the slot write failed: {ready} {failed_ok} {b_ok} "
+                  f"{unread_ok} {known_ok} {first_ok} {win._slot_presets} {label()} {got}")
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})    # checked there
+
+            # E9b-38. The same preset Q in both slots: in the second written,
+            # not confirmed (FF read back otherwise); in the first applied
+            # with limits (SEN: 1200 in its file, the tile cut to 1080, the
+            # wheelbase at 900 before), confirmed. To the second: Q there,
+            # not confirmed, as stored, without the reference of the first;
+            # back: confirmed, limited, its reference again. Then Q not
+            # confirmed in the first (its reference there), its file
+            # changed: to the second, as stored now, no reference either
+            def fresh_limits():
+                set_file("SEN", 900)
+                set_file("FF", unlike("FF", 41, 42, 43, 44, 45))
+                win._load_from_device()
+                win.rows["SEN"].set_upper(1080, True)
+                take()
+                return (win.rows["SEN"].get() == 900
+                        and int(win.rows["SEN"].adj.get_upper()) == 1080
+                        and sharing.clean_values({"SEN": 1200}) == {"SEN": 1200})
+
+            to_slot(second)
+            ready = fresh_limits()
+            ff = unlike("FF", 41, 42, 43, 44, 45)
+            other_ff = next(v for v in (41, 42, 43, 44, 45, 46) if v != ff)
+            q = preset("C5d Q", {"SEN": 1200, "FF": ff})
+            faults(o={"FF": other_ff})
+            try:
+                got = apply(q)
+            finally:
+                faults()
+            ready = (ready and win.active_preset == q and win.preset_state == "unconfirmed"
+                     and win._confirmed_here is None
+                     and win.preset_adjusted.get("SEN") == (1200, 1080)
+                     and on_file("SEN") == 1080 and on_file("FF") == ff)
+            to_slot(first)
+            assigned = win._slot_presets.get(key2) == q
+            limits_ok = fresh_limits()
+            ready = ready and assigned and limits_ok
+            got = apply(q)
+            here = win._confirmed_here
+            ready = (ready and win.preset_state == "limited"
+                     and win.preset_adjusted == {"SEN": (1200, 1080)}
+                     and here is not None and here.path == q and here.slot_key == key
+                     and here.state == "limited"
+                     and dict(here.adjusted) == {"SEN": (1200, 1080)}
+                     and [list(w.items()) for (w,) in of(got, "write")]
+                     == [[(path("SEN"), 1080), (path("FF"), ff)]])
+            take()
+            to_slot(second)
+            there = take()
+            there_ok = (win.active_preset == q and win.preset_state == "unconfirmed"
+                        and win.preset_adjusted == {}
+                        and win.active_values == {"SEN": 1200, "FF": ff}
+                        and win._confirmed_here is None
+                        and win._slot_confirmed.get(key) is here
+                        and key2 not in win._slot_confirmed
+                        and label() == "C5d Q ? •"
+                        and tray().get("C5d Q (not confirmed)") is False
+                        and undo_to() == {a_: r.get() for a_, r in win.rows.items()}
+                        and reloads_only(there, 1))
+            to_slot(first)
+            back = take()
+            check(ready and there_ok and win._confirmed_here is here
+                  and confirmed(q, "C5d Q", there + back, "limited", {"SEN": (1200, 1080)}),
+                  f"E9b-38: the same preset in two slots: {ready} {there_ok} "
+                  f"{win.preset_state} {win.preset_adjusted} {label()} {there} {back}")
+            ready = fresh_limits()
+            other_ff = next(v for v in (41, 42, 43, 44, 45, 46) if v != ff)
+            faults(o={"FF": other_ff})
+            try:
+                apply(q)
+            finally:
+                faults()
+            ready = (ready and win.active_preset == q and win.preset_state == "unconfirmed"
+                     and win._confirmed_here is None
+                     and win.preset_adjusted.get("SEN") == (1200, 1080))
+            new_ff = next(v for v in (41, 42, 43, 44, 45, 46) if v != ff)
+            write_own(q, lambda: config.write_preset(q, "C5d Q", {"SEN": 1200, "FF": new_ff}))
+            take()
+            to_slot(second)
+            got = take()
+            check(ready and win.active_preset == q and win.preset_state == "unconfirmed"
+                  and win.preset_adjusted == {}
+                  and win.active_values == {"SEN": 1200, "FF": new_ff}
+                  and win._confirmed_here is None
+                  and key not in win._slot_confirmed and key2 not in win._slot_confirmed
+                  and label() == "C5d Q ? •"
+                  and tray().get("C5d Q (not confirmed)") is False
+                  and reloads_only(got, 1),
+                  f"E9b-38: not confirmed before, file changed: {ready} "
+                  f"{win.preset_state} {win.preset_adjusted} {win.active_values} "
+                  f"{label()} {got}")
+            win.rows["SEN"].set_upper(*kept["upper"])       # the tile as before
+            check(not display_writes, f"slot return: no display written: {display_writes}")
+
+            # E9b-39. The name on the display (the option on; the display
+            # file the stand-in's, never written): back in a slot whose
+            # preset was applied there as confirmed and is read so again,
+            # its name, as when applied (D2-1), a name it can't show clears
+            # it (D-1), once, as the cache of the window tells; any other
+            # slot writes nothing (P1), Apply later neither (V1)
+            disp = window_module.display
+            fake_display = os.path.join(root, "sysfs", "hid-device", "display")
+            display_path = win._display_path()
+
+            def fake_display_file(p):
+                try:
+                    links = os.lstat(p).st_nlink
+                except (OSError, TypeError):
+                    return False
+                return (p == display_path and not os.path.islink(p)
+                        and os.path.isfile(p) and links == 1
+                        and os.path.realpath(p) == fake_display
+                        and not os.path.islink(hid)
+                        and os.path.realpath(hid) == os.path.dirname(fake_display))
+
+            spare = [s for s in slot_menu if s not in (first, second)
+                     and 0 < s <= window_module.SLOTS]
+            texts_of = {"Alpha D2": "Alp", "Alpine D2": "Alp", "Bravo D2": "Bra",
+                     "Charlie D2": "Cha", "Delta D2": "Del", "C5d Q": "C5d",
+                     "kmxv": None, "kmxw": None}
+            ready = (fake_display_file(display_path)
+                     and win.capabilities.can_write(capabilities.DISPLAY)
+                     and len(spare) >= 2 and not display_results
+                     and all(disp.name_text(n) == t for n, t in texts_of.items())
+                     and not config.get_setting("preset_on_display")
+                     and not win._slot_unsure and not win.pending and not win._live_timer
+                     and win._pending_preset is None and win._slot_presets.get(key2) == q
+                     and win.device_values["SLOT"] == second)
+            third, fourth = spare[:2] if len(spare) >= 2 else (None, None)
+            check(ready, f"E9b-39: not run, not as expected: {display_path} {spare}")
+            if ready:
+                caps = win.capabilities
+                display_writes.clear()
+
+                def by_hand():
+                    """888 written by hand (Show, as clicked)."""
+                    win.display_entry.set_text("888")
+                    take()
+                    win._show_display_text()
+                    got = take()
+                    return (of(got, "display write") == [("888",)]
+                            and of(got, "notify") == [(i18n._("Sent to the display: "
+                                                              "{text}").format(text="888"),
+                                                       None)]
+                            and win._display_shown == "888")
+
+                def arrive(slot, name, confirmed=False, texts=()):
+                    """To slot (its file, then the window reads it): one read
+                    of every setting, nothing written or told; the display
+                    asked once, for name, right after the reads, as
+                    confirmed (D2-1) or not (P1); texts: what that wrote."""
+                    take()
+                    to_slot(slot)
+                    got = take()
+                    rows = len(win.rows)
+                    return (got[:rows] == [("read", a_) for a_ in win.rows]
+                            and got[rows:] == [("display", name, confirmed)]
+                            + [("display write", t) for t in texts]), got
+
+                try:
+                    to_slot(first)              # Q there, not confirmed
+                    win.preset_display_row.set_active(True)
+                    on = config.get_setting("preset_on_display") is True
+
+                    # a. Applied right away, as confirmed (its name written);
+                    # 888 by hand: kept in a slot not confirmed (Q: P1);
+                    # back: the name again, in place of 888 (j.)
+                    ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+                    a = preset("Alpha D2", {"FF": ff, "SHO": sho})
+                    hand = by_hand()
+                    got = apply(a)
+                    applied = (win.preset_state == "applied"
+                               and win._confirmed_here is not None
+                               and win._confirmed_here.path == a
+                               and of(got, "display") == [("Alpha D2", True)]
+                               and of(got, "display write") == [("Alp",)]
+                               and win._display_shown == "Alp")
+                    hand2 = by_hand()
+                    there, got_there = arrive(second, "C5d Q")
+                    kept_888 = win._display_shown == "888"
+                    back, got = arrive(first, "Alpha D2", True, ["Alp"])
+                    check(on and hand and hand2 and applied and there and kept_888 and back
+                          and win.active_preset == a and win.preset_state == "applied"
+                          and win._confirmed_here.path == a
+                          and win._display_shown == "Alp"
+                          and tray().get("Alpha D2") is True,
+                          f"E9b-39a/j: confirmed back, its name: {on} {hand} {hand2} {applied} "
+                          f"{there} {kept_888} {back} {got_there} {got}")
+
+                    # b. Back once more: asked, the cache shows it, not written
+                    there, _got = arrive(second, "C5d Q")
+                    back, got = arrive(first, "Alpha D2", True)
+                    check(there and back and win._display_shown == "Alp",
+                          f"E9b-39b: shown already: {there} {back} {got}")
+
+                    # e. K': a slot with a preset not confirmed (a name it
+                    # can show), then one without preset: nothing written;
+                    # K: a preset not confirmed in a slot, a name it can't
+                    # show (written, FOR confirmed, DPR read back otherwise),
+                    # then one without preset: nothing written either
+                    k1, _g1 = arrive(second, "C5d Q")
+                    k2, _g2 = arrive(fourth, None)
+                    k3, _g3 = arrive(first, "Alpha D2", True)
+                    kept_k = win._display_shown == "Alp"
+                    to_slot(third)
+                    v = preset("kmxv", {"FOR": unlike("FOR", 70, 80, 90, 110),
+                                        "DPR": unlike("DPR", 10, 20, 30, 40)})
+                    other_dpr = next(x for x in (10, 20, 30, 40, 50)
+                                     if x != win._read_preset_parts(v)[1]["DPR"])
+                    faults(o={"DPR": other_dpr})
+                    try:
+                        got = apply(v)
+                    finally:
+                        faults()
+                    v_ok = (win.active_preset == v and win.preset_state == "unconfirmed"
+                            and not of(got, "display") and not of(got, "display write"))
+                    k4, _g4 = arrive(first, "Alpha D2", True)
+                    k5, _g5 = arrive(third, "kmxv")
+                    k6, _g6 = arrive(fourth, None)
+                    check(k1 and k2 and k3 and kept_k and v_ok and k4 and k5 and k6
+                          and win._display_shown == "Alp",
+                          f"E9b-39e: K and K': nothing written: {k1} {k2} {k3} {kept_k} "
+                          f"{v_ok} {k4} {k5} {k6} {win._display_shown!r}")
+                    k7, _g7 = arrive(first, "Alpha D2", True)
+
+                    # c. Placed, Apply later, as confirmed: Apply writes no
+                    # name (V1); back: its name
+                    b = preset("Bravo D2", {"SHO": unlike("SHO", 40, 50, 60, 70)})
+                    got = apply(b, writable=False)
+                    waiting = win.preset_state == "pending"
+                    got = click()
+                    clicked = (waiting and win.preset_state == "applied"
+                               and win._confirmed_here is not None
+                               and win._confirmed_here.path == b
+                               and not of(got, "display") and not of(got, "display write")
+                               and win._display_shown == "Alp")
+                    there, _got = arrive(second, "C5d Q")
+                    back, got = arrive(first, "Bravo D2", True, ["Bra"])
+                    check(k7 and clicked and there and back and win._display_shown == "Bra",
+                          f"E9b-39c: Apply later, then back: {k7} {clicked} {there} "
+                          f"{back} {got}")
+
+                    # d. With limits (SEN 1200, the tile cut to 1080, the
+                    # wheelbase at 900 before): back, limited, its reference,
+                    # its name in place of 888
+                    set_file("SEN", 900)
+                    set_file("FF", unlike("FF", 41, 42, 43, 44, 45))
+                    win._load_from_device()
+                    win.rows["SEN"].set_upper(1080, True)
+                    ff = unlike("FF", 41, 42, 43, 44, 45)
+                    c = preset("Charlie D2", {"SEN": 1200, "FF": ff})
+                    got = apply(c)
+                    limited = (win.preset_state == "limited"
+                               and win.preset_adjusted == {"SEN": (1200, 1080)}
+                               and win._confirmed_here is not None
+                               and win._confirmed_here.state == "limited"
+                               and of(got, "display write") == [("Cha",)])
+                    there, _got = arrive(second, "C5d Q")
+                    hand = by_hand()
+                    back, got = arrive(first, "Charlie D2", True, ["Cha"])
+                    check(limited and there and hand and back
+                          and win.preset_state == "limited"
+                          and win.preset_adjusted == {"SEN": (1200, 1080)}
+                          and label() == "Charlie D2 ≈" and win._display_shown == "Cha",
+                          f"E9b-39d: limited, back: {limited} {there} {hand} {back} "
+                          f"{win.preset_adjusted} {label()} {got}")
+
+                    # g. Its write failed: once, the cache unknown, nothing
+                    # told, still confirmed; back again later: written anew
+                    there, _got = arrive(second, "C5d Q")
+                    hand = by_hand()
+                    display_results[:] = [disp.DENIED]
+                    back, got = arrive(first, "Charlie D2", True, ["Cha"])
+                    failed = (back and not display_results and win._display_shown is None
+                              and win.preset_state == "limited"
+                              and win._confirmed_here is not None
+                              and win._confirmed_here.path == c
+                              and win.capabilities is caps)
+                    there2, _got = arrive(second, "C5d Q")
+                    back2, got2 = arrive(first, "Charlie D2", True, ["Cha"])
+                    check(there and hand and failed and there2 and back2
+                          and win._display_shown == "Cha",
+                          f"E9b-39g: display write failed: {there} {hand} {failed} "
+                          f"{there2} {back2} {got} {got2}")
+                    win.rows["SEN"].set_upper(*kept["upper"])       # the tile as before
+
+                    # h. A name it can't show, confirmed: cleared (as when
+                    # applied); again: not twice; a slot without preset after
+                    w = preset("kmxw", {"FF": unlike("FF", 41, 42, 43, 44, 45)})
+                    got = apply(w)
+                    cleared = (win.preset_state == "applied"
+                               and of(got, "display write") == [(disp.CLEAR_TEXT,)]
+                               and disp.CLEAR_TEXT == "   ")
+                    there, _got = arrive(second, "C5d Q")
+                    hand = by_hand()
+                    back, got = arrive(first, "kmxw", True, [disp.CLEAR_TEXT])
+                    clear_ok = win._display_shown == disp.CLEAR_TEXT
+                    there2, _got = arrive(second, "C5d Q")
+                    back2, _got = arrive(first, "kmxw", True)
+                    empty, _got = arrive(fourth, None)
+                    back3, _got = arrive(first, "kmxw", True)
+                    check(cleared and there and hand and back and clear_ok and there2
+                          and back2 and empty and back3
+                          and win._display_shown == disp.CLEAR_TEXT,
+                          f"E9b-39h: a name it can't show: {cleared} {there} {hand} "
+                          f"{back} {clear_ok} {there2} {back2} {empty} {back3} {got}")
+
+                    # f. The slot not known for certain (its write failed but
+                    # done, S1): no preset confirmed back, nothing written
+                    # for it; a preset applied right away then still shows
+                    # its name; the slot not read: the display not asked
+                    hand = by_hand()
+                    take()
+                    window_module.write_values = switched_but_failed
+                    try:
+                        win.slot_dropdown.set_selected(slot_menu.index(second))
+                    finally:
+                        window_module.write_values = write
+                    got = take()
+                    unsure = (win._slot_unsure and win._slot_confirmed == {}
+                              and win._confirmed_here is None
+                              and not of(got, "display") and not of(got, "display write")
+                              and on_file("SLOT") == second)
+                    d = preset("Delta D2", {"FOR": unlike("FOR", 70, 80, 90, 110)})
+                    got = apply(d)
+                    right_away = (win.preset_state == "applied"
+                                  and win._confirmed_here is None
+                                  and of(got, "display") == [("Delta D2", True)]
+                                  and of(got, "display write") == [("Del",)])
+                    set_file("SLOT", "unreadable")
+                    take()
+                    win._load_from_device()
+                    got = take()
+                    slot_unread = (win._slot_unsure and not of(got, "display")
+                                   and not of(got, "display write"))
+                    there, _got = arrive(second, "C5d Q")
+                    back, got = arrive(first, "Delta D2")
+                    check(hand and unsure and right_away and slot_unread and there and back
+                          and not win._slot_unsure and win._confirmed_here is None
+                          and win._display_shown == "Del",
+                          f"E9b-39f: the slot not known: {hand} {unsure} {right_away} "
+                          f"{slot_unread} {there} {back} {got}")
+
+                    # i. Two names, the same on the display: each confirmed
+                    # in its slot, back to each: asked, nothing written again
+                    ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+                    a = preset("Alpha D2", {"FF": ff, "SHO": sho})
+                    got = apply(a)
+                    first_alp = of(got, "display write") == [("Alp",)]
+                    to_slot(second)
+                    alpine = preset("Alpine D2", {"FOR": unlike("FOR", 70, 80, 90, 110)})
+                    got = apply(alpine)
+                    same = (win.preset_state == "applied"
+                            and of(got, "display") == [("Alpine D2", True)]
+                            and not of(got, "display write"))
+                    back, _got = arrive(first, "Alpha D2", True)
+                    is_a = win.active_preset == a
+                    there, _got = arrive(second, "Alpine D2", True)
+                    check(first_alp and same and back and is_a and there
+                          and win.active_preset == alpine and win.preset_state == "applied"
+                          and win._display_shown == "Alp",
+                          f"E9b-39i: the same text: {first_alp} {same} {back} {is_a} "
+                          f"{there} {win.active_preset}")
+                    check(all(p_ == display_path for p_, _t in display_writes),
+                          f"E9b-39: the fake display only: {display_writes}")
+                finally:
+                    display_results.clear()
+                    win.preset_display_row.set_active(False)
+                    win.rows["SEN"].set_upper(*kept["upper"])
+        finally:
+            try:
+                display_results.clear()
+                if win.preset_display_row.get_active() != kept["display_ui"][0]:
+                    win.preset_display_row.set_active(kept["display_ui"][0])
+                win.display_entry.set_text(kept["display_ui"][1])
+                win._display_text_sent = kept["display_ui"][2]
+                faults()
+                vars(real_mode).pop("poll", None)
+                win.tuning_mode = real_mode
+                presets_module.PresetApply = kept["model"]
+                device.SYSFS_GLOB = fake_glob
+                if win.device_path != str(dev):
+                    win._detect_device()                # through the checked stand-ins
+                win._cancel_pending()
+                win.writable = kept["device"][1]
+                win.rows["SEN"].set_upper(*kept["upper"])
+                odd = not_fake()
+                check(not odd and kept["files"] is not None,
+                      f"slot return: not put back, no fake files: {odd}")
+                if not odd:
+                    for k, data in kept["files"].items():
+                        if fake_file(path(k)):          # each checked again
+                            (dev / k).write_bytes(data)
+                        else:
+                            check(False, f"slot return: not put back: {k}")
+                win.device_values = dict(kept["device_values"])
+                for k, row in win.rows.items():
+                    if row.row.get_sensitive() != kept["supported"][k]:
+                        row.set_supported(kept["supported"][k])
+                    if row.get() != kept["shown"][k]:
+                        row.set(kept["shown"][k])
+                    row.set_baseline(kept["baselines"][k])
+                for p_, ownership in owned.items():
+                    if ownership == "made" and plain_there(p_):
+                        p_.unlink()             # made by this step, nothing else
+                    elif os.path.lexists(p_):
+                        check(False, f"slot return: not removed, not known as "
+                                     f"its own: {p_} ({ownership})")
+                win._set_active_preset(*kept["active"])
+                win._preset_unwritten = kept["unwritten"]
+                win._pending_preset = kept["waiting"]
+                win._preset_slot, win._slot_presets = kept["slot"][0], dict(kept["slot"][1])
+                win._confirmed_here = kept["confirmed"][0]
+                win._slot_confirmed = dict(kept["confirmed"][1])
+                win._slot_unsure = kept["unsure"]
+                win._display_shown = kept["display"][1]     # the stand-in only was written
+                for attr, tick in zip(("_plug_tick", "_caps_tick"), kept["ticks"]):
+                    if tick is None:
+                        vars(win).pop(attr, None)
+                    else:
+                        setattr(win, attr, tick)
+            finally:
+                for name in reversed(put):
+                    delattr(win, name)
+                window_module.write_values = real_write
+                window_module.display.write = real_display
+                presets_module.PresetApply = kept["model"]
+                vars(real_mode).pop("poll", None)
+                win.tuning_mode = real_mode
+        check(window_module.write_values is real_write
+              and window_module.display.write is real_display
+              and presets_module.PresetApply is kept["model"]
+              and win.tuning_mode is real_mode and "poll" not in vars(real_mode)
+              and all(getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                      for n in names),
+              "slot return: every stand-in taken away again")
+        after = state()
+        check(after == kept and not win.pending and not win._live_timer,
+              "slot return: left as found: " + ", ".join(
+                  k for k in kept if after[k] != kept[k]))
+    yield "slot return", slot_return
 
     def damaged_settings():
         """Settings changed by hand or from a damaged export: the window
@@ -2352,10 +7429,16 @@ def steps(win):
         win._show_preferences("wheelbase")
         win._set_language("de")
     yield "German with prefs open", language_with_prefs_open
-    yield "prefs survive rebuild", lambda: (
-        check(win._prefs_open(), "prefs still open after language change"),
+
+    def prefs_survive_rebuild():
+        check(win._prefs_open(), "prefs still open after language change")
         check(win.prefs.get_visible_page_name() == "wheelbase",
-              f"prefs page kept: {win.prefs.get_visible_page_name()}"))
+              f"prefs page kept: {win.prefs.get_visible_page_name()}")
+        # F-D1: the subtitle of the display option, in German now
+        subtitle = win.preset_display_row.get_subtitle() or ""
+        check("nur bei einer bestätigten Preset-Anwendung aktualisiert" in subtitle,
+              f"display option subtitle: {subtitle!r}")
+    yield "prefs survive rebuild", prefs_survive_rebuild
 
     # Another page chosen right before the language changes: replacing the
     # pages then made Libadwaita crash now and then.

@@ -5,6 +5,8 @@ Parts of it live in their own modules as mixins: the live input display
 """
 import logging
 import os
+from collections import namedtuple
+from types import MappingProxyType
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
@@ -52,6 +54,67 @@ TOAST_CHARS = 50        # a longer message goes on two lines
 log = logging.getLogger("understeer.window")
 
 
+class Placed(namedtuple("Placed", "requested skipped shown queued left_out "
+                                  "pending_before pending_after")):
+    """What _place_values() did with values: facts only, no result. Every
+    mapping is a copy made then, that can't be changed: changing pending
+    or a control later changes nothing here.
+
+    requested: the values asked for, {id: value}, in their order.
+    skipped: the ones not shown, {id: why}: "no control" (no tile for the
+        id) or "not supported" (its tile is greyed out; without a wheelbase
+        as the last one left it).
+    shown: the others, {id: what the tile shows after row.set()}.
+    queued: what _queue() put into pending, {id: value}; with a wheelbase
+        only, else nothing is queued.
+    left_out: ids _queue() took out of pending or left out: every write
+        asks for a password and the value shown is the one device_values
+        holds for it, read or written before (it may be out of date).
+    pending_before, pending_after: pending before and after, {id: value}.
+    """
+    __slots__ = ()
+
+    @property
+    def adjusted(self):
+        """{id: value shown} where the tile shows another value than asked
+        for, e.g. a steering angle in its steps or cut to the wheelbase."""
+        return {a: v for a, v in self.shown.items() if v != self.requested[a]}
+
+    @property
+    def earlier(self):
+        """ids pending before that these values didn't touch: still
+        pending, but nothing of these values."""
+        return tuple(a for a in self.pending_before
+                     if a not in self.queued and a not in self.left_out)
+
+    def change(self, attr_id):
+        """What these values did to pending for attr_id: "added",
+        "replaced" (another value was pending), "again" (the same value
+        was pending and is put there again), "removed" (was pending, left
+        out now), "left out" (wasn't pending, isn't now), or None (not
+        queued, not left out)."""
+        before = self.pending_before.get(attr_id)
+        if attr_id in self.queued:
+            if attr_id not in self.pending_before:
+                return "added"
+            return "again" if before == self.queued[attr_id] else "replaced"
+        if attr_id in self.left_out:
+            return "removed" if attr_id in self.pending_before else "left out"
+        return None
+
+
+# What _write_pending() wrote: facts only, every mapping a copy made then.
+# paths: {id: path written to}, in the order written; writes: {path: value}
+# as handed to write_values(); failed: the paths it returned, as returned;
+# failed_ids: the ids whose path is one of them, exactly; unmatched: paths
+# it returned that are none written to (never attributed to any setting);
+# ok: the ids whose write reported no failure, which is not that the value
+# was read back; readback: {id: value read afterwards or None} for every id
+# written, also ones pending before the values of a preset.
+Written = namedtuple("Written", "paths writes failed failed_ids unmatched ok "
+                                "readback")
+
+
 class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                   LibraryMixin, ShareMixin, UpdateCheckMixin,
                   Adw.ApplicationWindow):
@@ -96,9 +159,28 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
 
         self.active_preset = None   # path of the last applied/saved preset
         self.active_values = {}     # values stored in that preset
+        # What that preset is known to be (applied, pending, ...) and the
+        # values its tiles showed otherwise when it was applied, see
+        # presets.py (_finish_preset)
+        self.preset_state = None
+        self.preset_adjusted = {}   # attr id -> (value asked for, shown)
         # Which preset is active in which slot, see _follow_slot()
         self._slot_presets = {}     # (advanced, slot) -> preset path
         self._preset_slot = None    # (advanced, slot) the active preset is in
+        # The active preset was never written to the wheelbase it is shown
+        # with (waited for Apply, loaded without one, chosen before it got
+        # connected): kept out of the slots, see _follow_slot()
+        self._preset_unwritten = False
+        # The preset waiting for Apply, as placed (presets._PendingPreset)
+        self._pending_preset = None
+        # A preset applied as confirmed in this slot, and in the slots left
+        # since: (advanced, slot) -> presets._SlotConfirmed (E9-b)
+        self._confirmed_here = None
+        self._slot_confirmed = {}
+        # The slot isn't known for certain (not read yet, or a write of it
+        # failed and may have switched it all the same): none of those is
+        # kept or told as confirmed then, see _load_from_device()
+        self._slot_unsure = True
         self._preset_names = {}     # preset path -> name, see _rebuild_preset_menu
 
         self.inputs = InputMonitor(self._on_input, self._on_input_gone)
@@ -147,7 +229,9 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         values = {a: r.get() for a, r in self.rows.items()}
         baselines = {a: r.baseline for a, r in self.rows.items()}
         pending = dict(self.pending)
-        active = self.active_preset, self.active_values
+        active = (self.active_preset, self.active_values, self.preset_state,
+                  dict(self.preset_adjusted))
+        waiting = self._pending_preset      # the preset waiting for Apply
         view = self.views.get_visible_child_name()
         tab = self.tabs.get_visible_child_name()
 
@@ -177,6 +261,11 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             self._set_active_preset(*active)
         else:
             self._update_preset_indicator()
+        # Still waiting as placed if all of it is pending again as it was,
+        # and nothing else of it changed (the slot read again, e.g.)
+        if (waiting is not None and self.pending == pending
+                and self._pending_preset_valid(waiting)):
+            self._pending_preset = waiting
         app = self.get_application()
         if app is not None and hasattr(app, "tray"):
             app.tray.relocalize()           # menu texts in the new language
@@ -352,7 +441,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.pending_bar.pack_start(self.pending_label)
         apply_btn = Gtk.Button(label=_("Apply"))
         apply_btn.add_css_class("suggested-action")
-        apply_btn.connect("clicked", lambda b: self._flush_pending())
+        apply_btn.connect("clicked", lambda b: self._flush_pending(preset=True))
         discard_btn = Gtk.Button(label=_("Discard"))
         discard_btn.set_action_name("win.undo-all")
         self.pending_bar.pack_end(apply_btn)
@@ -939,9 +1028,15 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
 
     def _detect_device(self):
         """Look for the wheelbase again, e.g. after it was switched on."""
+        before = self.device_path
         self.device_path = find_device_path()
         self.rumble_path = find_rumble_path()
         self.writable = bool(self.device_path) and can_write(self.device_path)
+        if before is not None or self.device_path is not None:
+            # Only called when there was none, or its folder is gone: seen
+            # to go, come or change, also as the same path again. Before
+            # the values (and slot) of the one found are read.
+            self._device_changed()
         self._refresh_device_state()
         self._library_device_changed()
         self._start_inputs()
@@ -1010,7 +1105,13 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if missing:
             log.info("Not supported by this wheelbase: %s", ", ".join(missing))
         self._set_status(_("In sync with device"))
-        self._follow_slot()
+        self._follow_slot(fresh=True)       # every value read just now
+        # Known for certain again only once read and followed, in a tuning
+        # menu known (or none) and not switching; nothing known before
+        # comes back by that (E9-b)
+        self._slot_unsure = not (self.device_values["SLOT"] is not None
+                                 and (mode.path is None or mode.advanced is not None)
+                                 and not mode.switching)
         self._update_preset_indicator()
 
     # -----------------------------------------------------------------------
@@ -1033,6 +1134,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         """A value to write. Where every write asks for a password, one
         the wheelbase has already is left out, so that nothing is asked
         for it, e.g. after Discard or for a preset it matches."""
+        self._pending_preset_touched(attr_id)   # tells nothing, decides nothing
+        self._slot_touched(attr_id)             # neither does this (E9-b)
         if self.writable or value != self.device_values.get(attr_id):
             self.pending[attr_id] = value
         else:
@@ -1043,28 +1146,76 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._flush_pending()
         return GLib.SOURCE_REMOVE
 
-    def _flush_pending(self):
-        """Write the pending changes; returns the names that failed."""
+    def _write_pending(self):
+        """Write the pending changes in one go and read them back into
+        device_values; returns what was written (Written), None if nothing
+        was pending. Tells nothing: that is left to the caller."""
         if not self.pending:
-            return []
+            return None
         written = list(self.pending)
-        writes = {self._attr_file(a): v for a, v in self.pending.items()}
+        paths = {a: self._attr_file(a) for a in self.pending}
+        writes = {paths[a]: v for a, v in self.pending.items()}
         self.pending = {}
+        handed = dict(writes)
         failed = write_values(writes)
         # What the device holds now; it may round, e.g. vibration to tens.
+        readback = {}
         for attr_id in written:
-            self.device_values[attr_id] = self._read_value(attr_id)
+            readback[attr_id] = self.device_values[attr_id] = \
+                self._read_value(attr_id)
+        # By the exact path: a path elsewhere ending in the same name is
+        # none of these settings.
+        ids = {p: a for a, p in paths.items()}
+        failed_paths = set(failed)
+        return Written(
+            paths=MappingProxyType(paths), writes=MappingProxyType(handed),
+            failed=tuple(failed),
+            failed_ids=tuple(a for a in written if paths[a] in failed_paths),
+            unmatched=tuple(p for p in failed if p not in ids),
+            ok=tuple(a for a in written if paths[a] not in failed_paths),
+            readback=MappingProxyType(readback))
+
+    def _flush_pending(self, preset=False):
+        """Write the pending changes; returns the names that failed.
+
+        preset: Apply chosen by the user. If what is written is still the
+        preset waiting for it as placed, what became of that preset is told
+        (_finish_pending_preset()) instead of the usual messages; the write
+        is the same. Written any other way (switching slots, live, several
+        values at once) no preset waits any more, and nothing of it is told."""
+        ctx = self._take_pending_preset() if preset else None
+        self._pending_preset = None     # whatever is written now, it isn't one
+        result = self._write_pending()
+        if result is None:
+            return []
+        if result.unmatched:
+            # What of it was written can't be told for certain (E9-b)
+            self._drop_slot_confirmed("written with results not certain")
+        failed = result.failed
         self._update_pending_bar()
-        if failed:
-            names = ", ".join(os.path.basename(p) for p in failed)
-            self._set_status(_("Write failed: {names}").format(names=names))
-            log.warning("Shown to the user: could not write %s", names)
-            message = _("Could not write: {names}").format(names=names)
-            self._notify(message, _("Report…"),
-                         lambda: ReportDialog(self, title=message))
+        if ctx is not None:
+            self._finish_pending_preset(ctx, result)    # also tells failures
             return [os.path.basename(p) for p in failed]
+        if failed:
+            return self._report_written(result)
         self._set_status(_("In sync with device"))
         return []
+
+    def _report_written(self, result, message=None):
+        """Tell the failed writes of result (Written): in the status line
+        and in a message offering a report; message: its text instead of
+        the usual one. Returns the names that failed."""
+        names = ", ".join(os.path.basename(p) for p in result.failed)
+        self._set_status(_("Write failed: {names}").format(names=names))
+        log.warning("Shown to the user: could not write %s", names)
+        self._notify_report(
+            message or _("Could not write: {names}").format(names=names))
+        return [os.path.basename(p) for p in result.failed]
+
+    def _notify_report(self, message):
+        """A message with a button to report it."""
+        self._notify(message, _("Report…"),
+                     lambda: ReportDialog(self, title=message))
 
     def _cancel_pending(self):
         if self._live_timer:
@@ -1082,10 +1233,42 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             self._set_status(_("Changes not applied yet"))
         elif self.device_path and not self._live_timer:
             self._set_status(_("In sync with device"))
+        if not self.pending:
+            # Written, discarded, read again or taken back by hand: a preset
+            # that waited for Apply doesn't wait any more
+            self._pending_preset_gone()
 
     def _set_status(self, text):
         self.window_title.set_subtitle(text)
         self.status_label.set_label(text)
+
+    def _place_values(self, values):
+        """Show values on their tiles, without on_change, and with a
+        wheelbase queue them (_queue()); writes nothing. Returns what was
+        done (Placed)."""
+        before = dict(self.pending)
+        skipped, shown, queued, left_out = {}, {}, {}, []
+        for attr_id, value in values.items():
+            row = self.rows.get(attr_id)
+            if row is None or not row.row.get_sensitive():
+                skipped[attr_id] = ("no control" if row is None
+                                    else "not supported")
+                continue
+            row.set(value)
+            shown[attr_id] = row.get()
+            if self.device_path:
+                self._queue(attr_id, shown[attr_id])
+                # _queue() puts the value into pending or takes it out
+                if attr_id in self.pending:
+                    queued[attr_id] = self.pending[attr_id]
+                else:
+                    left_out.append(attr_id)
+        return Placed(
+            requested=MappingProxyType(dict(values)),
+            skipped=MappingProxyType(skipped), shown=MappingProxyType(shown),
+            queued=MappingProxyType(queued), left_out=tuple(left_out),
+            pending_before=MappingProxyType(before),
+            pending_after=MappingProxyType(dict(self.pending)))
 
     def _set_setting(self, attr_id, value):
         row = self.rows.get(attr_id)
@@ -1096,13 +1279,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         """Set several settings at once and write them in one go. Returns
         what happened: "written", "pending" (to apply by hand), "failed"
         or "no device", and the names of the settings that failed."""
-        for attr_id, value in values.items():
-            row = self.rows.get(attr_id)
-            if row is None or not row.row.get_sensitive():
-                continue
-            row.set(value)
-            if self.device_path:
-                self._queue(attr_id, row.get())
+        self._place_values(values)
         outcome, failed = "written", []
         if not self.device_path:
             outcome = "no device"
@@ -1243,6 +1420,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                 continue
             log.info("Changed on the wheelbase: %s %s -> %s", attr_id,
                      self.device_values.get(attr_id), value)
+            self._slot_touched(attr_id)
             self.device_values[attr_id] = value
             row.set(value)
             changed = True
@@ -1389,6 +1567,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if not self.tuning_mode.path or advanced == self.tuning_mode.advanced:
             return False
         self.flush_live()
+        self._drop_pending_preset("the tuning menu is switched")
+        self._drop_slot_confirmed("the tuning menu is switched", every=True)
         log.info("Switching the tuning menu to %s", self._mode_text(advanced))
         if self.tuning_mode.switch(advanced):
             self._set_status(_("Writing…"))
@@ -1415,6 +1595,10 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             if self.mode_row.get_visible() and not self.mode_row.get_sensitive():
                 self._update_mode_switch()      # ready for the next switch?
             return False
+        # Switched, not switched or changed on the wheelbase: a preset
+        # waiting for Apply was placed for the menu before, whatever is back
+        self._drop_pending_preset("the tuning menu changed")
+        self._drop_slot_confirmed("the tuning menu changed", every=True)
         mode = self.tuning_mode
         if event == mode.FAILED:
             self._mode_not_switched()
@@ -1511,14 +1695,22 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._display_text_sent = display.CLEAR_TEXT
         self._display_written(display.clear(path), _("Display cleared"))
 
-    def _show_preset_name(self, name):
+    def _show_preset_name(self, name, confirmed=True):
         """After a preset was written, by hand or when a game started, or
         after switching to a slot: the name of its preset on the display,
         if switched on, so the display doesn't keep the name of the preset
         before. The display is cleared for a slot without a preset (name
         None) and a name it can't show. Never in the way of the preset or
         the slot: nothing is told if it can't be written, it is only
-        logged."""
+        logged.
+
+        confirmed False (after switching slots): the preset isn't known to
+        be applied, so nothing is written, neither its name nor Clear; the
+        display keeps what was written last. Back in a slot whose preset
+        was applied there as confirmed and is read so again (E9-b), the
+        name is shown as when it was applied (D2-1)."""
+        if not confirmed:
+            return
         if not config.get_setting(PRESET_ON_DISPLAY, False):
             return
         path = self._display_path()
@@ -1566,6 +1758,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                  target or "auto")
         if write_values({self._attr_file("SLOT"): target or "auto"}):
             log.warning("Could not go back to slot %s", target or "auto")
+            self._slot_write_failed()
             return False
         self.device_values["SLOT"] = target     # not a change made on the wheel
         GLib.timeout_add(150, lambda: self._load_from_device() and False)
@@ -1583,6 +1776,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._flush_pending()
         log.info("Switching to slot %s", slot or "auto")
         if write_values({self._attr_file("SLOT"): slot or "auto"}):
+            self._slot_write_failed()       # it may have switched all the same
             self._notify(
                 _("The driver can only switch to slots 1–{n}. Choose this "
                   "slot on the wheelbase.").format(n=SLOTS)
@@ -1677,7 +1871,10 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if not os.path.exists(path):
             self._error(_("Not Available"),
                         _("This wheelbase does not support resetting."))
-        elif write_values({path: 1}):
+            return
+        # Every slot of it set back: none known as confirmed (E9-b)
+        self._drop_slot_confirmed("the tuning slots are reset", every=True)
+        if write_values({path: 1}):
             self._notify(_("Could not reset the tuning slots"))
         else:
             GLib.timeout_add(300, lambda: self._load_from_device() and False)

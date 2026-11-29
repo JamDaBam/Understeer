@@ -2,7 +2,7 @@
 from gi.repository import Gtk, Pango
 
 from ..i18n import _
-from ..settings import fit_step, format_value
+from ..settings import format_value, slider_position
 from .layout import margins
 
 
@@ -178,10 +178,10 @@ class SettingTile:
                 if value in self.values:
                     self.combo.set_selected(self.values.index(value))
             else:
-                auto = bool(self.setting.get("auto")) and value == 0
+                auto, position = slider_position(self.setting, value,
+                                                 self.adj.get_upper())
                 self._auto = auto and self.has_auto
-                self.adj.set_value(self.adj.get_upper() if auto
-                                   else fit_step(self.setting, value))
+                self.adj.set_value(position)    # GTK keeps it in range
         finally:
             self._silent = self._placing = False
         self._update_label()
