@@ -666,12 +666,18 @@ class PresetsMixin:
         except (OSError, ValueError):
             return pathlib.Path(path).stem
 
+    def _applicable(self, stored):
+        """The values of a preset as stored (the "values" of its file) that
+        count as its values here: the settings shown here, with valid
+        values; also those this wheelbase doesn't support."""
+        return {k: v for k, v in sharing.clean_values(stored).items()
+                if k in self.rows}
+
     def _read_preset(self, path):
         """Return (name, values) of a preset file: the settings shown here,
         with valid values. Raises OSError or ValueError."""
         name, values = config.read_preset(path)
-        return name, {k: v for k, v in sharing.clean_values(values).items()
-                      if k in self.rows}
+        return name, self._applicable(values)
 
     def _read_preset_parts(self, path):
         """(name, values, ignored) of a preset file: name and values as
@@ -680,8 +686,7 @@ class PresetsMixin:
         name or folder, which are no settings. Raises OSError or
         ValueError."""
         name, stored = config.read_preset(path)
-        values = {k: v for k, v in sharing.clean_values(stored).items()
-                  if k in self.rows}
+        values = self._applicable(stored)
         return name, values, tuple(k for k in stored if k not in values)
 
     def _follow_slot(self, fresh=False):
@@ -1480,7 +1485,10 @@ class PresetsMixin:
             self._confirm_overwrite(path, new_name=name,
                                     folder=folder or config.KEEP)
             return
-        if self._write_preset(path, name, folder):
+        # A new file only: one there by now (made meanwhile) is no conflict
+        # to overwrite without asking
+        if self._write_preset(path, name, self._collect_values(),
+                              config.NEW_PRESET, folder):
             self._notify(_("Preset “{name}” saved").format(name=short(name)))
 
     # -- folders ---------------------------------------------------------------
@@ -1726,15 +1734,36 @@ class PresetsMixin:
                          old=short(old), new=short(new)) if new else
                      _("Presets taken out of folder “{old}”").format(old=short(old)))
 
-    def _write_preset(self, path, name, folder=config.KEEP):
-        values = self._collect_values()
+    def _save_conflict(self, why):
+        """Saving stopped: the file or the settings to save aren't what it
+        was started with (why, for the log). Nothing was written."""
+        log.info("Preset not saved: %s", why)
+        self._error(_("Could not save preset"),
+                    _("The settings or the preset file have changed since saving "
+                      "was started. Nothing was saved. Please review them and try "
+                      "again."))
+
+    def _write_preset(self, path, name, values, expected, folder=config.KEEP):
+        """Save values (the settings collected when saving was started) into
+        the preset path, keeping what else its file holds
+        (config.update_preset()); expected: config.NEW_PRESET or the bytes
+        the file was read as then. Once written, the preset is the active
+        one, with the values its file holds now as far as they count here
+        (_applicable()), also those not shown here: what it is known to be
+        stays only if they are the ones it held, every one the same
+        (_saved_state()). Returns False after an error, shown, with nothing
+        written and nothing of the active preset changed."""
         try:
-            config.write_preset(path, name, values, folder)
-        except OSError as e:
+            data = config.update_preset(path, name, values, expected, folder)
+        except config.PresetConflict as e:
+            self._save_conflict(str(e))
+            return False
+        except (OSError, ValueError) as e:
             self._error(_("Could not save preset"), str(e))
             return False
-        self._preset_file_written(path, values)
-        self._set_active_preset(path, values, *self._saved_state(path, values))
+        stored = self._applicable(data["values"])
+        self._preset_file_written(path, stored)
+        self._set_active_preset(path, stored, *self._saved_state(path, stored))
         return True
 
     def _saved_state(self, path, values):
@@ -1748,18 +1777,29 @@ class PresetsMixin:
         return (SAVED_STATE if self.device_path else OFFLINE_STATE), {}
 
     def _confirm_overwrite(self, path, new_name=None, folder=config.KEEP):
-        """Ask before replacing a preset file with the current settings,
-        showing what changes in it. folder: where it goes, as at
-        config.write_preset."""
+        """Ask before saving the current settings into a preset file,
+        showing what changes in it; what else it holds stays. folder: where
+        it goes, as at config.write_preset. The file as read now and the
+        settings collected now are what is saved, once confirmed
+        (_overwrite_preset()); a file that can't be read as a preset is
+        left as it is, and told so."""
         path = pathlib.Path(path)
         try:
-            name, stored = self._read_preset(path)
-        except (OSError, ValueError):
-            name, stored = path.stem, {}
-        name = new_name or name
-        diff = self._preset_diff(stored)
+            raw, data = config.read_preset_file(path)
+        except (OSError, ValueError) as e:
+            self._error(_("Could not load preset"), str(e))
+            return
+        name = data.get("name")
+        name = new_name or (name if isinstance(name, str) else path.stem)
+        stored = data.get("values", {})
+        values = self._collect_values()
+        diff = changes(self._applicable(stored), values)
         body = (_("Settings that change:") if diff else
                 _("The preset already matches the current settings."))
+        if any(k not in values for k in stored):
+            kept = _("Settings that are unavailable here will be kept in the "
+                     "destination preset.")
+            body = f"{kept}\n\n{body}" if diff else f"{body}\n\n{kept}"
         dialog = Adw.AlertDialog(
             heading=_("Overwrite “{name}”?").format(name=short(name)), body=body)
         if diff:
@@ -1770,7 +1810,7 @@ class PresetsMixin:
         dialog.set_response_appearance("overwrite",
                                        Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.connect("response", lambda d, r: self._overwrite_preset(
-            path, name, folder) if r == "overwrite" else None)
+            path, name, values, raw, folder) if r == "overwrite" else None)
         dialog.present(self)
 
     def confirm_quit(self, quit_now):
@@ -1807,6 +1847,9 @@ class PresetsMixin:
             then()
             return
         path, name = self.active_preset, self._active_name()
+        # What is saved, once asked for: these settings into the preset as
+        # it is known now (_save_active_changes())
+        basis, values = dict(self.active_values), self._collect_values()
         dialog = Adw.AlertDialog(
             heading=_("Save Changes to “{name}”?").format(name=short(name)), body=body)
         self._show_changes(dialog, diff)
@@ -1823,7 +1866,8 @@ class PresetsMixin:
             self._save_dialog = None
             log.info("Unsaved changes to preset %s before %s: %s",
                      path.name, what, response)
-            if response == "save" and not self._write_preset(path, name):
+            if response == "save" and not self._save_active_changes(
+                    path, name, basis, values):
                 return                      # the error is shown
             if response in ("save", "discard"):
                 then()
@@ -1832,23 +1876,56 @@ class PresetsMixin:
         self._save_dialog = dialog
         dialog.present(self)
 
+    def _save_active_changes(self, path, name, basis, values):
+        """Save values (the settings collected when asked) into the active
+        preset path, as _ask_save_changes() offered: only if it still is
+        the active preset with the values basis it had then, the settings
+        are still values, and its file still holds basis, as far as its
+        values count here (_applicable(); other entries and fields may
+        have changed, they stay). Returns False after an error, shown,
+        nothing written."""
+        if (self.active_preset != path or self.active_values != basis
+                or self._collect_values() != values):
+            self._save_conflict("the active preset or its settings changed")
+            return False
+        try:
+            raw, data = config.read_preset_file(path)
+        except FileNotFoundError:
+            self._save_conflict(f"{path.name} is gone")
+            return False
+        except (OSError, ValueError) as e:
+            self._error(_("Could not save preset"), str(e))
+            return False
+        if self._applicable(data.get("values", {})) != basis:
+            self._save_conflict(f"{path.name} holds other values")
+            return False
+        return self._write_preset(path, name, values, raw)
+
     def _update_active_preset(self):
         """Save to the active preset, after showing what changes in it."""
         if self.active_preset is not None:
             self._confirm_overwrite(self.active_preset)
 
-    def _overwrite_preset(self, path, name, folder=config.KEEP):
-        """Replace a preset with the current settings; offer undo."""
+    def _overwrite_preset(self, path, name, values, expected, folder=config.KEEP):
+        """Save values into a preset as _confirm_overwrite() showed it:
+        values the settings collected then, expected the bytes its file
+        was read as then. Only if the settings are still values and the
+        file still holds expected; offer undo, which puts back exactly
+        expected."""
+        if self._collect_values() != values:
+            self._save_conflict("the settings changed while asking")
+            return
         try:
-            old_text = path.read_text(encoding="utf-8")
-            _n, old_values = self._read_preset(path)
-        except (OSError, ValueError):
-            old_text, old_values = None, {}
-        if not self._write_preset(path, name, folder):
+            old_values = self._applicable(
+                config.parse_preset(expected, path.name).get("values", {}))
+        except ValueError as e:         # read as a preset before: not to come
+            self._error(_("Could not save preset"), str(e))
+            return
+        if not self._write_preset(path, name, values, expected, folder):
             return
         def undo():
             try:
-                config.write_file(path, old_text)
+                config.write_file(path, expected)
             except OSError as e:
                 self._error(_("Could not save preset"), str(e))
                 return
@@ -1856,7 +1933,7 @@ class PresetsMixin:
             self._set_active_preset(path, old_values)
 
         self._notify(_("Preset “{name}” saved").format(name=short(name)),
-                     _("Undo") if old_text is not None else None, undo)
+                     _("Undo"), undo)
 
     # -- sharing ---------------------------------------------------------------
     def _shared(self, path):
