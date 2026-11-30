@@ -180,6 +180,11 @@ STEP_MS = 300
 EXPECTED_ERRORS = {"Could not save: Disk full",    # shown on purpose below
                    "Could not save preset: Disk full",
                    "Could not load preset: Broken.json holds no preset",
+                   # R5-12b: saving stopped on purpose
+                   "Could not save preset: The settings or the preset file have "
+                   "changed since saving was started. Nothing was saved. Please "
+                   "review them and try again.",
+                   "Could not load preset: C3 Renamed.json holds no preset",
                    "Could not delete preset: Disk full",
                    # "preset results" makes PresetApply fail on purpose
                    "What became of the values of a preset can't be told"}
@@ -199,6 +204,15 @@ sys.excepthook = lambda kind, value, tb: failures.append(
 def check(cond, what):
     if not cond:
         failures.append(f"check failed: {what}")
+
+
+def save_into(win, path, name):
+    """Save the current settings into the preset path as the window's own
+    ways do once asked: a new file, or into the file as it is now (as the
+    overwrite question showed it), keeping what else it holds."""
+    path = pathlib.Path(path)
+    expected = path.read_bytes() if os.path.lexists(path) else config.NEW_PRESET
+    return win._write_preset(path, name, win._collect_values(), expected)
 
 
 SETTLE_S = 10       # longest wait for the result of a thread, e.g. a download
@@ -702,7 +716,7 @@ def steps(win):
 
     def save_preset():
         path = config.preset_path("Test GT3")
-        check(win._write_preset(path, "Test GT3"), "preset saved")
+        check(save_into(win, path, "Test GT3"), "preset saved")
         check(win.active_preset == path, "preset active")
         win._select_page("presets")
     yield "save preset", save_preset
@@ -785,7 +799,7 @@ def steps(win):
               "no question without unsaved changes")
         win.rows["SHO"].set(40, silent=False)       # as the next steps expect
         win.flush_live()
-        win._write_preset(win.active_preset, "Test GT3")
+        save_into(win, win.active_preset, "Test GT3")
         del application._quit_now
     yield "quit and save", quit_and_save
 
@@ -833,7 +847,7 @@ def steps(win):
         check(win.active_preset == gt3 and (dev / "SHO").read_text().strip() == "80",
               "switched without saving")
         win._apply_values({"FF": 70, "SHO": 40})  # as the next steps expect
-        win._write_preset(gt3, "Test GT3")
+        save_into(win, gt3, "Test GT3")
     yield "switch without saving", switch_discarded
 
     def apply_preset():
@@ -1315,7 +1329,7 @@ def steps(win):
         check(vals == {"SHO": 10}, f"replaced: {vals}")
         check(win.preset_label.get_label() == "Test GT3 •",
               "replaced active preset differs from the settings")
-        win._write_preset(gt3, "Test GT3")      # as the next steps expect
+        save_into(win, gt3, "Test GT3")      # as the next steps expect
         copy.unlink()
         win._presets_changed()
     yield "pasted", pasted
@@ -3354,34 +3368,78 @@ def steps(win):
             # --- R5: saving and the other ways a preset changes
             fresh()
             saved = reserve("C3 Saved")
-            check(write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+            check(write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
                   and win.active_preset == saved and win.preset_state == "saved"
                   and win.preset_adjusted == {} and label() == "C3 Saved"
                   and tray().get("C3 Saved") is False,
                   f"R5-1: saved new: {win.preset_state} {tray()}")
             by_hand("FOR", other_for())             # pending, of no preset
             two = reserve("C3 Saved Two")
-            check(write_own(two, lambda: win._write_preset(two, "C3 Saved Two"))
+            check(write_own(two, lambda: save_into(win, two, "C3 Saved Two"))
                   and win.preset_state == "saved",
                   f"R5-2: saved new, something pending: {win.preset_state}")
             win._cancel_pending()
             everything = win._collect_values()
             apply(everything, name="C3 Saved")
             check(win.preset_state == "applied", f"R5-3: applied: {win.preset_state}")
-            check(write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+            check(write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
                   and win.preset_state == "applied"
                   and tray().get("C3 Saved") is True,
                   f"R5-3: saved again as it was: {win.preset_state}")
             win.rows["FF"].set(other("FF", 41, 42))     # changed, not written
-            check(write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+            check(write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
                   and win.preset_state == "saved" and win.preset_adjusted == {},
                   f"R5-4: saved with other values: {win.preset_state}")
             everything = win._collect_values()
             apply(dict(everything, XYZ=1), name="C3 Saved")
             check(win.preset_state == "limited"
-                  and write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                  and write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
                   and win.preset_state == "limited",
                   f"R5-5: with limits, saved as it was: {win.preset_state}")
+            stored = json.loads(saved.read_text(encoding="utf-8"))["values"]
+            check(stored.get("XYZ") == 1 and "XYZ" not in win.active_values
+                  and win.active_values == win._applicable(stored),
+                  f"R5-5: unknown setting kept in the file, no value: {stored}")
+            # R5-5b: a setting not supported here (SHO) stays in the file and
+            # among the values of the preset (E1, E6-B). Saved as applied, the
+            # preset stays what it is known to be (E6-B1): nothing confirmed,
+            # read, written or shown for it. Saved with a change: not. That
+            # confirmations of it for its slot stay, or don't, is checked
+            # where they are made for certain (E9b-9b); here only that
+            # saving changes none of them.
+            win.rows["SHO"].set_supported(False)
+            try:
+                apply(everything, name="C3 Saved")
+                limited = (win.preset_state, dict(win.preset_adjusted),
+                           win._confirmed_here, dict(win._slot_confirmed))
+                events.clear()
+                ok = write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
+                stored = json.loads(saved.read_text(encoding="utf-8"))["values"]
+                check(ok and limited[0] == "limited"
+                      and (win.preset_state, win.preset_adjusted,
+                           win._confirmed_here, win._slot_confirmed) == limited
+                      and tray().get("C3 Saved (with limits)") is True
+                      and stored.get("SHO") == everything["SHO"]
+                      and win.active_values.get("SHO") == everything["SHO"]
+                      and win.active_values == win._applicable(stored)
+                      and not of("write") and not of("read")
+                      and not of("display") and not of("display write"),
+                      f"R5-5b: not supported, saved as applied: {win.preset_state} "
+                      f"{stored} {events}")
+                win.rows["FF"].set(other("FF", 41, 42))     # changed, not written
+                events.clear()
+                ok = write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
+                stored = json.loads(saved.read_text(encoding="utf-8"))["values"]
+                check(ok and win.preset_state == "saved" and win.preset_adjusted == {}
+                      and win._confirmed_here is None
+                      and tray().get("C3 Saved") is False
+                      and stored.get("SHO") == everything["SHO"]
+                      and win.active_values == win._applicable(stored)
+                      and not of("write") and not of("read")
+                      and not of("display") and not of("display write"),
+                      f"R5-5b: not supported, saved changed: {win.preset_state} {stored}")
+            finally:
+                win.rows["SHO"].set_supported(True)
             win.rows["SEN"].set_upper(900, True)
             apply(dict(everything, SEN=1080), name="C3 Saved")
             check(win.preset_state == "limited"
@@ -3397,7 +3455,7 @@ def steps(win):
                   and win.preset_state == "saved" and win.preset_adjusted == {},
                   f"R5-7: imported other values: {win.preset_state}")
             apply(dict(everything, SEN=1080), name="C3 Saved")
-            check(write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+            check(write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
                   and win.preset_state == "saved" and win.preset_adjusted == {}
                   and win.active_values["SEN"] == 900,
                   f"R5-7: saved as cut: not what was applied: {win.preset_state}")
@@ -3407,17 +3465,17 @@ def steps(win):
             apply(everything, name="C3 Saved")
             faults()
             check(win.preset_state == "unconfirmed"
-                  and write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                  and write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
                   and win.preset_state == "unconfirmed",
                   f"R5-8: not confirmed, saved: {win.preset_state}")
             win.device_path = None
             try:
                 apply(everything, name="C3 Saved")
                 check(win.preset_state == "offline"
-                      and write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                      and write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
                       and win.preset_state == "offline"
                       and write_own(three := reserve("C3 Saved Three"),
-                                    lambda: win._write_preset(three, "C3 Saved Three"))
+                                    lambda: save_into(win, three, "C3 Saved Three"))
                       and win.preset_state == "offline",
                       f"R5-9: offline, saved: {win.preset_state}")
             finally:
@@ -3426,10 +3484,42 @@ def steps(win):
             try:
                 apply(dict(everything, FF=other("FF", 41, 42)), name="C3 Saved")
                 check(win.preset_state == "pending"
-                      and write_own(saved, lambda: win._write_preset(saved, "C3 Saved"))
+                      and write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
                       and win.preset_state == "pending",
                       f"R5-10: waiting, saved: {win.preset_state}")
             finally:
+                win._cancel_pending()
+                win.writable = True
+            # R5-10b: waiting for Apply, a setting of it not supported here
+            # (SHO). Saved as placed: SHO stays in the file and among its
+            # values (E6-B); it still waits, as placed then (E6-B1), with
+            # the same pending values; nothing confirmed, read, written,
+            # applied or shown for it.
+            win.writable = False
+            win.rows["SHO"].set_supported(False)
+            try:
+                waits = dict(everything, FF=other("FF", 41, 42))
+                apply(waits, name="C3 Saved")
+                ctx, queued = win._pending_preset, dict(win.pending)
+                ok = (win.preset_state == "pending" and ctx is not None
+                      and win._pending_preset_valid(ctx) and ctx.path == saved
+                      and "SHO" in ctx.values and "SHO" not in ctx.placed.queued
+                      and win.active_values == waits and queued)
+                events.clear()
+                saved_ok = write_own(saved, lambda: save_into(win, saved, "C3 Saved"))
+                stored = json.loads(saved.read_text(encoding="utf-8"))["values"]
+                check(ok and saved_ok and win.preset_state == "pending"
+                      and win._pending_preset is ctx and win._pending_preset_valid(ctx)
+                      and win.pending == queued and win._confirmed_here is None
+                      and stored.get("SHO") == waits["SHO"]
+                      and win.active_values == win._applicable(stored) == waits
+                      and tray().get("C3 Saved (waiting for Apply)") is False
+                      and not of("write") and not of("read") and not of("finish")
+                      and not of("display") and not of("display write"),
+                      f"R5-10b: waiting, not supported, saved as placed: {ok} "
+                      f"{win.preset_state} {stored} {events}")
+            finally:
+                win.rows["SHO"].set_supported(True)
                 win._cancel_pending()
                 win.writable = True
             state_before = (win.preset_state, dict(win.preset_adjusted))
@@ -3443,13 +3533,101 @@ def steps(win):
                   f"R5-11: renamed: {win.active_preset} {win.preset_state}")
             apply(everything, name="C3 Renamed")
             win.rows["FF"].set(other("FF", 41, 42))
-            write_own(renamed, lambda: win._overwrite_preset(renamed, "C3 Renamed"))
+            before = renamed.read_bytes()       # as the question showed it
+            write_own(renamed, lambda: win._overwrite_preset(
+                renamed, "C3 Renamed", win._collect_values(), before))
             check(win.preset_state == "saved" and callable(win._toast_action),
                   f"R5-12: overwritten: {win.preset_state}")
             write_own(renamed, win._toast_action)       # Undo: the file back
             check(win.preset_state == "saved"
-                  and win.active_values == config.read_preset(renamed)[1],
+                  and win.active_values == config.read_preset(renamed)[1]
+                  and renamed.read_bytes() == before,
                   f"R5-12: undone, not applied by that: {win.preset_state}")
+
+            # R5-12b: saving stops with nothing written, nothing of the
+            # preset changed and no toast when what was asked for isn't so
+            # any more: the settings or the file changed while asking, or
+            # the file can't be read; asked before something else, that
+            # isn't done then. Only other entries or fields of the file
+            # changed meanwhile: saved, and they stay.
+            def as_known():
+                return (win.active_preset, dict(win.active_values), win.preset_state,
+                        dict(win.preset_adjusted), win._confirmed_here,
+                        dict(win._slot_confirmed), win._pending_preset)
+
+            def heading():
+                d = win.get_visible_dialog()
+                return d.get_heading() if isinstance(d, Adw.AlertDialog) else None
+
+            def answer_with(response, meanwhile):
+                """Answer the question shown with response, after meanwhile()."""
+                d = win.get_visible_dialog()
+                if not isinstance(d, Adw.AlertDialog):
+                    return False
+                meanwhile()
+                d.emit("response", response)
+                d.force_close()
+                return True
+
+            def put_bytes(content):
+                write_own(renamed, lambda: renamed.write_bytes(content))
+
+            data = json.loads(before)
+            data["values"]["FF"] = 50 if data["values"]["FF"] != 50 else 51
+            other_ff = json.dumps(data, indent=2).encode()
+            data = json.loads(before)
+            data["note"] = "a field of another version"
+            data["values"]["XYZ"] = 7
+            more = json.dumps(data, indent=2).encode()
+            not_saved = i18n._("Could not save preset")
+            ff_else = next(v for v in (43, 44, 45) if v not in (
+                win.rows["FF"].get(), win.active_values.get("FF")))
+            done = []
+            events.clear()
+            known_before = as_known()
+            win._confirm_overwrite(renamed)
+            check(answer_with("overwrite", lambda: win.rows["FF"].set(ff_else))
+                  and heading() == not_saved and renamed.read_bytes() == before
+                  and as_known() == known_before and not of("notify"),
+                  f"R5-12b-1: settings changed while asking: {heading()!r}")
+            close_dialogs(win)
+            win._confirm_overwrite(renamed)
+            check(answer_with("overwrite", lambda: put_bytes(other_ff))
+                  and heading() == not_saved and renamed.read_bytes() == other_ff
+                  and as_known() == known_before and not of("notify"),
+                  f"R5-12b-2: file changed while asking: {heading()!r}")
+            close_dialogs(win)
+            put_bytes(before)
+            win._ask_save_changes(lambda: done.append(True), "R5-12b", "")
+            check(answer_with("save", lambda: put_bytes(other_ff))
+                  and not done and heading() == not_saved
+                  and renamed.read_bytes() == other_ff and as_known() == known_before
+                  and not of("notify"),
+                  f"R5-12b-3: file changed before saving changes: {done} {heading()!r}")
+            close_dialogs(win)
+            put_bytes(before)
+            win._ask_save_changes(lambda: done.append(True), "R5-12b", "")
+            ok = write_own(renamed, lambda: answer_with("save", lambda: put_bytes(more)))
+            data = json.loads(renamed.read_text(encoding="utf-8"))
+            check(ok and done == [True] and win.get_visible_dialog() is None
+                  and data.get("note") == "a field of another version"
+                  and data["values"].get("XYZ") == 7
+                  and data["values"]["FF"] == win.rows["FF"].get() == ff_else
+                  and win.active_values == win._applicable(data["values"])
+                  and win.preset_state == "saved",
+                  f"R5-12b-4: other fields changed only: saved {done} {data}")
+            known_saved = as_known()            # as saved in 4.
+            put_bytes(b"[1, 2]")                      # JSON, but no preset
+            win._confirm_overwrite(renamed)
+            check(heading() == i18n._("Could not load preset")
+                  and renamed.read_bytes() == b"[1, 2]"
+                  and as_known() == known_saved and not of("notify"),
+                  f"R5-12b-5: unreadable, no question: {heading()!r}")
+            close_dialogs(win)
+            put_bytes(before)
+            check(not of("write") and not of("read") and not of("display")
+                  and not of("display write"),
+                  f"R5-12b: nothing read, written or shown on the wheelbase: {events}")
             may_write(renamed)
             win._delete_presets([renamed])              # into the test's bin
             gone(renamed)
@@ -4146,7 +4324,7 @@ def steps(win):
             apply(p, writable=False)
             win._undo_all()
             io()
-            check(write_own(p, lambda: win._write_preset(p, "C5 P"))
+            check(write_own(p, lambda: save_into(win, p, "C5 P"))
                   and win.preset_state == "saved" and win._preset_unwritten
                   and io() == ([], [], []),
                   f"c5b-25: saved again: {win.preset_state}")
@@ -4183,7 +4361,7 @@ def steps(win):
                   and chosen not in win._slot_presets.values(),
                   f"c5b-28: no slot: {win._slot_presets}")
             new = reserve("C5 Saved")
-            check(write_own(new, lambda: win._write_preset(new, "C5 Saved"))
+            check(write_own(new, lambda: save_into(win, new, "C5 Saved"))
                   and win.active_preset == new and not win._preset_unwritten,
                   f"c5b-25: saved new: {win.active_preset}")
             to_slot(second)
@@ -5115,7 +5293,7 @@ def steps(win):
             sv, got, ctx = pend("C5c Sv", {"FF": ff})
             ok = ctx is not None
             win.rows["SHO"].set(unlike("SHO", 40, 50, 60, 70))     # shown, not queued
-            write_own(sv, lambda: win._write_preset(sv, "C5c Sv"))
+            write_own(sv, lambda: save_into(win, sv, "C5c Sv"))
             dropped = win._pending_preset is None and win.preset_state == "saved"
             got = click()
             check(ok and dropped and not of(got, "finish") and once(got, ("FF", ff)),
@@ -5800,11 +5978,86 @@ def steps(win):
 
             # E9b-9. Saved there (the settings shown): in the slot, not confirmed
             s = reserve("C5d S")
-            write_own(s, lambda: win._write_preset(s, "C5d S"))
+            write_own(s, lambda: save_into(win, s, "C5d S"))
             ok = win.preset_state == "saved" and win._confirmed_here is None
             got = away_and_back()
             check(ok and win._slot_presets.get(key) == s and not_confirmed(s, "C5d S", got),
                   f"E9b-9: saved: {ok} {label()} {got}")
+
+            # E9b-9b. Saved as applied (E6-B, E6-B1): F holds every setting,
+            # one of them not supported here (SHO, not read), and is applied
+            # as confirmed, with limits, in the first slot (checked there).
+            # Saved unchanged: it stays so, SHO in its file. Saved into from
+            # the second slot, the same values: there it is only saved,
+            # nothing of the first slot's confirmation goes over to it, and
+            # the first slot keeps that for coming back. Saved with a
+            # change, then as applied again: confirmed no more, nothing
+            # confirmed again, also not back in the slot. Saving reads,
+            # writes, applies, tells and shows nothing.
+            def quiet(got):
+                return not any(of(got, kind) for kind in (
+                    "read", "write", "finish", "notify", "display", "display write"))
+
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            faults(u=["SHO"])
+            try:
+                win._load_from_device()             # SHO not supported now
+                take()
+                full = dict(win._collect_values(), FF=ff, SHO=sho)
+                f = preset("C5d F", full)
+                got = apply(f)
+                here = win._confirmed_here
+                ok = (not win.rows["SHO"].row.get_sensitive()
+                      and win.preset_state == "limited" and win.active_values == full
+                      and here is not None and here.path == f and here.slot_key == key
+                      and here.state == "limited" and "SHO" not in here.applied
+                      and here.ignored == frozenset() and dict(here.values) == full)
+                write_own(f, lambda: save_into(win, f, "C5d F"))
+                saved = take()
+                ok_saved = (quiet(saved) and win.preset_state == "limited"
+                            and win._confirmed_here is here and win.active_values == full
+                            and config.read_preset(f)[1] == full
+                            and tray().get("C5d F (with limits)") is True)
+                check(ok and ok_saved, f"E9b-9b: saved as applied: {ok} {ok_saved} "
+                                       f"{win.preset_state} {got} {saved}")
+                to_slot(second)
+                away = take()
+                there = win._slot_confirmed.get(key)
+                write_own(f, lambda: save_into(win, f, "C5d F"))
+                into = take()
+                ok = (there is here and reloads_only(away, 1) and quiet(into)
+                      and win.active_preset == f and win.preset_state == "saved"
+                      and win._confirmed_here is None
+                      and win._slot_confirmed.get(key) is here
+                      and (win.tuning_mode.advanced, second) not in win._slot_confirmed
+                      and config.read_preset(f)[1] == full
+                      and tray().get("C5d F") is False)
+                to_slot(first)
+                back = take()
+                check(ok and confirmed(f, "C5d F", back, "limited", n=1),
+                      f"E9b-9b: kept for its slot, saved into from another: {ok} "
+                      f"{win.preset_state} {label()} {away} {into} {back}")
+                win.rows["FF"].set(unlike("FF", 41, 42, 43, 44, 45))     # shown only
+                write_own(f, lambda: save_into(win, f, "C5d F"))
+                changed = (win.preset_state == "saved" and win._confirmed_here is None
+                           and config.read_preset(f)[1].get("SHO") == sho)
+                win.rows["FF"].set(ff)
+                write_own(f, lambda: save_into(win, f, "C5d F"))
+                again = (win.preset_state == "saved" and win._confirmed_here is None
+                         and key not in win._slot_confirmed
+                         and config.read_preset(f)[1] == full)
+                saved = take()
+                got = away_and_back()
+                check(changed and again and quiet(saved) and not_confirmed(f, "C5d F", got),
+                      f"E9b-9b: saved changed, then as applied: {changed} {again} "
+                      f"{win.preset_state} {label()} {saved} {got}")
+            finally:
+                faults()
+            may_write(f)
+            win._delete_presets([f])                # out of both slots, into the bin
+            gone(f)
+            win._load_from_device()                 # SHO read again
+            take()
 
             # E9b-10./11. Another preset waiting for Apply, never written:
             # thrown away by switching slots, or by Discard; the slot keeps A,

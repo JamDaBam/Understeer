@@ -324,3 +324,264 @@ def test_empty_folders_are_kept(home):
     assert config.get_setting("preset_folders") is None
     config.set_setting("preset_folders", "nonsense")
     assert config.list_folders() == []
+
+
+# -- saving the current settings into a preset (update_preset) -----------------
+# A preset as another version or another wheelbase may have left it: a
+# setting not supported here (SHO), one unknown here (XYZ), an invalid value
+# (DRI) and fields of other versions.
+RALLY = {"understeer_preset": 1, "name": "Rally", "folder": "WRC",
+         "values": {"FF": 70, "SHO": 60, "XYZ": 5, "DRI": "x", "SEN": 900},
+         "note": {"by": "a newer version"}}
+
+
+def _preset_file(name="Rally", data=RALLY):
+    """(path, bytes) of a preset file written as given."""
+    path = config.preset_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(data, indent=2).encode()
+    path.write_bytes(raw)
+    return path, raw
+
+
+def _no_part_files():
+    return not list(config.CONFIG_DIR.glob("*.part"))
+
+
+def test_saving_keeps_what_isnt_saved(home):
+    path, raw = _preset_file()
+    data = config.update_preset(path, "Rally", {"FF": 65, "SEN": 900, "FOR": 80}, raw)
+    stored = json.loads(path.read_text())
+    assert stored == data == {
+        "understeer_preset": 1, "name": "Rally", "folder": "WRC",
+        "values": {"FF": 65, "SHO": 60, "XYZ": 5, "DRI": "x", "SEN": 900, "FOR": 80},
+        "note": {"by": "a newer version"}}
+    assert _no_part_files()
+
+
+def test_saving_replaces_an_invalid_value_with_the_one_saved(home):
+    path, raw = _preset_file()
+    config.update_preset(path, "Rally", {"DRI": 2}, raw)
+    assert json.loads(path.read_text())["values"] == {
+        "FF": 70, "SHO": 60, "XYZ": 5, "DRI": 2, "SEN": 900}
+
+
+def test_saving_sets_the_name_and_keeps_or_moves_the_folder(home):
+    path, raw = _preset_file()
+    config.update_preset(path, "Rally Stage", {"FF": 65}, raw)
+    assert config.read_preset(path)[0] == "Rally Stage"
+    assert config.preset_folder(path) == "WRC"
+    config.update_preset(path, "Rally", {"FF": 65}, path.read_bytes(), "Gravel")
+    assert config.preset_folder(path) == "Gravel"
+    assert "Gravel" in config.list_folders()        # kept once the preset leaves
+    config.update_preset(path, "Rally", {"FF": 65}, path.read_bytes(), None)
+    stored = json.loads(path.read_text())
+    assert "folder" not in stored and stored["understeer_preset"] == 1
+
+
+def test_saving_cleans_an_odd_folder_as_write_preset_does(home):
+    path, raw = _preset_file(data={"name": "Odd", "folder": 5, "values": {"FF": 1}})
+    config.update_preset(path, "Odd", {"FF": 2}, raw)
+    assert json.loads(path.read_text()) == {"name": "Odd", "values": {"FF": 2}}
+
+
+def test_saving_into_a_preset_without_name_or_values(home):
+    path, raw = _preset_file("Old", {"values": {"FF": 50}})
+    config.update_preset(path, "Old", {"SEN": 900}, raw)
+    assert config.read_preset(path) == ("Old", {"FF": 50, "SEN": 900})
+    path, raw = _preset_file("Bare", {"name": "Bare"})
+    config.update_preset(path, "Bare", {"SEN": 900}, raw)
+    assert config.read_preset(path) == ("Bare", {"SEN": 900})
+
+
+@pytest.mark.parametrize("folder", ["Cup", None])
+def test_a_new_preset_is_written_as_before(home, folder):
+    before, new = config.preset_path("Before"), config.preset_path("New")
+    config.write_preset(before, "GT3", {"FF": 70, "SEN": 900}, folder)
+    data = config.update_preset(new, "GT3", {"FF": 70, "SEN": 900},
+                                config.NEW_PRESET, folder)
+    assert new.read_bytes() == before.read_bytes()
+    assert data == json.loads(new.read_text())
+
+
+def test_saving_into_another_preset_keeps_its_own_settings_only(home):
+    """The settings collected here go into the other preset; of the ones
+    not collected it keeps its own, nothing of the active preset's."""
+    gt3 = config.preset_path("GT3")
+    config.write_preset(gt3, "GT3", {"FF": 70, "SHO": 30, "ABC": 1})
+    path, raw = _preset_file()
+    config.update_preset(path, "Rally", {"FF": 70, "SEN": 540}, raw)
+    assert json.loads(path.read_text())["values"] == {
+        "FF": 70, "SHO": 60, "XYZ": 5, "DRI": "x", "SEN": 540}
+    assert config.read_preset(gt3) == ("GT3", {"FF": 70, "SHO": 30, "ABC": 1})
+
+
+def test_merged_preset_changes_nothing_given():
+    old = json.loads(json.dumps(RALLY))
+    values = {"FF": 1}
+    merged = config.merged_preset(old, "Rally", values)
+    assert old == RALLY and values == {"FF": 1}
+    assert merged["values"]["FF"] == 1 and merged is not old
+    assert config.merged_preset(None, "New", values) == {
+        "name": "New", "values": {"FF": 1}}
+
+
+@pytest.mark.parametrize("content", [
+    b"{nope",                                       # no JSON
+    b"",
+    b"\xff\xfe{}",                                  # not UTF-8
+    b'\xef\xbb\xbf{"name": "X", "values": {}}',     # UTF-8 with a BOM
+    b"[1, 2]",                                      # JSON, but no preset
+    b'{"name": "X", "values": [1]}',
+    b"[" * 100000 + b"]" * 100000,                  # nested too deeply
+    b'{"name": "X", "name": "Y", "values": {}}',    # a key twice
+    b'{"name": "X", "values": {"FF": 1, "FF": 2}}',
+    b'{"name": "X", "values": {}, "note": [{"a": 1, "a": 2}]}',
+    b'{"name": "X", "values": {"FF": NaN}}',        # no JSON numbers
+    b'{"name": "X", "values": {"FF": Infinity}}',
+    b'{"name": "X", "values": {"FF": -Infinity}}',
+    b'{"name": "X", "values": {"FF": 1' + b"0" * 5000 + b"}}",
+])
+def test_a_file_that_cant_be_read_as_a_preset_is_left_as_it_is(home, content):
+    path = config.preset_path("Bad")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    with pytest.raises(ValueError):
+        config.read_preset_file(path)
+    with pytest.raises(ValueError):
+        config.update_preset(path, "Bad", {"FF": 1}, content, "Folder")
+    assert path.read_bytes() == content and _no_part_files()
+    assert config.get_setting("preset_folders") is None
+
+
+def test_a_file_that_cant_be_read_is_left_as_it_is(home, monkeypatch):
+    path, raw = _preset_file()
+
+    def denied(self):
+        raise PermissionError(13, "Permission denied")
+    with monkeypatch.context() as m:
+        m.setattr(config.pathlib.Path, "read_bytes", denied)
+        with pytest.raises(PermissionError):
+            config.read_preset_file(path)
+        with pytest.raises(PermissionError):
+            config.update_preset(path, "Rally", {"FF": 1}, raw)
+    assert path.read_bytes() == raw
+
+
+def _write_fails(self, *args, **kwargs):
+    raise OSError(28, "No space left on device")
+
+
+@pytest.mark.parametrize("failing", ["write_text", "replace"])
+def test_a_failed_save_keeps_the_preset(home, monkeypatch, failing):
+    path, raw = _preset_file()
+    new = config.preset_path("New")
+    with monkeypatch.context() as m:
+        m.setattr(config.pathlib.Path, failing, _write_fails)
+        with pytest.raises(OSError):
+            config.update_preset(path, "Rally", {"FF": 1}, raw, "Folder")
+        with pytest.raises(OSError):
+            config.update_preset(new, "New", {"FF": 1}, config.NEW_PRESET, "Folder")
+    assert path.read_bytes() == raw and not new.exists() and _no_part_files()
+    assert config.get_setting("preset_folders") is None
+
+
+def test_a_file_changed_meanwhile_is_a_conflict(home):
+    path, raw = _preset_file()
+    changed = raw.replace(b'"FF": 70', b'"FF": 71')
+    path.write_bytes(changed)
+    with pytest.raises(config.PresetConflict):
+        config.update_preset(path, "Rally", {"FF": 65}, raw)
+    assert path.read_bytes() == changed
+    # Only fields or settings not saved here changed: a conflict all the same
+    path.write_bytes(raw.replace(b'"XYZ": 5', b'"XYZ": 6'))
+    with pytest.raises(config.PresetConflict):
+        config.update_preset(path, "Rally", {"FF": 65}, raw)
+
+
+def test_a_file_gone_meanwhile_is_a_conflict_and_not_made_again(home):
+    path, raw = _preset_file()
+    path.unlink()
+    with pytest.raises(config.PresetConflict):
+        config.update_preset(path, "Rally", {"FF": 65}, raw)
+    assert not path.exists() and _no_part_files()
+
+
+def test_a_new_preset_is_never_written_over_a_file(home, tmp_path):
+    path, raw = _preset_file()
+    with pytest.raises(config.PresetConflict):
+        config.update_preset(path, "Rally", {"FF": 65}, config.NEW_PRESET)
+    assert path.read_bytes() == raw
+    link = config.preset_path("Link")
+    link.symlink_to(tmp_path / "nowhere")           # dangling: there all the same
+    with pytest.raises(config.PresetConflict):
+        config.update_preset(link, "Link", {"FF": 65}, config.NEW_PRESET)
+    assert link.is_symlink() and not (tmp_path / "nowhere").exists()
+
+
+@pytest.mark.parametrize("expected", [None, "text", config.KEEP])
+def test_saving_is_told_what_the_file_holds(home, expected):
+    """No default and no guess: a new file, or the bytes read before."""
+    path, raw = _preset_file()
+    with pytest.raises(TypeError):
+        config.update_preset(path, "Rally", {"FF": 65}, expected)
+    assert path.read_bytes() == raw
+
+
+def _never_written(written):
+    """A stand-in for config.write_file that only records being called."""
+    def write_file(*args, **kwargs):
+        written.append(args)
+    return write_file
+
+
+@pytest.mark.parametrize("number", [b"1e400", b"-1e400", b"1E+999"])
+@pytest.mark.parametrize("where", ["values", "other field"])
+def test_a_number_too_big_for_a_float_is_left_as_it_is(home, monkeypatch, number, where):
+    """Valid JSON, but no float can hold it: it couldn't be written again."""
+    content = (b'{"name": "Big", "values": {"FF": ' + number + b'}}'
+               if where == "values" else
+               b'{"name": "Big", "values": {"FF": 1}, "note": [' + number + b']}')
+    path = config.preset_path("Big")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    written = []
+    monkeypatch.setattr(config, "write_file", _never_written(written))
+    with pytest.raises(ValueError):
+        config.read_preset_file(path)
+    with pytest.raises(ValueError):
+        config.update_preset(path, "Big", {"FF": 2}, content, "Folder")
+    assert not written and path.read_bytes() == content and _no_part_files()
+    assert config.get_setting("preset_folders") is None
+
+
+def test_fractions_are_kept_as_floats(home):
+    """Kept as data, not as written: 2.50e3 comes back as 2500.0."""
+    content = b'{"name": "F", "values": {"FF": 1}, "note": [0.5, 2.50e3, 1e-400]}'
+    path = config.preset_path("F")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    config.update_preset(path, "F", {"FF": 2}, content)
+    assert json.loads(path.read_text())["note"] == [0.5, 2500.0, 0.0]
+
+
+@pytest.mark.parametrize("error", [RecursionError, ValueError])
+def test_a_preset_that_cant_be_written_is_left_as_it_is(home, monkeypatch, error):
+    """Turning it into text fails (e.g. nested too deeply to be written,
+    whatever the Python version): told as a ValueError, before anything
+    is written."""
+    path, raw = _preset_file()
+    new = config.preset_path("New")
+    written = []
+
+    def dumps(*args, **kwargs):
+        raise error("made to fail here")
+    with monkeypatch.context() as m:
+        m.setattr(config, "write_file", _never_written(written))
+        m.setattr(config.json, "dumps", dumps)
+        with pytest.raises(ValueError):
+            config.update_preset(path, "Rally", {"FF": 65}, raw, "Folder")
+        with pytest.raises(ValueError):
+            config.update_preset(new, "New", {"FF": 65}, config.NEW_PRESET, "Folder")
+    assert not written and path.read_bytes() == raw and not new.exists()
+    assert _no_part_files() and config.get_setting("preset_folders") is None

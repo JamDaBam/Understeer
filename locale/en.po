@@ -2147,6 +2147,10 @@ msgstr "Presets taken out of folder “{old}”"
 msgid "Could not save preset"
 msgstr "Could not save preset"
 
+#: understeer/ui/presets.py:1742
+msgid "The settings or the preset file have changed since saving was started. Nothing was saved. Please review them and try again."
+msgstr "The settings or the preset file have changed since saving was started. Nothing was saved. Please review them and try again."
+
 #: understeer/ui/presets.py:953
 msgid "Settings that change:"
 msgstr "Settings that change:"
@@ -2154,6 +2158,10 @@ msgstr "Settings that change:"
 #: understeer/ui/presets.py:954
 msgid "The preset already matches the current settings."
 msgstr "The preset already matches the current settings."
+
+#: understeer/ui/presets.py:1800
+msgid "Settings that are unavailable here will be kept in the destination preset."
+msgstr "Settings that are unavailable here will be kept in the destination preset."
 
 #: understeer/ui/presets.py:956
 msgid "Overwrite “{name}”?"

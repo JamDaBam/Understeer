@@ -9,6 +9,7 @@ file name and older versions just show all presets without folders.
 import hashlib
 import json
 import logging
+import math
 import os
 import pathlib
 import re
@@ -376,6 +377,147 @@ def write_preset(path, name, values, folder=KEEP):
         data["folder"] = folder
     data["values"] = values
     write_file(path, json.dumps(data, indent=2))
+
+
+# -- saving the current settings into a preset (the window's Save) ------------
+# Unlike write_preset(), which writes a preset as given, these keep what a
+# preset file holds besides the values saved into it: settings that can't
+# be shown here (not supported by this wheelbase, unknown to this version,
+# or with values it doesn't take) and fields of other versions. The file
+# keeps its data, not its formatting.
+NEW_PRESET = object()       # update_preset(): no file may be there yet
+
+
+class PresetConflict(Exception):
+    """The preset file isn't what saving was started with: changed or gone,
+    or there already for a new preset. Nothing was written."""
+
+
+def _no_duplicates(pairs):
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f"the key {key!r} is in it twice")
+        data[key] = value
+    return data
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} is no number JSON knows")
+
+
+def _finite(text):
+    """A JSON number with a fraction or exponent, as a float that can be
+    written again: not one too big for it, e.g. 1e400."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"the number {text} is too big")
+    return value
+
+
+def parse_preset(raw, what="the preset file"):
+    """The dict of a preset file from its bytes, read strictly: UTF-8,
+    JSON without keys given twice (in any object), NaN, Infinity or
+    numbers too big for a float (1e400), an object whose "values", if
+    there, is an object. Raises ValueError, with what (e.g. the file
+    name) in its message. Numbers with a fraction are read as floats: the
+    data is kept, not how a number was written or digits beyond a float's
+    precision."""
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates,
+                          parse_constant=_no_constant, parse_float=_finite)
+    except RecursionError:
+        raise ValueError(f"{what} is nested too deeply to be a preset") from None
+    except ValueError as e:     # also JSONDecodeError, UnicodeDecodeError
+        raise ValueError(f"{what} can't be read as a preset: {e}") from None
+    if not isinstance(data, dict) or not isinstance(data.get("values", {}), dict):
+        raise ValueError(f"{what} holds no preset")
+    return data
+
+
+def read_preset_file(path):
+    """(raw bytes, dict) of the preset file at path, for saving into it:
+    the bytes it holds now and parse_preset() of them. Raises OSError,
+    or ValueError for a file that can't be read as a preset."""
+    path = pathlib.Path(path)
+    raw = path.read_bytes()
+    return raw, parse_preset(raw, path.name)
+
+
+def merged_preset(old, name, values, folder=KEEP):
+    """What a preset file holds once values are saved into it; changes
+    nothing. old: the dict the file holds (parse_preset()), None for a new
+    file, which gets the form write_preset() writes. values replace the
+    entries of their ids only; the file's other entries and fields stay.
+    name is set; folder as at write_preset(): left out, the folder the file
+    has stays (cleaned), None takes it out of any."""
+    if folder is KEEP:
+        folder = old.get("folder") if old is not None else None
+    folder = clean_folder(folder)
+    if old is None:
+        data = {"name": name}
+        if folder:
+            data["folder"] = folder
+        data["values"] = dict(values)
+        return data
+    data = dict(old)
+    data["name"] = name
+    if folder:
+        data["folder"] = folder
+    else:
+        data.pop("folder", None)
+    merged = dict(old.get("values", {}))
+    merged.update(values)
+    data["values"] = merged
+    return data
+
+
+def update_preset(path, name, values, expected, folder=KEEP):
+    """Save values into the preset file at path, keeping all else it holds
+    (merged_preset()), completely or not at all (write_file()). Returns the
+    dict written.
+
+    expected says what the file is to hold, there is no default:
+    NEW_PRESET for a new preset, no file may be there; else the bytes it
+    was read as when saving was started (read_preset_file()), the file
+    must hold them still. Otherwise PresetConflict, nothing written.
+
+    The file is compared once, then read, merged, turned into text and
+    written to a .part file before it replaces the file: no atomic
+    compare-and-swap. A file changed, made or removed by someone else in
+    that time (however long it takes) is replaced or made all the same,
+    and one put back with the same bytes counts as unchanged.
+
+    Raises PresetConflict, ValueError (a file that can't be read or
+    written as a preset: left as it is, nothing written) or OSError."""
+    path = pathlib.Path(path)
+    if expected is NEW_PRESET:
+        if os.path.lexists(path):
+            raise PresetConflict(f"{path.name} is there already")
+        old = None
+    elif isinstance(expected, bytes):
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            raise PresetConflict(f"{path.name} is gone") from None
+        if current != expected:
+            raise PresetConflict(f"{path.name} was changed")
+        old = parse_preset(current, path.name)
+    else:
+        raise TypeError("expected: NEW_PRESET or the bytes the file was read as")
+    data = merged_preset(old, name, values, folder)
+    # All of the text first: if it can't be made, nothing is written
+    try:
+        text = json.dumps(data, indent=2, allow_nan=False)
+    except RecursionError:
+        raise ValueError(f"{path.name} is nested too deeply to be written "
+                         f"as a preset") from None
+    except ValueError as e:
+        raise ValueError(f"{path.name} can't be written as a preset: {e}") from None
+    write_file(path, text)
+    if folder is not KEEP and clean_folder(folder):
+        add_folder(folder, respell=False)   # kept once the preset leaves
+    return data
 
 
 def set_preset_folder(path, folder):
