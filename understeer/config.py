@@ -6,6 +6,7 @@ Every *.json directly in CONFIG_DIR is a preset:
 The folder is only a field in the file, so games keep their presets by
 file name and older versions just show all presets without folders.
 """
+import errno
 import hashlib
 import json
 import logging
@@ -13,6 +14,8 @@ import math
 import os
 import pathlib
 import re
+import stat
+import tempfile
 
 from .names import one_line
 
@@ -507,17 +510,24 @@ def update_preset(path, name, values, expected, folder=KEEP):
         raise TypeError("expected: NEW_PRESET or the bytes the file was read as")
     data = merged_preset(old, name, values, folder)
     # All of the text first: if it can't be made, nothing is written
-    try:
-        text = json.dumps(data, indent=2, allow_nan=False)
-    except RecursionError:
-        raise ValueError(f"{path.name} is nested too deeply to be written "
-                         f"as a preset") from None
-    except ValueError as e:
-        raise ValueError(f"{path.name} can't be written as a preset: {e}") from None
+    text = _preset_text(data, path.name)
     write_file(path, text)
     if folder is not KEEP and clean_folder(folder):
         add_folder(folder, respell=False)   # kept once the preset leaves
     return data
+
+
+def _preset_text(data, file_name):
+    """The text of a preset file holding data (a dict), all of it, before
+    anything is written. Raises ValueError, with file_name in its message,
+    for data that can't be written as JSON (e.g. nested too deeply)."""
+    try:
+        return json.dumps(data, indent=2, allow_nan=False)
+    except RecursionError:
+        raise ValueError(f"{file_name} is nested too deeply to be written "
+                         f"as a preset") from None
+    except ValueError as e:
+        raise ValueError(f"{file_name} can't be written as a preset: {e}") from None
 
 
 def set_preset_folder(path, folder):
@@ -555,27 +565,456 @@ def delete_folder(folder):
     return rename_folder(folder, None)
 
 
-def rename_preset(path, new_name):
-    """Give a preset a new name; its file is renamed to match.
+# -- renaming a preset ----------------------------------------------------------
+# Its file gets the new name; all it holds besides "name" stays, and so do
+# the games that use it (games.json). Nothing is replaced that is there:
+# the new file is made beside the old one first and published with a hard
+# link, which never replaces anything. Every file is checked again before
+# the next step; a change seen stops it there, with the files as they are.
+# Not atomic: between a check and the step after it another program can
+# still change a file (no compare-and-swap), and one put back with the
+# same bytes counts as unchanged. No fsync, no journal.
+_UNKNOWN = object()     # a file that is there, but can't be read as a file
 
-    Games that use the preset keep it. Returns the new path. Raises
-    FileExistsError if another preset already has that file name, OSError
-    or ValueError (bad file) otherwise.
+
+class GamesFileError(ValueError):
+    """games.json can't be read as a list of games, so the games that use a
+    preset can't be told. Nothing was changed."""
+
+
+class PresetRenameIncomplete(Exception):
+    """Renaming a preset stopped after it changed files. What is known of
+    them, as seen last (each only as far as it could be checked):
+
+    new_file: the file made for the new name (new_path):
+        "none" none was made; "removed" made and taken away again;
+        "ours" there as made; "gone" not there any more; "other" another
+        file there now or the one made changed; "unknown" can't be told.
+    games: what renaming itself did to games.json: "unchanged" it didn't
+        replace it (not written, or writing it failed, which write_file()
+        does before replacing anything); "updated" it was written. Only
+        what was done, not what it holds now: see games_seen.
+    games_seen: what games.json holds now, as seen last: "as_read" as when
+        renaming started (also still not there); "as_written" what renaming
+        wrote into it; "other" something else (also there now, not before);
+        "missing" not there any more; "unreadable" can't be read as a file.
+    old_file: the preset file renamed: "kept" there as before; "changed";
+        "gone"; "unknown".
+    temp_left: a temporary file of renaming left behind, or None.
+    part_left: games.json.part, if writing games.json failed and left it
+        there (it wasn't there before), else None.
+    part_unsure: a games.json.part was there before writing games.json
+        failed: written over or removed by it, or not; can't be told.
+    notes: what else went wrong after the error (e.g. taking the new file
+        away again), for the log.
     """
+
+    def __init__(self, reason, new_path, new_file, games, old_file,
+                 temp_left=None, notes=(), *, games_seen, part_left=None,
+                 part_unsure=False):
+        super().__init__(reason)
+        self.reason = reason
+        self.new_path = new_path
+        self.new_file = new_file
+        self.games = games
+        self.games_seen = games_seen
+        self.old_file = old_file
+        self.temp_left = temp_left
+        self.part_left = part_left
+        self.part_unsure = part_unsure
+        self.notes = tuple(notes)
+
+    @property
+    def games_as_expected(self):
+        """Whether games.json is seen to hold what renaming left it with:
+        what it wrote, or else what it held when renaming started."""
+        return self.games_seen == ("as_written" if self.games == "updated"
+                                   else "as_read")
+
+    @property
+    def undone(self):
+        """Whether all renaming changed was taken back, as checked: the new
+        file gone again (or never made), games.json neither written nor
+        seen otherwise, the old file as before, nothing left behind."""
+        return (self.new_file in ("none", "removed") and self.games == "unchanged"
+                and self.games_seen == "as_read" and self.old_file == "kept"
+                and self.temp_left is None and self.part_left is None
+                and not self.part_unsure)
+
+
+def _read_regular(path, follow=True):
+    """(stat, bytes) of the regular file at path, read through one file
+    descriptor, opened without blocking (a FIFO put there can't hang it);
+    follow=False: not through a symlink at path. Raises
+    FileNotFoundError if nothing is there, else OSError, also for a
+    file that isn't a regular one."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+    if not follow:
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return st, b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _snapshot(path):
+    """The bytes of the file at path now; None if nothing is there,
+    _UNKNOWN if it can't be read (never equal to bytes or None)."""
+    try:
+        return _read_regular(path)[1]
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _UNKNOWN
+
+
+def _games_parse(raw):
+    """The list games.json holds, from its bytes, read strictly as
+    parse_preset() reads a preset: b"" or anything else that isn't a list
+    raises GamesFileError."""
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates,
+                          parse_constant=_no_constant, parse_float=_finite)
+    except RecursionError:
+        raise GamesFileError(f"{GAMES_FILE.name} is nested too deeply") from None
+    except ValueError as e:     # also JSONDecodeError, UnicodeDecodeError
+        raise GamesFileError(f"{GAMES_FILE.name} can't be read: {e}") from None
+    if not isinstance(data, list):
+        raise GamesFileError(f"{GAMES_FILE.name} holds no list of games")
+    return data
+
+
+def _uses(game, file_name):
+    """Whether an entry of games.json is a game using the preset file
+    file_name, as load_games() reads it: an object with a text "game";
+    its "preset" counts only as the plain file name it is."""
+    return (isinstance(game, dict) and isinstance(game.get("game"), str)
+            and game.get("preset") == file_name)
+
+
+def _retarget(games, old, new):
+    """The text of games.json with the games using preset file old using
+    new; None if no game uses it. Every other entry and field stays as
+    it is, in its place. Raises GamesFileError if it can't be written."""
+    if not any(_uses(g, old) for g in games):
+        return None
+    games = [dict(g, preset=new) if _uses(g, old) else g for g in games]
+    try:
+        return json.dumps(games, indent=2, allow_nan=False)
+    except RecursionError:
+        raise GamesFileError(f"{GAMES_FILE.name} is nested too deeply") from None
+    except ValueError as e:
+        raise GamesFileError(f"{GAMES_FILE.name} can't be written: {e}") from None
+
+
+def _target_state(path, ident, data):
+    """What is at path now, compared with the file made (its st_dev,
+    st_ino ident and bytes data): "ours", "gone", "other" (a symlink,
+    a file that isn't regular, another file, or other bytes) or
+    "unknown". Not through a symlink, without blocking on a FIFO, the
+    bytes through the descriptor checked."""
+    try:
+        st, now = _read_regular(path, follow=False)
+    except FileNotFoundError:
+        return "gone"
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.EINVAL, errno.ENXIO):
+            return "other"  # a symlink, a FIFO or another special file
+        return "unknown"
+    if (st.st_dev, st.st_ino) != ident or now != data:
+        return "other"
+    return "ours"
+
+
+def _still_at(path, ident):
+    """Whether path is still the regular file ident (st_dev, st_ino),
+    right before it is removed; looks only."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == ident
+
+
+class _Rename:
+    """One renaming of a preset file to another file (rename_preset())."""
+
+    def __init__(self, path, new_path, raw, body, games_raw, games_text):
+        self.path, self.new_path = path, new_path
+        self.raw, self.body = raw, body     # the old file, the new one as bytes
+        self.games_raw = games_raw          # games.json then, None: not there
+        self.games_text = games_text        # to write, None: no game uses it
+        self.games_after = (games_text.encode("utf-8") if games_text is not None
+                            else games_raw)
+        self.ident = self.temp = None
+        self.new_file = "none"
+        self.games_written = False
+        self.temp_left = None
+        self.part_left, self.part_unsure = None, False
+        self.notes = []
+
+    def run(self):
+        self._publish()
+        self.new_file = _target_state(self.new_path, self.ident, self.body)   # V1
+        if self.new_file != "ours":
+            self._drop_temp()
+            raise self._incomplete(f"{self.new_path.name} isn't the file made")
+        error = self._drop_temp()
+        if error is not None:   # E3: no other step, at most taken back
+            self._compensate()
+            raise self._incomplete(error)
+        if self.games_text is not None:
+            problem = self._changed(self.games_raw)                         # V2
+            if problem:
+                self._compensate()
+                raise self._incomplete(problem)
+            part = GAMES_FILE.with_name(GAMES_FILE.name + ".part")
+            part_before = os.path.lexists(part)
+            try:
+                write_file(GAMES_FILE, self.games_text)
+            except OSError as e:
+                # Failing to clean up after it, write_file() raises that
+                # error, the first one in its context: told as the cause
+                first = e.__context__ if isinstance(e.__context__, OSError) else e
+                if first is not e:
+                    self.notes.append(f"{part.name} not cleaned up: {e}")
+                if part_before:
+                    self.part_unsure = True     # not known to be ours
+                elif os.path.lexists(part):
+                    self.part_left = part
+                self._compensate()
+                raise self._incomplete(str(first)) from e
+            self.games_written = True
+        problem = self._changed(self.games_after)                           # V3
+        if problem:
+            raise self._incomplete(problem)
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            raise self._incomplete(f"{self.path.name} is gone") from None
+        except OSError as e:
+            raise self._incomplete(str(e)) from e
+        return self.new_path
+
+    def _publish(self):
+        """Make the new file: all of it written to a temporary file of its
+        own in the same folder, then linked to the new name, which never
+        replaces a file there. Raises OSError with nothing left, or
+        PresetRenameIncomplete if the temporary file is left."""
+        fd, temp = tempfile.mkstemp(dir=self.new_path.parent,
+                                    prefix=".understeer-rename-", suffix=".tmp")
+        self.temp = pathlib.Path(temp)
+        error = None
+        try:
+            st = os.fstat(fd)
+            self.ident = (st.st_dev, st.st_ino)
+            view = memoryview(self.body)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:    # never "nothing written" for ever
+                    raise OSError(errno.EIO, "writing made no progress",
+                                  str(self.temp))
+                view = view[written:]
+        except OSError as e:
+            error = e
+        try:
+            os.close(fd)
+        except OSError as e:
+            error = error or e
+        if error is None:
+            try:
+                os.link(self.temp, self.new_path, follow_symlinks=False)
+                return
+            except OSError as e:
+                error = e
+        left = self._drop_temp()
+        if left is not None:
+            raise self._incomplete(str(error)) from error
+        raise error
+
+    def _drop_temp(self):
+        """Remove the temporary file if it is still the one made; None
+        once it isn't there, else what went wrong (it stays then). One
+        that isn't ours (any more) is left as it is."""
+        if self.ident is None:      # can't be told as ours: left
+            self.temp_left = self.temp
+            return f"{self.temp.name} can't be checked"
+        try:
+            st = os.lstat(self.temp)
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            self.temp_left = self.temp
+            return str(e)
+        if not (stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == self.ident):
+            log.warning("%s isn't the temporary file made any more, left as it is",
+                        self.temp)
+            return None
+        try:
+            self.temp.unlink()
+            return None
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            self.temp_left = self.temp
+            log.warning("Could not remove %s: %s", self.temp, e)
+            return str(e)
+
+    def _changed(self, games):
+        """What isn't as it must be before the next step, or None: the old
+        file as read, the new one as made, games.json holding games (bytes,
+        None: not there)."""
+        old = _snapshot(self.path)
+        if old is None:
+            return f"{self.path.name} is gone"
+        if old != self.raw:
+            return f"{self.path.name} was changed"
+        if _target_state(self.new_path, self.ident, self.body) != "ours":
+            return f"{self.new_path.name} was changed"
+        now = _snapshot(GAMES_FILE)
+        if now is _UNKNOWN:
+            return f"{GAMES_FILE.name} can't be read"
+        if now != games:
+            return f"{GAMES_FILE.name} was changed"
+        return None
+
+    def _compensate(self):
+        """Take the new file away again, once, only if all is checked to be
+        as before but for it (V4): the old file still there as read, the
+        new one as made, games.json as it was then, with no game using the
+        new file, and nothing written to it. Else both files stay; nothing
+        else is tried. games.json is never put back."""
+        why = None
+        old = _snapshot(self.path)
+        games = _snapshot(GAMES_FILE)
+        if self.games_written:
+            why = f"{GAMES_FILE.name} was written"
+        elif old != self.raw:
+            why = f"{self.path.name} isn't as it was"
+        elif _target_state(self.new_path, self.ident, self.body) != "ours":
+            why = f"{self.new_path.name} isn't the file made"
+        elif games is _UNKNOWN or games != self.games_raw:
+            why = f"{GAMES_FILE.name} isn't as it was"
+        else:
+            try:
+                used = games is not None and any(
+                    _uses(g, self.new_path.name) for g in _games_parse(games))
+            except GamesFileError:
+                used = True
+            if used:
+                why = f"a game uses {self.new_path.name}"
+            elif not _still_at(self.new_path, self.ident):
+                why = f"{self.new_path.name} isn't the file made"
+            else:
+                try:
+                    self.new_path.unlink()
+                    self.new_file = "removed"
+                    return
+                except OSError as e:
+                    why = f"it can't be removed: {e}"
+        self.notes.append(f"{self.new_path.name} not taken away again: {why}")
+        log.warning("Renaming %s: %s not taken away again: %s",
+                    self.path.name, self.new_path.name, why)
+
+    def _incomplete(self, reason):
+        """PresetRenameIncomplete for reason, with the files as seen now."""
+        new_file = self.new_file
+        if new_file not in ("none", "removed"):
+            new_file = _target_state(self.new_path, self.ident, self.body)
+        old = _snapshot(self.path)
+        old_file = ("gone" if old is None else "unknown" if old is _UNKNOWN
+                    else "kept" if old == self.raw else "changed")
+        # What renaming did to games.json, and apart from that what it holds
+        games = "updated" if self.games_written else "unchanged"
+        now = _snapshot(GAMES_FILE)
+        if now is _UNKNOWN:
+            seen = "unreadable"
+        elif now == self.games_raw:
+            seen = "as_read"
+        elif now is None:
+            seen = "missing"
+        elif self.games_text is not None and now == self.games_after:
+            seen = "as_written"
+        else:
+            seen = "other"
+        log.warning("Renaming %s to %s stopped: %s (new file %s, games %s, seen "
+                    "%s, old file %s%s%s)", self.path.name, self.new_path.name,
+                    reason, new_file, games, seen, old_file,
+                    f", {self.temp_left} left" if self.temp_left else "",
+                    f", {self.part_left} left" if self.part_left else "")
+        return PresetRenameIncomplete(
+            reason, self.new_path, new_file, games, old_file, self.temp_left,
+            self.notes, games_seen=seen, part_left=self.part_left,
+            part_unsure=self.part_unsure)
+
+
+def _changed_meanwhile(path, now):
+    """PresetConflict for the preset file path, read as now (_snapshot())
+    after it was read before; preset_changed tells it is the file itself
+    that isn't as read any more (not games.json)."""
+    error = PresetConflict(f"{path.name} is gone" if now is None
+                           else f"{path.name} was changed")
+    error.preset_changed = True
+    return error
+
+
+def rename_preset(path, new_name):
+    """Give a preset a new name; its file is renamed to match. Returns the
+    new path, once all is done: the new file there, the games that used
+    the old one using it (games.json), the old file gone.
+
+    All the file holds stays but its name, as read (strictly, see
+    parse_preset()); only the games using it change in games.json. A file
+    that stays the same (the same name, or one only spelled otherwise,
+    e.g. "A/B" for "A_B.json") is written over, if needed; games.json
+    isn't read then.
+
+    Raises before anything is changed: FileExistsError if another file
+    has the new file name; PresetConflict if the file or games.json
+    changed while renaming; GamesFileError if games.json can't be read
+    as a list; ValueError for a file that can't be read or written as a
+    preset; OSError. PresetRenameIncomplete once files were changed:
+    renaming stopped there, with what is known of them."""
     path = pathlib.Path(path)
-    _name, values = read_preset(path)
+    raw, data = read_preset_file(path)
     new_path = preset_path(new_name)
-    if new_path != path and new_path.exists():
+    renamed = dict(data)
+    renamed["name"] = new_name
+    if new_path == path:
+        if data.get("name") == new_name:
+            return path         # nothing to change
+        text = _preset_text(renamed, path.name)
+        now = _snapshot(path)
+        if now != raw:
+            raise _changed_meanwhile(path, now)
+        write_file(path, text)
+        return path
+    if os.path.lexists(new_path):
         raise FileExistsError(new_path.name)
-    write_preset(new_path, new_name, values, preset_folder(path))
-    if new_path != path:
-        path.unlink(missing_ok=True)
-        games = load_games()
-        changed = False
-        for game in games:
-            if game.get("preset") == path.name:
-                game["preset"] = new_path.name
-                changed = True
-        if changed:
-            save_games(games)
-    return new_path
+    body = _preset_text(renamed, new_path.name).encode("utf-8")
+    try:
+        games_raw = _read_regular(GAMES_FILE)[1]
+    except FileNotFoundError:
+        games_raw = None
+    except OSError as e:
+        raise GamesFileError(f"{GAMES_FILE.name} can't be read: {e}") from None
+    games_text = None
+    if games_raw is not None:
+        games_text = _retarget(_games_parse(games_raw), path.name, new_path.name)
+    # V0: nothing changed meanwhile, before the first file is made
+    now = _snapshot(path)
+    if now != raw:
+        raise _changed_meanwhile(path, now)
+    if _snapshot(GAMES_FILE) != games_raw:
+        raise PresetConflict(f"{GAMES_FILE.name} was changed")
+    return _Rename(path, new_path, raw, body, games_raw, games_text).run()

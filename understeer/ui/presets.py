@@ -870,16 +870,21 @@ class PresetsMixin:
         self._slot_unsure = True
         self._drop_slot_confirmed("the slot may have switched", every=True)
 
-    def _preset_file_written(self, path, values):
+    def _preset_file_written(self, path, values, ignored=None):
         """The file of preset path was written here with values (saved,
         overwritten, imported, put back): a confirmation of it, here or for
         another slot, holds only for those values, and only if its file
-        had no entries left out then (they may be gone now)."""
+        had no entries left out then (they may be gone now). ignored: the
+        entries its file is known to leave out now, if read (renamed): it
+        holds then only if they are the ones left out then."""
         path = pathlib.Path(path)
 
         def holds(info):
-            return (info.path != path or dict(info.values) == dict(values)
-                    and not info.ignored)
+            if info.path != path or dict(info.values) != dict(values):
+                return info.path != path
+            if ignored is None:
+                return not info.ignored
+            return info.ignored == frozenset(ignored)
         if self._confirmed_here is not None and not holds(self._confirmed_here):
             self._drop_slot_confirmed("its file written with other values")
         self._slot_confirmed = {k: i for k, i in self._slot_confirmed.items()
@@ -2305,40 +2310,202 @@ class PresetsMixin:
         return dialog
 
     def _rename_preset(self, path, old_name, new_name):
+        """Rename a preset (config.rename_preset()). Told as renamed only
+        once all is done; else what is known of its files, which the lists
+        show as they are then. Any toast shown before goes, with its Undo:
+        that may be of a file changed since."""
         path = pathlib.Path(path)
         if not new_name or new_name == old_name:
             return
+        heading = _("Could not rename preset")
         try:
             new_path = config.rename_preset(path, new_name)
         except FileExistsError:
+            self._drop_toast()
             self._error(_("Name Already Used"),
                         _("Another preset is already called “{name}”.").format(
                             name=new_name))
             return
+        except config.PresetRenameIncomplete as e:
+            self._rename_incomplete(path, old_name, new_name, e)
+            return
+        except config.PresetConflict as e:
+            log.info("Preset %s not renamed: %s", path.name, e)
+            self._rename_failed(path, heading, _(
+                "The preset file or the list of games changed while renaming. "
+                "Please review them and try again."),
+                changed=getattr(e, "preset_changed", False))
+            return
+        except config.GamesFileError as e:
+            self._rename_failed(path, heading, _(
+                "The list of games can't be read, so the games that use this "
+                "preset can't be updated. Nothing was renamed.\n\n{error}").format(
+                    error=e))
+            return
         except (OSError, ValueError) as e:
-            self._error(_("Could not rename preset"), str(e))
+            self._rename_failed(path, heading, str(e))
             return
         log.info("Preset %s renamed to %r (%s)", path.name, new_name, new_path.name)
-        if self.active_preset == path:
-            self.active_preset = new_path
-        ctx = self._pending_preset
-        if ctx is not None and ctx.path == path:
-            # The same values under another name: what Apply writes is still
-            # what it was placed as (C5-6)
-            self._pending_preset = dataclasses.replace(ctx, path=new_path,
-                                                       name=new_name)
-        self._slot_presets = {k: new_path if p == path else p
-                              for k, p in self._slot_presets.items()}
-        # The same values under another name: still as confirmed (E9-b)
-        if self._confirmed_here is not None and self._confirmed_here.path == path:
-            self._confirmed_here = dataclasses.replace(self._confirmed_here,
-                                                       path=new_path)
-        self._slot_confirmed = {
-            k: dataclasses.replace(i, path=new_path) if i.path == path else i
-            for k, i in self._slot_confirmed.items()}
+        self._follow_rename(path, new_path)
         self.games_page.games = config.load_games()
         self._presets_changed()
         self._notify(_("Preset renamed to “{name}”").format(name=short(new_name)))
+
+    def _drop_toast(self):
+        """Take the toast shown away, with its action (e.g. Undo of a save,
+        which would write a file that may have changed since)."""
+        self._toast_action = None
+        if self._toast is not None:
+            self._toast.dismiss()
+
+    def _rename_failed(self, path, heading, body, changed=False):
+        """Renaming the preset path stopped before anything was changed:
+        its file is read again as it is now (_follow_rename(); changed: it
+        was seen to be changed meanwhile), the presets shown so, and body
+        is told. The games stay as known here: games.json wasn't written,
+        and read again it might give less (e.g. none if it can't be read),
+        which the games page would save with its next change."""
+        self._drop_toast()
+        self._follow_rename(path, path, changed)
+        self._presets_changed()
+        self._error(heading, body)
+
+    def _rename_incomplete(self, path, old_name, new_name, e):
+        """Renaming the preset path stopped part way
+        (config.PresetRenameIncomplete e): the active preset goes on as the
+        new file only if that is the file made and it took the old one's
+        place (the games use it now, written and seen so, or the old one is
+        gone); else as the old one, as it is now. Each fact told only as
+        checked; the games page shows games.json again only once seen as
+        written here."""
+        self._drop_toast()
+        updated = e.games == "updated" and e.games_seen == "as_written"
+        follow = e.new_file == "ours" and (updated or e.old_file == "gone")
+        if follow:
+            self._follow_rename(path, e.new_path)
+        else:
+            # The old file seen changed meanwhile: not known as the one it
+            # was (replaced, maybe); not read at all if it can't be
+            self._follow_rename(path, path, e.old_file == "changed",
+                                readable=e.old_file in ("kept", "changed"))
+        if updated:
+            # Written here and seen so: the games as they are now. Else
+            # those known here stay (see _rename_failed())
+            self.games_page.games = config.load_games()
+        self._presets_changed()
+        new, old = short(new_name), short(old_name)
+        facts = []
+        if e.new_file == "ours":
+            facts.append(_("A preset file for “{new}” was made and is kept.").format(
+                new=new))
+        if e.old_file == "kept":
+            facts.append(_("The preset file of “{old}” is kept unchanged.").format(
+                old=old))
+        if updated:
+            facts.append(_("Games that used “{old}” now use “{new}”.").format(
+                old=old, new=new))
+        elif e.games == "unchanged":
+            facts.append(_("No game assignments were changed by this operation."))
+        for left in (e.temp_left, e.part_left):
+            if left is not None:
+                facts.append(_("A temporary file was left behind: {file}").format(
+                    file=left.name))
+        if e.undone:
+            body = _("The preset could not be renamed: {error}\n\nWhat was "
+                     "changed for it was undone.").format(error=e.reason)
+        elif ("unknown" in (e.new_file, e.old_file) or not e.games_as_expected
+              or e.part_unsure or (e.games == "updated" and e.new_file != "ours")):
+            body = "\n\n".join([_(
+                "The preset could not be renamed completely. Some files or game "
+                "assignments may have changed. Please review your presets and "
+                "game assignments before trying again.")] + facts)
+        else:
+            body = "\n\n".join(
+                [_("The preset could not be renamed completely: {error}").format(
+                    error=e.reason)] + facts
+                + [_("Please review your presets and game assignments before "
+                     "trying again.")])
+        self._error(_("Could not rename preset"), body)
+
+    def _follow_rename(self, old, target, changed=False, readable=True):
+        """After renaming the preset old, which goes on as target (the new
+        file, or old itself if it stays): what is known of it goes with it,
+        as far as its file still holds what it was known for. Its path is
+        taken over (active, slots, waiting for Apply, confirmed); then the
+        file is read: the same values and the same entries left out, all
+        stays; other values, it is saved as it is now (_write_preset());
+        other entries left out, it isn't known to be applied or waiting any
+        more, nor confirmed. A file that can't be read: none of that is
+        known any more. Only for old: no other preset is touched; nothing
+        is read from or written to the wheelbase or its display.
+
+        changed: the file was seen to change while renaming: the same
+        values don't make it the file it was known as (it may have been
+        replaced), so nothing confirmed or waiting goes on with it.
+        readable False, or not a regular file (a FIFO would block): it
+        isn't read, as if it couldn't be. Entries left out are compared
+        only where they are known from then (waiting for Apply, confirmed);
+        an active preset known as applied without them can't be told
+        apart, and stays as it is with the same values."""
+        old, target = pathlib.Path(old), pathlib.Path(target)
+        if target != old:
+            if self.active_preset == old:
+                self.active_preset = target
+            self._slot_presets = {k: target if p == old else p
+                                  for k, p in self._slot_presets.items()}
+            ctx = self._pending_preset
+            if ctx is not None and ctx.path == old:
+                self._pending_preset = dataclasses.replace(ctx, path=target)
+            if self._confirmed_here is not None and self._confirmed_here.path == old:
+                self._confirmed_here = dataclasses.replace(self._confirmed_here,
+                                                           path=target)
+            self._slot_confirmed = {
+                k: dataclasses.replace(i, path=target) if i.path == old else i
+                for k, i in self._slot_confirmed.items()}
+        try:
+            if not readable or not target.is_file():
+                raise OSError(f"{target.name} isn't a file that can be read")
+            name, values, ignored = self._read_preset_parts(target)
+        except (OSError, ValueError) as e:
+            log.info("Preset %s can't be read after renaming: %s", target.name, e)
+            ctx = self._pending_preset
+            if ctx is not None and ctx.path == target:
+                self._drop_pending_preset("its file can't be read")
+            if self._confirmed_here is not None and self._confirmed_here.path == target:
+                self._drop_slot_confirmed("its file can't be read")
+            self._slot_confirmed = {k: i for k, i in self._slot_confirmed.items()
+                                    if i.path != target}
+            if self.active_preset == target:
+                self.preset_adjusted = {}
+                if self.preset_state in (APPLIED_STATE, LIMITED_STATE, PENDING_STATE):
+                    self.preset_state = UNCONFIRMED_STATE
+            return
+        left_out = frozenset(ignored)
+        stale = False
+        if changed:
+            stale = True
+            if self._confirmed_here is not None and self._confirmed_here.path == target:
+                self._drop_slot_confirmed("its file changed while renaming")
+            self._slot_confirmed = {k: i for k, i in self._slot_confirmed.items()
+                                    if i.path != target}
+        ctx = self._pending_preset
+        if ctx is not None and ctx.path == target:
+            if changed or frozenset(ctx.ignored) != left_out:
+                self._drop_pending_preset("its file changed")
+                stale = True
+            elif ctx.name != name:
+                # The same values under another name: what Apply writes is
+                # still what it was placed as (C5-6)
+                self._pending_preset = dataclasses.replace(ctx, name=name)
+        info = self._confirmed_here
+        if info is not None and info.path == target and info.ignored != left_out:
+            stale = True
+        # The same values under another name: still as confirmed (E9-b)
+        self._preset_file_written(target, values, ignored)
+        if self.active_preset == target:
+            state = (((SAVED_STATE if self.device_path else OFFLINE_STATE), {})
+                     if stale else self._saved_state(target, values))
+            self._set_active_preset(target, values, *state)
 
     def _games_using(self, files):
         """Names of the games that use one of these preset files."""

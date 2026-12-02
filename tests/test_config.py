@@ -1,4 +1,7 @@
 import json
+import os
+import pathlib
+import stat
 
 import pytest
 
@@ -585,3 +588,904 @@ def test_a_preset_that_cant_be_written_is_left_as_it_is(home, monkeypatch, error
             config.update_preset(new, "New", {"FF": 65}, config.NEW_PRESET, "Folder")
     assert not written and path.read_bytes() == raw and not new.exists()
     assert _no_part_files() and config.get_setting("preset_folders") is None
+
+
+# -- renaming a preset (rename_preset) -------------------------------------------
+# The preset Rally (RALLY: fields and settings this version can't show)
+# is renamed to Stage. Each case checks every file of the config folder:
+# what must be there with which bytes, and that nothing else is.
+STAGE = dict(RALLY, name="Stage")
+GAMES = [{"game": "steam:1", "name": "A", "preset": "Rally.json", "auto": True,
+          "x-field": {"of": "another version"}},
+         {"game": "steam:2", "name": "B", "preset": "Other.json", "auto": False},
+         "not a game", {"no game": 1, "preset": "Rally.json"},
+         {"game": 5, "preset": "Rally.json"},
+         {"game": "steam:3", "preset": "Rally.json", "cover": "c.png"}]
+
+
+@pytest.fixture
+def games(home, monkeypatch):
+    """The path of games.json in the temporary home."""
+    path = config.CONFIG_DIR / "settings" / "games.json"
+    monkeypatch.setattr(config, "GAMES_FILE", path)
+    return path
+
+
+def _games_file(games, entries=GAMES):
+    """games.json holding entries; its bytes."""
+    games.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(entries, indent=2).encode()
+    games.write_bytes(raw)
+    return raw
+
+
+def _moved(entries, old="Rally.json", new="Stage.json"):
+    """entries as renaming leaves them: only the games using old (as
+    load_games() reads them) use new."""
+    return [dict(g, preset=new) if isinstance(g, dict) and isinstance(g.get("game"), str)
+            and g.get("preset") == old else g for g in entries]
+
+
+def _files():
+    """{path in the config folder: bytes, or ("link", target)} of all."""
+    out = {}
+    for p in sorted(config.CONFIG_DIR.rglob("*")):
+        rel = str(p.relative_to(config.CONFIG_DIR))
+        if p.is_symlink():
+            out[rel] = ("link", os.readlink(p))
+        elif p.is_file():
+            out[rel] = p.read_bytes()
+    return out
+
+
+def _stage_bytes(data=STAGE):
+    return json.dumps(data, indent=2).encode()
+
+
+def _setup(games, entries=GAMES, data=RALLY):
+    """Rally (and games.json holding entries, unless None) and app.json;
+    (old path, its bytes, the new path, all files)."""
+    old, raw = _preset_file("Rally", data)
+    if entries is not None:
+        _games_file(games, entries)
+    config.set_setting("language", "de")
+    return old, raw, config.preset_path("Stage"), _files()
+
+
+def _temps():
+    return sorted(p.name for p in config.CONFIG_DIR.glob(".understeer-rename-*"))
+
+
+def _before_checks(monkeypatch, *actions):
+    """actions[i]() runs right before the i-th check of renaming between
+    its steps (with games to update: V2, then V3; else V3 only)."""
+    real = config._Rename._changed
+    seen = []
+
+    def changed(self, games):
+        index = len(seen)
+        seen.append(index)
+        if index < len(actions) and actions[index] is not None:
+            actions[index]()
+        return real(self, games)
+    monkeypatch.setattr(config._Rename, "_changed", changed)
+
+
+def _write_fails_for(monkeypatch, target, meanwhile=None):
+    """config.write_file fails for target, after meanwhile(); the rest is
+    written as before."""
+    real = config.write_file
+
+    def write_file(path, data):
+        if pathlib.Path(path) == target:
+            if meanwhile is not None:
+                meanwhile()
+            raise OSError(28, "No space left on device")
+        return real(path, data)
+    monkeypatch.setattr(config, "write_file", write_file)
+
+
+def _unlink_fails_for(monkeypatch, wanted, error=None):
+    """Path.unlink fails for the files wanted(path) says; error: what it
+    raises (default: permission denied) or a callable run instead."""
+    real = pathlib.Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        if wanted(self):
+            if callable(error):
+                return error(self)
+            raise OSError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(config.pathlib.Path, "unlink", unlink)
+
+
+def _replace_with(path, content):
+    """Another file (another inode) with content at path, as a program
+    writing it anew would leave it."""
+    other = path.with_name("elsewhere.bin")
+    other.write_bytes(content)
+    os.replace(other, path)
+
+
+def _incomplete(error, new_file, games, old_file, temp_left=None, seen="as_read"):
+    """PresetRenameIncomplete as expected: games what renaming did to
+    games.json, seen what it holds as seen last (games_seen)."""
+    e = error.value
+    return ((e.new_file, e.games, e.games_seen, e.old_file, e.temp_left)
+            == (new_file, games, seen, old_file, temp_left)
+            and e.new_path == config.preset_path("Stage"))
+
+
+def test_rename_keeps_all_but_the_name_and_moves_the_games(games):
+    """P1, P3, P4, P18, P19, P22: only the name changes in the file, only
+    the games using it (as load_games() reads them) in games.json; all
+    else stays, app.json too. The new file has the mode of the temporary
+    file it was made as (0600, E1); no temporary file stays."""
+    old, raw, new, before = _setup(games)
+    assert config.rename_preset(old, "Stage") == new
+    after = _files()
+    assert not old.exists() and after.pop("Stage.json") == _stage_bytes()
+    assert after.pop("settings/games.json") == json.dumps(_moved(GAMES), indent=2).encode()
+    del before["Rally.json"], before["settings/games.json"]
+    assert after == before                          # app.json and all else
+    assert stat.S_IMODE(new.stat().st_mode) == 0o600
+    assert not _temps() and _no_part_files()
+    assert config.get_setting("preset_folders") is None
+    assert [g["preset"] for g in config.load_games()] == ["Stage.json", "Other.json",
+                                                          "Stage.json"]
+
+
+@pytest.mark.parametrize("folder", ["  Beam \n", "x" * 100, 5, None])
+def test_rename_keeps_the_folder_as_it_is_in_the_file(games, folder):
+    """P18: the raw folder stays, not cleaned or added to the folders."""
+    data = dict(RALLY, folder=folder)
+    old, raw, new, before = _setup(games, data=data)
+    config.rename_preset(old, "Stage")
+    assert config.parse_preset(new.read_bytes()) == dict(data, name="Stage")
+    assert config.get_setting("preset_folders") is None
+
+
+@pytest.mark.parametrize("entries", [[], [GAMES[1], "x"], None])
+def test_rename_writes_no_games_file_without_games_using_it(games, monkeypatch, entries):
+    """P2, P5, P36: games.json without a game using the preset (or not
+    there) isn't written, nor made."""
+    old, raw, new, before = _setup(games, entries)
+    written = []
+    real = config.write_file
+    monkeypatch.setattr(config, "write_file",
+                        lambda p, d: written.append(p) or real(p, d))
+    assert config.rename_preset(old, "Stage") == new
+    after = _files()
+    assert not written and after.pop("Stage.json") == _stage_bytes()
+    del before["Rally.json"]
+    assert after == before
+    assert games.exists() == (entries is not None)
+
+
+@pytest.mark.parametrize("content", [
+    b"", b"{nope", b"{}", b'"x"', b"\xff[]", b'[{"game": "a", "game": "b"}]',
+    b"[NaN]", b"[Infinity]", b"[1e400]", b"[" * 100000 + b"]" * 100000])
+def test_rename_stops_on_a_games_file_it_cant_read(games, content):
+    """P6, P29, E4: games.json damaged (also empty), no list, keys twice,
+    NaN, numbers too big, nested too deeply: GamesFileError, nothing
+    changed; a missing one is no error (above)."""
+    old, raw, new, before = _setup(games, entries=None)
+    games.parent.mkdir(parents=True, exist_ok=True)
+    games.write_bytes(content)
+    before = _files()
+    with pytest.raises(config.GamesFileError):
+        config.rename_preset(old, "Stage")
+    assert _files() == before and not _temps()
+
+
+def test_rename_stops_on_a_games_file_that_isnt_a_file(games):
+    """P7: games.json there, but not readable as a file."""
+    old, raw, new, before = _setup(games, entries=None)
+    games.mkdir(parents=True)
+    with pytest.raises(config.GamesFileError):
+        config.rename_preset(old, "Stage")
+    assert _files() == before and games.is_dir() and not _temps()
+
+
+@pytest.mark.parametrize("content", [
+    b"\xff", b'{"name": "Rally", "name": "X", "values": {}}',
+    b'{"name": "Rally", "values": {"FF": NaN}}', b'{"values": {"FF": 1e400}}',
+    b"[" * 100000 + b"]" * 100000, b"[1]"])
+def test_rename_reads_the_preset_strictly(games, content):
+    """P20: a file that can't be read as a preset: ValueError, nothing
+    changed."""
+    old, raw, new, before = _setup(games)
+    old.write_bytes(content)
+    before = _files()
+    with pytest.raises(ValueError):
+        config.rename_preset(old, "Stage")
+    assert _files() == before and not _temps()
+
+
+@pytest.mark.parametrize("error", [RecursionError, ValueError])
+def test_rename_turns_all_into_text_first(games, monkeypatch, error):
+    """P21: the new file can't be written as text: ValueError, before any
+    file is made."""
+    old, raw, new, before = _setup(games)
+
+    def dumps(*args, **kwargs):
+        raise error("made to fail here")
+    with monkeypatch.context() as m:
+        m.setattr(config.json, "dumps", dumps)
+        with pytest.raises(ValueError):
+            config.rename_preset(old, "Stage")
+    assert _files() == before and not _temps()
+
+
+def test_rename_never_writes_over_a_file_there(games, tmp_path, monkeypatch):
+    """P15: a file of the new name, or a symlink pointing nowhere:
+    FileExistsError, both left as they are; also one made right before
+    the link, which never replaces it."""
+    old, raw, new, before = _setup(games)
+    new.write_bytes(b"theirs")
+    with pytest.raises(FileExistsError):
+        config.rename_preset(old, "Stage")
+    assert new.read_bytes() == b"theirs" and old.read_bytes() == raw
+    new.unlink()
+    new.symlink_to(tmp_path / "nowhere")
+    with pytest.raises(FileExistsError):
+        config.rename_preset(old, "Stage")
+    assert new.is_symlink() and not (tmp_path / "nowhere").exists()
+    new.unlink()
+    real = os.link
+
+    def link(src, dst, **kwargs):
+        pathlib.Path(dst).write_bytes(b"made meanwhile")
+        return real(src, dst, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(config.os, "link", link)
+        with pytest.raises(FileExistsError):
+            config.rename_preset(old, "Stage")
+    assert new.read_bytes() == b"made meanwhile" and old.read_bytes() == raw
+    assert not _temps()
+
+
+@pytest.mark.parametrize("error", [OSError(1, "Operation not permitted"),
+                                   OSError(28, "No space left on device")])
+def test_rename_without_hard_links_changes_nothing(games, monkeypatch, error):
+    """P9: the link can't be made (e.g. a file system without hard links):
+    the error, nothing changed, no temporary file, no other way tried."""
+    old, raw, new, before = _setup(games)
+
+    def link(src, dst, **kwargs):
+        raise error
+    with monkeypatch.context() as m:
+        m.setattr(config.os, "link", link)
+        with pytest.raises(OSError) as e:
+            config.rename_preset(old, "Stage")
+    assert e.value is error and not isinstance(e.value, config.PresetRenameIncomplete)
+    assert _files() == before and not _temps()
+
+
+def _write_fails_for_temp(m, made):
+    """os.write fails for the temporary file of renaming (its descriptor
+    recorded in made), and only for it."""
+    real_mkstemp, real_write = config.tempfile.mkstemp, os.write
+
+    def mkstemp(**kwargs):
+        fd, name = real_mkstemp(**kwargs)
+        made.append((fd, name, kwargs))
+        return fd, name
+
+    def write(fd, data):
+        if made and fd == made[-1][0]:
+            raise OSError(28, "No space left on device")
+        return real_write(fd, data)
+    m.setattr(config.tempfile, "mkstemp", mkstemp)
+    m.setattr(config.os, "write", write)
+
+
+def test_rename_cleans_up_the_temporary_file_of_a_failed_write(games, monkeypatch):
+    """P8, P22: writing the temporary file fails: the error, it is gone,
+    nothing changed. It was made in the folder of the presets, with a
+    name no preset has."""
+    old, raw, new, before = _setup(games)
+    made = []
+    with monkeypatch.context() as m:
+        _write_fails_for_temp(m, made)
+        with pytest.raises(OSError) as e:
+            config.rename_preset(old, "Stage")
+    assert e.value.errno == 28 and not isinstance(e.value, config.PresetRenameIncomplete)
+    assert made[0][2] == {"dir": config.CONFIG_DIR, "prefix": ".understeer-rename-",
+                          "suffix": ".tmp"}
+    assert not made[0][1].endswith(".json")
+    assert _files() == before and not _temps()
+
+
+def test_rename_tells_a_temporary_file_it_couldnt_remove(games, monkeypatch):
+    """Writing the temporary file fails and it can't be removed: not
+    "nothing changed", but PresetRenameIncomplete with the file left."""
+    old, raw, new, before = _setup(games)
+    made = []
+    with monkeypatch.context() as m:
+        _write_fails_for_temp(m, made)
+        _unlink_fails_for(m, lambda p: p.name.startswith(".understeer-rename-"))
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
+    temp = pathlib.Path(made[0][1])
+    assert _incomplete(e, "none", "unchanged", "kept", temp) and not e.value.undone
+    assert "No space left" in e.value.reason
+    after = _files()
+    assert after.pop(temp.name) == b"" and after == before
+
+
+def test_rename_leaves_a_foreign_temporary_file_alone(games, monkeypatch):
+    """P23: files of others are never touched, also one of the same kind
+    of name; and the temporary file replaced by another program before
+    it is removed stays as that one."""
+    old, raw, new, before = _setup(games)
+    for name in ("Stage.json.part", "Rally.json.part", ".understeer-rename-theirs.tmp"):
+        (config.CONFIG_DIR / name).write_bytes(b"theirs")
+    config.rename_preset(old, "Stage")
+    after = _files()
+    assert all(after[n] == b"theirs" for n in ("Stage.json.part", "Rally.json.part",
+                                                ".understeer-rename-theirs.tmp"))
+    # The temporary file replaced, then the link fails: theirs stays
+    old, raw = _preset_file("Rally")
+    new.unlink()
+    swapped = []
+
+    def link(src, dst, **kwargs):
+        _replace_with(pathlib.Path(src), b"another program's")
+        swapped.append(pathlib.Path(src))
+        raise OSError(1, "Operation not permitted")
+    with monkeypatch.context() as m:
+        m.setattr(config.os, "link", link)
+        with pytest.raises(OSError):
+            config.rename_preset(old, "Stage")
+    assert swapped[0].read_bytes() == b"another program's"
+    assert old.read_bytes() == raw and not new.exists()
+
+
+def test_rename_stops_if_the_temporary_file_stays(games, monkeypatch):
+    """P24, E3: linked, but the temporary file can't be removed: nothing
+    more is done; the new file is taken away again (all as before), the
+    temporary file told as left."""
+    old, raw, new, before = _setup(games)
+    with monkeypatch.context() as m:
+        _unlink_fails_for(m, lambda p: p.name.startswith(".understeer-rename-"))
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
+    temp = e.value.temp_left
+    assert _incomplete(e, "removed", "unchanged", "kept", temp) and not e.value.undone
+    assert temp is not None and temp.read_bytes() == _stage_bytes()
+    after = _files()
+    assert after.pop(temp.name) == _stage_bytes() and after == before
+
+
+def test_rename_takes_back_the_new_file_if_games_cant_be_written(games, monkeypatch):
+    """P10, P35: games.json can't be written: the new file is taken away
+    again, all is as before (undone)."""
+    old, raw, new, before = _setup(games)
+    _write_fails_for(monkeypatch, games)
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "removed", "unchanged", "kept") and e.value.undone
+    assert _files() == before and not _temps()
+
+
+@pytest.mark.parametrize("meanwhile, old_file", [
+    (lambda old: old.unlink(), "gone"),
+    (lambda old: old.write_bytes(b'{"name": "Rally", "values": {"FF": 1}}'), "changed"),
+    (lambda old: (old.unlink(), old.mkdir()), "unknown")])
+def test_rename_keeps_the_new_file_unless_the_old_one_is_as_read(
+        games, monkeypatch, meanwhile, old_file):
+    """K1: games.json can't be written, and meanwhile the old file was
+    removed, changed or can't be read: the new file isn't taken away
+    (it may be the only copy left), whatever games.json is."""
+    old, raw, new, before = _setup(games)
+    _write_fails_for(monkeypatch, games, lambda: meanwhile(old))
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "unchanged", old_file) and not e.value.undone
+    assert new.read_bytes() == _stage_bytes() and e.value.notes
+    assert games.read_bytes() == before["settings/games.json"] and not _temps()
+
+
+@pytest.mark.parametrize("meanwhile, new_file", [
+    (lambda new: _replace_with(new, _stage_bytes()), "other"),
+    (lambda new: new.write_bytes(b"changed"), "other"),
+    (lambda new: new.unlink(), "gone")])
+def test_rename_takes_away_only_the_file_it_made(games, monkeypatch, meanwhile, new_file):
+    """P11, K2: games.json can't be written and the new file was replaced
+    (also by the same bytes), changed or removed meanwhile: it isn't
+    taken away (nor anything else), and isn't told as taken away."""
+    old, raw, new, before = _setup(games)
+    _write_fails_for(monkeypatch, games, lambda: meanwhile(new))
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, new_file, "unchanged", "kept") and not e.value.undone
+    after = _files()
+    assert after.pop("Stage.json", None) == (None if new_file == "gone" else
+                                             new.read_bytes())
+    assert after == before and old.read_bytes() == raw
+
+
+def test_rename_tells_a_new_file_it_couldnt_take_away(games, monkeypatch):
+    """P11, K2, E6: taking the new file away fails: told as there, the
+    first error kept, the failed step noted."""
+    old, raw, new, before = _setup(games)
+    _write_fails_for(monkeypatch, games)
+    _unlink_fails_for(monkeypatch, lambda p: p == new)
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "unchanged", "kept") and not e.value.undone
+    assert "No space left" in e.value.reason and "Permission denied" in e.value.notes[0]
+    assert new.read_bytes() == _stage_bytes() and old.read_bytes() == raw
+
+
+def test_rename_keeps_the_new_file_a_game_uses(games, monkeypatch):
+    """P33: games.json can't be written, but a game used the new file name
+    already: the new file isn't taken away."""
+    entries = GAMES + [{"game": "steam:9", "preset": "Stage.json"}]
+    old, raw, new, before = _setup(games, entries)
+    _write_fails_for(monkeypatch, games)
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "unchanged", "kept")
+    assert new.read_bytes() == _stage_bytes()
+    assert games.read_bytes() == before["settings/games.json"]
+
+
+def test_rename_keeps_the_new_file_if_games_cant_be_told(games, monkeypatch):
+    """P34, K2: games.json can't be written, and then can't be read: the
+    new file stays, the games aren't told as unchanged."""
+    old, raw, new, before = _setup(games)
+    _write_fails_for(monkeypatch, games, lambda: (games.unlink(), games.mkdir()))
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "unchanged", "kept", seen="unreadable")
+    assert not e.value.undone and not e.value.games_as_expected
+    assert new.read_bytes() == _stage_bytes() and old.read_bytes() == raw
+
+
+def test_rename_stops_if_the_old_file_cant_be_removed(games, monkeypatch):
+    """P12: all done but removing the old file: both stay, the games use
+    the new one."""
+    old, raw, new, before = _setup(games)
+    _unlink_fails_for(monkeypatch, lambda p: p == old)
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "updated", "kept", seen="as_written")
+    assert old.read_bytes() == raw and new.read_bytes() == _stage_bytes()
+    assert games.read_bytes() == json.dumps(_moved(GAMES), indent=2).encode()
+
+
+def test_rename_never_tells_an_old_file_gone_meanwhile_as_renamed(games, monkeypatch):
+    """B6: the old file gone right before it is removed: not renamed as
+    asked, the old file isn't made again."""
+    old, raw, new, before = _setup(games)
+
+    def gone_meanwhile(path):
+        os.unlink(path)
+        raise FileNotFoundError(2, "No such file or directory")
+    _unlink_fails_for(monkeypatch, lambda p: p == old, gone_meanwhile)
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "updated", "gone", seen="as_written")
+    assert not old.exists() and new.read_bytes() == _stage_bytes()
+
+
+def test_rename_stops_if_the_old_file_changes_at_the_end(games, monkeypatch):
+    """P13: the old file changed before it is removed (V3): it stays with
+    what was written into it."""
+    old, raw, new, before = _setup(games)
+    theirs = b'{"name": "Rally", "values": {"FF": 2}}'
+    _before_checks(monkeypatch, None, lambda: old.write_bytes(theirs))
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "updated", "changed", seen="as_written")
+    assert old.read_bytes() == theirs and new.read_bytes() == _stage_bytes()
+
+
+def test_rename_stops_if_games_change_before_written(games, monkeypatch):
+    """P14: games.json changed before it is written (V2): not written
+    over; the new file stays, as games.json isn't as it was."""
+    old, raw, new, before = _setup(games)
+    theirs = json.dumps(GAMES + [{"game": "steam:7", "preset": "Rally.json"}]).encode()
+    _before_checks(monkeypatch, lambda: games.write_bytes(theirs))
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "unchanged", "kept", seen="other")
+    assert not e.value.games_as_expected
+    assert games.read_bytes() == theirs and old.read_bytes() == raw
+    assert new.read_bytes() == _stage_bytes()
+
+
+def test_rename_stops_if_the_new_file_is_gone_before_games(games, monkeypatch):
+    """P25: the new file removed before games.json is written: nothing
+    more is done or removed; told as gone, not as taken away."""
+    old, raw, new, before = _setup(games)
+    _before_checks(monkeypatch, lambda: new.unlink())
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "gone", "unchanged", "kept") and not e.value.undone
+    assert _files() == before
+
+
+@pytest.mark.parametrize("meanwhile", [
+    lambda new, old: new.write_bytes(b"changed"),
+    lambda new, old: _replace_with(new, _stage_bytes()),
+    lambda new, old: (new.unlink(), new.symlink_to(old)),
+    lambda new, old: (new.unlink(), new.mkdir())])
+def test_rename_stops_if_the_new_file_changes_at_the_end(games, monkeypatch, meanwhile):
+    """P26, K3: the new file changed, replaced (also by a file with the
+    same bytes, a symlink or something that isn't a file) before the old
+    one is removed: the old one stays."""
+    old, raw, new, before = _setup(games)
+    _before_checks(monkeypatch, None, lambda: meanwhile(new, old))
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "other", "updated", "kept", seen="as_written")
+    assert old.read_bytes() == raw and os.path.lexists(new)
+
+
+def test_rename_stops_if_the_old_file_changes_before_starting(games, monkeypatch):
+    """P27: the old file changed after it was read, before any file is
+    made (V0): PresetConflict, nothing made."""
+    old, raw, new, before = _setup(games)
+    real = config._retarget
+
+    def retarget(*args):
+        old.write_bytes(raw + b" ")
+        return real(*args)
+    monkeypatch.setattr(config, "_retarget", retarget)
+    with pytest.raises(config.PresetConflict):
+        config.rename_preset(old, "Stage")
+    assert not os.path.lexists(new) and old.read_bytes() == raw + b" " and not _temps()
+
+
+def test_rename_keeps_the_only_copy_if_the_old_file_is_gone(games, monkeypatch):
+    """P28, B6: the old file gone after the new one was made: the new one
+    isn't taken away; games.json isn't written."""
+    old, raw, new, before = _setup(games)
+    _before_checks(monkeypatch, lambda: old.unlink())
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "unchanged", "gone")
+    assert new.read_bytes() == _stage_bytes()
+    assert games.read_bytes() == before["settings/games.json"]
+
+
+@pytest.mark.parametrize("entries", [None, [GAMES[1]]])
+def test_rename_keeps_the_old_file_if_games_change_without_using_it(
+        games, monkeypatch, entries):
+    """P30, P31: no game used the preset (or no games.json), but one does
+    before the old file is removed (V3): it stays, games.json as written
+    by the other program."""
+    old, raw, new, before = _setup(games, entries)
+    theirs = json.dumps([{"game": "steam:8", "preset": "Rally.json"}]).encode()
+    _before_checks(monkeypatch, lambda: (games.parent.mkdir(exist_ok=True),
+                                         games.write_bytes(theirs)))
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "unchanged", "kept", seen="other")
+    assert not e.value.games_as_expected
+    assert old.read_bytes() == raw and games.read_bytes() == theirs
+
+
+def test_rename_keeps_the_old_file_if_games_change_after_written(games, monkeypatch):
+    """P32, K2: games.json changed after it was written: the old file
+    stays; the games aren't told as updated any more."""
+    old, raw, new, before = _setup(games)
+    theirs = b"[]"
+    _before_checks(monkeypatch, None, lambda: games.write_bytes(theirs))
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "updated", "kept", seen="other")
+    assert not e.value.games_as_expected
+    assert old.read_bytes() == raw and games.read_bytes() == theirs
+
+
+def test_rename_in_the_same_file(games):
+    """P16, P17, P38: a name only spelled otherwise in the file name
+    ("A/B" for A_B.json) writes the file again with the new name only,
+    without games.json (a folder here: read, it would stop renaming); the
+    same name writes nothing."""
+    data = dict(RALLY, name="A_B")
+    path, raw = _preset_file("A_B", data)
+    games.mkdir(parents=True)
+    config.set_setting("language", "de")
+    before = _files()
+    assert config.rename_preset(path, "A/B") == path
+    after = _files()
+    assert after.pop("A_B.json") == json.dumps(dict(data, name="A/B"), indent=2).encode()
+    del before["A_B.json"]
+    assert after == before and not _temps()
+
+
+def test_rename_to_the_same_name_writes_nothing(games, monkeypatch):
+    """P17, P38: nothing to change: nothing written, linked or made."""
+    old, raw, new, before = _setup(games)
+    called = []
+    with monkeypatch.context() as m:
+        m.setattr(config, "write_file", lambda *a: called.append(a))
+        m.setattr(config.os, "link", lambda *a, **k: called.append(a))
+        m.setattr(config.tempfile, "mkstemp", lambda **k: called.append(k))
+        assert config.rename_preset(old, "Rally") == old
+    assert not called and _files() == before
+
+
+def test_rename_in_the_same_file_changed_meanwhile(games, monkeypatch):
+    """P37: the file changed after it was read: PresetConflict, left as
+    it is."""
+    data = dict(RALLY, name="A_B")
+    path, raw = _preset_file("A_B", data)
+    real = config._preset_text
+
+    def preset_text(*args):
+        path.write_bytes(raw + b" ")
+        return real(*args)
+    monkeypatch.setattr(config, "_preset_text", preset_text)
+    with pytest.raises(config.PresetConflict):
+        config.rename_preset(path, "A/B")
+    assert path.read_bytes() == raw + b" "
+
+
+def test_target_check_opens_without_following_or_blocking(home, monkeypatch):
+    """K3: the new file is checked through one descriptor, opened without
+    following a symlink and without blocking (a FIFO put there); a FIFO
+    or a folder there isn't the file made."""
+    config.CONFIG_DIR.mkdir(parents=True)
+    path = config.CONFIG_DIR / "Stage.json"
+    path.write_bytes(b"made")
+    st = path.stat()
+    ident = (st.st_dev, st.st_ino)
+    real = os.open
+    flags_seen = []
+
+    def open_(p, flags, *args, **kwargs):
+        if pathlib.Path(p) == path:
+            flags_seen.append(flags)
+            if not flags & os.O_NONBLOCK:
+                raise AssertionError("opened so that a FIFO would block")
+        return real(p, flags, *args, **kwargs)
+    monkeypatch.setattr(config.os, "open", open_)
+    assert config._target_state(path, ident, b"made") == "ours"
+    assert config._target_state(path, ident, b"other") == "other"
+    assert flags_seen and all(f & os.O_NOFOLLOW and f & os.O_NONBLOCK
+                              for f in flags_seen)
+    path.unlink()
+    assert config._target_state(path, ident, b"made") == "gone"
+    os.mkfifo(path)
+    assert config._target_state(path, ident, b"made") == "other"
+    folder = config.CONFIG_DIR / "Folder.json"
+    folder.mkdir()
+    assert config._target_state(folder, ident, b"made") == "other"
+
+
+# -- renaming, 10.4c.2: games.json as done and as seen, .part, file steps ---------
+@pytest.mark.parametrize("entries, meanwhile, seen", [
+    (None, None, "as_read"),                            # not there, still not
+    (None, "make", "other"),                            # not there, made then
+    (GAMES, "remove", "missing"),                       # there, removed then
+    (GAMES, "unreadable", "unreadable")])               # there, can't be read
+def test_rename_tells_what_games_json_holds_apart_from_what_it_did(
+        games, monkeypatch, entries, meanwhile, seen):
+    """games_seen is looked at whatever renaming did to games.json: here
+    nothing (games "unchanged"); the old file gone before the last check
+    stops it there. Only a games.json not there before and still not is
+    as expected."""
+    old, raw, new, before = _setup(games, entries)
+
+    def change():
+        old.unlink()
+        if meanwhile == "make":
+            games.write_bytes(b"[]")
+        elif meanwhile == "remove":
+            games.unlink()
+        elif meanwhile == "unreadable":
+            games.unlink()
+            games.mkdir()
+    _before_checks(monkeypatch, change)
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "unchanged", "gone", seen=seen)
+    assert e.value.games_as_expected == (seen == "as_read")
+    assert new.read_bytes() == _stage_bytes() and not e.value.undone
+
+
+def test_rename_stops_if_the_temporary_file_was_replaced_before_the_link(
+        games, monkeypatch):
+    """The temporary file replaced by another program, then linked to the
+    new name: not the file made (V1); neither it nor the old file is
+    removed, games.json isn't written."""
+    old, raw, new, before = _setup(games)
+    real = os.link
+    swapped = []
+
+    def link(src, dst, **kwargs):
+        _replace_with(pathlib.Path(src), b"another program's")
+        swapped.append(pathlib.Path(src))
+        return real(src, dst, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(config.os, "link", link)
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
+    assert _incomplete(e, "other", "unchanged", "kept") and not e.value.undone
+    after = _files()
+    assert after.pop("Stage.json") == b"another program's"
+    assert after.pop(swapped[0].name) == b"another program's"
+    assert after == before
+
+
+def test_rename_stops_if_games_change_before_starting(games, monkeypatch):
+    """games.json changed after it was read, before any file is made
+    (V0): PresetConflict, nothing made, theirs kept; not told as a change
+    of the preset file itself."""
+    old, raw, new, before = _setup(games)
+    theirs = b"[]"
+    real = config._retarget
+
+    def retarget(*args):
+        games.write_bytes(theirs)
+        return real(*args)
+    monkeypatch.setattr(config, "_retarget", retarget)
+    with pytest.raises(config.PresetConflict) as e:
+        config.rename_preset(old, "Stage")
+    assert not getattr(e.value, "preset_changed", False)
+    assert not os.path.lexists(new) and old.read_bytes() == raw
+    assert games.read_bytes() == theirs and not _temps()
+
+
+def test_rename_tells_a_change_of_the_preset_file_as_such(games, monkeypatch):
+    """PresetConflict for the preset file itself says so (preset_changed),
+    for the UI not to go on with what was known of it."""
+    old, raw, new, before = _setup(games)
+    real = config._retarget
+
+    def retarget(*args):
+        old.write_bytes(raw + b" ")
+        return real(*args)
+    monkeypatch.setattr(config, "_retarget", retarget)
+    with pytest.raises(config.PresetConflict) as e:
+        config.rename_preset(old, "Stage")
+    assert e.value.preset_changed is True
+
+
+def test_rename_isnt_undone_with_a_part_file_left(games, monkeypatch):
+    """Writing games.json fails and leaves games.json.part (it wasn't
+    there): the new file is taken away again, but renaming isn't told as
+    undone; the .part file is told as left, and not removed here."""
+    old, raw, new, before = _setup(games)
+    part = games.with_name("games.json.part")
+    _write_fails_for(monkeypatch, games, lambda: part.write_bytes(b"half"))
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "removed", "unchanged", "kept")
+    assert e.value.part_left == part and not e.value.part_unsure
+    assert not e.value.undone and part.read_bytes() == b"half"
+    after = _files()
+    assert after.pop("settings/games.json.part") == b"half" and after == before
+
+
+def test_rename_isnt_undone_with_a_part_file_there_before(games, monkeypatch):
+    """A games.json.part was there before writing games.json failed: not
+    known to be ours, nor as it was: not told as left by renaming, nor
+    as undone; it isn't removed here."""
+    old, raw, new, before = _setup(games)
+    part = games.with_name("games.json.part")
+    part.write_bytes(b"theirs")
+    _write_fails_for(monkeypatch, games)
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "removed", "unchanged", "kept")
+    assert e.value.part_left is None and e.value.part_unsure
+    assert not e.value.undone and part.read_bytes() == b"theirs"
+
+
+def test_rename_tells_the_first_error_of_writing_games(games, monkeypatch):
+    """write_file() fails, then fails to clean up after it: the first
+    error is told as the cause, the second noted."""
+    old, raw, new, before = _setup(games)
+    real = config.write_file
+
+    def write_file(path, data):
+        if pathlib.Path(path) == games:
+            try:
+                raise OSError(28, "No space left on device")
+            except OSError:
+                raise OSError(13, "Permission denied")  # in the context of it
+        return real(path, data)
+    monkeypatch.setattr(config, "write_file", write_file)
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert "No space left" in e.value.reason
+    assert any("Permission denied" in n for n in e.value.notes)
+    assert old.read_bytes() == raw
+
+
+def _on_our_fd(m, name, action):
+    """os.<name> does action(real, fd, *args) once, for the descriptor of
+    the temporary file of renaming only; else as before."""
+    real_mkstemp, real = config.tempfile.mkstemp, getattr(os, name)
+    ours = []
+
+    def mkstemp(**kwargs):
+        fd, temp = real_mkstemp(**kwargs)
+        ours[:] = [fd, temp]
+        return fd, temp
+
+    def stand_in(fd, *args):
+        if ours and fd == ours[0]:
+            ours[0] = None                  # once
+            return action(real, fd, *args)
+        return real(fd, *args)
+    m.setattr(config.tempfile, "mkstemp", mkstemp)
+    m.setattr(config.os, name, stand_in)
+    return ours
+
+
+def test_rename_stops_if_writing_makes_no_progress(games, monkeypatch):
+    """os.write writes nothing (returns 0): an error, not a loop for ever;
+    the temporary file removed, nothing changed."""
+    old, raw, new, before = _setup(games)
+    with monkeypatch.context() as m:
+        _on_our_fd(m, "write", lambda real, fd, data: 0)
+        with pytest.raises(OSError) as e:
+            config.rename_preset(old, "Stage")
+    assert not isinstance(e.value, config.PresetRenameIncomplete)
+    assert "no progress" in str(e.value)
+    assert _files() == before and not _temps()
+
+
+def test_rename_leaves_a_temporary_file_it_cant_tell_as_its_own(games, monkeypatch):
+    """fstat of the temporary file fails: it can't be told as the one made
+    later, so it isn't removed; told as left, with the first error."""
+    old, raw, new, before = _setup(games)
+
+    def fstat(real, fd):
+        raise OSError(5, "Input/output error")
+    with monkeypatch.context() as m:
+        ours = _on_our_fd(m, "fstat", fstat)
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
+    temp = pathlib.Path(ours[1])
+    assert _incomplete(e, "none", "unchanged", "kept", temp) and not e.value.undone
+    assert "Input/output error" in e.value.reason
+    after = _files()
+    assert after.pop(temp.name) == b"" and after == before
+
+
+def test_rename_stops_if_closing_the_temporary_file_fails(games, monkeypatch):
+    """Closing the temporary file fails (it is closed all the same): the
+    error, no link, the temporary file removed, nothing changed."""
+    old, raw, new, before = _setup(games)
+
+    def close(real, fd):
+        real(fd)
+        raise OSError(5, "Input/output error")
+    with monkeypatch.context() as m:
+        _on_our_fd(m, "close", close)
+        with pytest.raises(OSError) as e:
+            config.rename_preset(old, "Stage")
+    assert e.value.errno == 5 and not isinstance(e.value, config.PresetRenameIncomplete)
+    assert _files() == before and not _temps()
+
+
+def test_rename_doesnt_take_away_a_file_that_isnt_the_one_made(games, monkeypatch):
+    """Right before taking the new file away again it isn't the file made
+    by its path any more (_still_at()): it stays, told as noted."""
+    old, raw, new, before = _setup(games)
+    _write_fails_for(monkeypatch, games)
+    monkeypatch.setattr(config, "_still_at", lambda path, ident: False)
+    with pytest.raises(config.PresetRenameIncomplete) as e:
+        config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "unchanged", "kept") and not e.value.undone
+    assert any("isn't the file made" in n for n in e.value.notes)
+    assert new.read_bytes() == _stage_bytes() and old.read_bytes() == raw
+
+
+def test_rename_in_the_same_file_that_cant_be_written(games, monkeypatch):
+    """The same file written again fails: the error, the file as it was."""
+    data = dict(RALLY, name="A_B")
+    path, raw = _preset_file("A_B", data)
+    _write_fails_for(monkeypatch, path)
+    with pytest.raises(OSError):
+        config.rename_preset(path, "A/B")
+    assert path.read_bytes() == raw and not _temps()
