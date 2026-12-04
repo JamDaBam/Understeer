@@ -762,9 +762,16 @@ def test_rename_writes_no_games_file_without_games_using_it(games, monkeypatch, 
     assert games.exists() == (entries is not None)
 
 
+# A game using Rally.json beside lists 65 levels deep (with the list of games)
+DEEP_BESIDE_A_GAME = (b'[{"game": "steam:1", "preset": "Rally.json"}, '
+                      + b"[" * 64 + b"]" * 64 + b"]")
+
+
 @pytest.mark.parametrize("content", [
     b"", b"{nope", b"{}", b'"x"', b"\xff[]", b'[{"game": "a", "game": "b"}]',
-    b"[NaN]", b"[Infinity]", b"[1e400]", b"[" * 100000 + b"]" * 100000])
+    b"[NaN]", b"[Infinity]", b"[1e400]",
+    pytest.param(b"[" * 100000 + b"]" * 100000, id="nested-100000"),
+    pytest.param(DEEP_BESIDE_A_GAME, id="too-deep-beside-a-game")])
 def test_rename_stops_on_a_games_file_it_cant_read(games, content):
     """P6, P29, E4: games.json damaged (also empty), no list, keys twice,
     NaN, numbers too big, nested too deeply: GamesFileError, nothing
@@ -776,6 +783,166 @@ def test_rename_stops_on_a_games_file_it_cant_read(games, content):
     with pytest.raises(config.GamesFileError):
         config.rename_preset(old, "Stage")
     assert _files() == before and not _temps()
+
+
+# -- how deep games.json may be nested (MAX_GAMES_DEPTH) ------------------------
+# The depth is counted before json.loads() reads the text, so the result is
+# the same on every Python: where json.loads() gives up depends on the stack.
+
+def _loads_spy(monkeypatch, refused_texts=()):
+    """json.loads, as config uses it, watched: (the lengths of the texts it
+    read, the lengths of those it was given but must not read). A text of
+    refused_texts, or one too long to be plainly harmless, fails the test
+    right away without being read: never parsed while nested too deeply."""
+    real = json.loads
+    seen, refused = [], []
+
+    def loads(text, *args, **kwargs):
+        if len(text) > 10000 or any(text == t for t in refused_texts):
+            refused.append(len(text))
+            raise AssertionError(f"json.loads was given a text it must not "
+                                 f"read ({len(text)} characters)")
+        seen.append(len(text))
+        return real(text, *args, **kwargs)
+    monkeypatch.setattr(config.json, "loads", loads)
+    return seen, refused
+
+
+def _nest(value, times):
+    """value in times lists, each in the next."""
+    for _ in range(times):
+        value = [value]
+    return value
+
+
+def _nested(depth, kind):
+    """A list of games (depth 1) holding lists, objects or both in turns,
+    depth levels in all; built as data, not counted."""
+    value = 1
+    for level in range(depth - 1, 0, -1):      # the innermost first
+        if kind == "objects" or (kind == "mixed" and level % 2 == 0):
+            value = {"a": value}
+        else:
+            value = [value]
+    return [value]
+
+
+@pytest.mark.parametrize("kind", ["lists", "objects", "mixed"])
+@pytest.mark.parametrize("depth", [63, 64, 65])
+def test_games_file_nesting_limit(monkeypatch, kind, depth):
+    """Up to 64 levels (the list of games counted) are read as they are;
+    65 are refused before json.loads() is given them."""
+    value = _nested(depth, kind)
+    text = json.dumps(value)
+    assert text.count("[") + text.count("{") == depth     # built as meant
+    seen, refused = _loads_spy(monkeypatch, [text] if depth > 64 else [])
+    if depth <= 64:
+        assert config._games_parse(text.encode()) == value
+        assert seen == [len(text)]
+    else:
+        with pytest.raises(config.GamesFileError, match="nested too deeply"):
+            config._games_parse(text.encode())
+        assert seen == []
+    assert not refused
+
+
+@pytest.mark.parametrize("fragment, levels, inner", [
+    ('["' + "[{" * 100 + '", "]}"]', 1, ["[{" * 100, "]}"]),
+    ('[{"' + "[{" * 100 + '": 1, "]": "}"}]', 2, [{"[{" * 100: 1, "]": "}"}]),
+    (r'["a\"[[[\"b", "\"{"]', 1, ['a"[[["b', '"{']),
+    (r'["\\", "\\\"[[", "x\\\\", "\\\\\"]"]', 1, ["\\", '\\"[[', "x\\\\", '\\\\"]']),
+    ('["' + chr(92) + "u005b" + chr(92) + "u007b" + chr(92) + "u0022" + chr(92)
+     + "u005c" + '", "' + chr(92) + "u00e4" + chr(92) + "u005d" + '"]',
+     1, ['[{"\\', "ä]"]),
+], ids=["in-values", "in-keys", "escaped-quotes", "backslashes", "unicode-escapes"])
+def test_games_file_brackets_in_strings_dont_count(monkeypatch, fragment, levels, inner):
+    """fragment (levels deep, its strings full of brackets) in lists up to
+    64 levels: read, each string as it was written."""
+    outer = 64 - levels
+    text = "[" * outer + fragment + "]" * outer
+    seen, refused = _loads_spy(monkeypatch)
+    assert config._games_parse(text.encode()) == _nest(inner, outer)
+    assert seen == [len(text)] and not refused
+
+
+@pytest.mark.parametrize("string, value", [
+    (r'"a\\\\"', "a\\\\"),          # backslashes in pairs, then the end
+    (r'"a\"b"', 'a"b'),             # a quote escaped, then the end
+    ('"' + chr(92) + "u0022" + '"', '"'),   # a quote as the JSON escape u0022
+], ids=["even-backslashes", "escaped-quote", "unicode-quote"])
+def test_games_file_nesting_after_a_string_still_counts(monkeypatch, string, value):
+    """After a string that ended, the lists count again: 64 levels in all
+    are read, 65 refused (both JSON but for the depth)."""
+    def text(lists):
+        return "[" + string + ", " + "[" * lists + "]" * lists + "]"
+    seen, refused = _loads_spy(monkeypatch, [text(64)])
+    assert config._games_parse(text(63).encode()) == [value, _nest([], 62)]
+    with pytest.raises(config.GamesFileError, match="nested too deeply"):
+        config._games_parse(text(64).encode())
+    assert seen == [len(text(63))] and not refused
+
+
+@pytest.mark.parametrize("text, error", [
+    ("]" * 10 + "[" * 100000, "nested too deeply"),
+    ("[}" + "[" * 100000 + "]" * 100000, "nested too deeply"),
+    (r'["\x", ' + "[" * 64 + "]" * 64 + "]", "nested too deeply"),
+    ('["' + "[{" * 100, "can't be read"),
+    ("[" * 10, "can't be read"),
+], ids=["closed-too-often", "wrong-pairs", "bad-escape", "open-string", "open-lists"])
+def test_games_file_broken_json_hides_no_nesting(monkeypatch, text, error):
+    """Broken JSON is refused: nested too deeply (also after brackets closed
+    too often or wrongly paired, or a bad escape) before json.loads() is
+    given it; else by json.loads() itself, as before."""
+    deep = error == "nested too deeply"
+    seen, refused = _loads_spy(monkeypatch, [text] if deep else [])
+    with pytest.raises(config.GamesFileError, match=error):
+        config._games_parse(text.encode())
+    assert seen == ([] if deep else [len(text)]) and not refused
+
+
+def test_games_file_recursion_error_is_still_a_games_file_error(monkeypatch):
+    """Where json.loads() gives up with RecursionError within the limit,
+    it is still a GamesFileError."""
+    def too_deep(*args, **kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+    monkeypatch.setattr(config.json, "loads", too_deep)
+    with pytest.raises(config.GamesFileError, match="nested too deeply"):
+        config._games_parse(b'[{"game": "steam:1"}]')
+
+
+@pytest.mark.parametrize("content", [
+    pytest.param(b"[" * 100000 + b"]" * 100000, id="nested-100000"),
+    pytest.param(DEEP_BESIDE_A_GAME, id="too-deep-beside-a-game")])
+def test_rename_never_gives_json_a_games_file_nested_too_deeply(games, monkeypatch,
+                                                                content):
+    """E4: games.json nested too deeply never reaches json.loads(); the
+    preset is still read with it. GamesFileError, nothing changed."""
+    old, raw, new, before = _setup(games, entries=None)
+    games.parent.mkdir(parents=True, exist_ok=True)
+    games.write_bytes(content)
+    before = _files()
+    seen, refused = _loads_spy(monkeypatch, [content.decode()])
+    with pytest.raises(config.GamesFileError, match="nested too deeply"):
+        config.rename_preset(old, "Stage")
+    assert seen and not refused             # the preset only
+    assert _files() == before and not _temps()
+
+
+@pytest.mark.parametrize("used", [True, False], ids=["a-game-uses-it", "no-game-uses-it"])
+def test_rename_reads_a_games_file_nested_up_to_the_limit(games, used):
+    """games.json 64 levels deep is no error: the game using the preset
+    uses the new file, the deep entry stays; without one, games.json
+    stays as it is, byte for byte."""
+    entries = [GAMES[0] if used else GAMES[1], _nest([], 62)]  # 63 lists in it
+    old, raw, new, before = _setup(games, entries)
+    games_raw = games.read_bytes()
+    assert games_raw.count(b"[") == 64                  # no brackets in strings
+    assert config.rename_preset(old, "Stage") == new
+    if used:
+        assert json.loads(games.read_bytes()) == _moved(entries)
+    else:
+        assert games.read_bytes() == games_raw
+    assert not old.exists() and new.read_bytes() == _stage_bytes()
 
 
 def test_rename_stops_on_a_games_file_that_isnt_a_file(games):

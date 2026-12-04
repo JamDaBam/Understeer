@@ -678,16 +678,55 @@ def _snapshot(path):
         return _UNKNOWN
 
 
+MAX_GAMES_DEPTH = 64    # lists and objects in each other in games.json
+
+
+def _nested_deeper(text, limit):
+    """Whether the JSON text nests lists and objects deeper than limit:
+    the outermost one is at depth 1, each one in it a level deeper.
+    Brackets in strings don't count. One pass, no recursion; stops at the
+    first bracket too deep. No check of the syntax: json.loads() does
+    that (broken text within the limit is left to it)."""
+    depth = 0
+    in_string = escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False         # any escaped character: \" \\ \u...
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == "[" or ch == "{":
+            depth += 1
+            if depth > limit:
+                return True
+        elif ch == "]" or ch == "}":
+            depth = max(depth - 1, 0)   # closing too many hides no depth
+    return False
+
+
 def _games_parse(raw):
     """The list games.json holds, from its bytes, read strictly as
     parse_preset() reads a preset: b"" or anything else that isn't a list
-    raises GamesFileError."""
+    raises GamesFileError. Lists and objects nested deeper than
+    MAX_GAMES_DEPTH are refused before json.loads() reads them, the same
+    on every Python (where it gives up depends on the stack)."""
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates,
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise GamesFileError(f"{GAMES_FILE.name} can't be read: {e}") from None
+    # Not in the try below: GamesFileError is a ValueError
+    if _nested_deeper(text, MAX_GAMES_DEPTH):
+        raise GamesFileError(f"{GAMES_FILE.name} is nested too deeply")
+    try:
+        data = json.loads(text, object_pairs_hook=_no_duplicates,
                           parse_constant=_no_constant, parse_float=_finite)
     except RecursionError:
         raise GamesFileError(f"{GAMES_FILE.name} is nested too deeply") from None
-    except ValueError as e:     # also JSONDecodeError, UnicodeDecodeError
+    except ValueError as e:     # also JSONDecodeError
         raise GamesFileError(f"{GAMES_FILE.name} can't be read: {e}") from None
     if not isinstance(data, list):
         raise GamesFileError(f"{GAMES_FILE.name} holds no list of games")
