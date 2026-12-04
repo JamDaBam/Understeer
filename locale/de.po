@@ -2319,6 +2319,50 @@ msgstr "Ein anderes Preset heißt bereits „{name}“."
 msgid "Could not rename preset"
 msgstr "Preset konnte nicht umbenannt werden"
 
+#: understeer/ui/presets.py:2335
+msgid "The preset file or the list of games changed while renaming. Please review them and try again."
+msgstr "Die Preset-Datei oder die Liste der Spiele hat sich während des Umbenennens geändert. Bitte prüfe sie und versuche es erneut."
+
+#: understeer/ui/presets.py:2340
+msgid "The list of games can't be read, so the games that use this preset can't be updated. Nothing was renamed.\n\n{error}"
+msgstr "Die Liste der Spiele kann nicht gelesen werden, daher können die Spiele, die dieses Preset nutzen, nicht angepasst werden. Es wurde nichts umbenannt.\n\n{error}"
+
+#: understeer/ui/presets.py:2385
+msgid "A preset file for “{new}” was made and is kept."
+msgstr "Eine Preset-Datei für „{new}“ wurde angelegt und bleibt erhalten."
+
+#: understeer/ui/presets.py:2388
+msgid "The preset file of “{old}” is kept unchanged."
+msgstr "Die Preset-Datei von „{old}“ bleibt unverändert erhalten."
+
+#: understeer/ui/presets.py:2391
+msgid "Games that used “{old}” now use “{new}”."
+msgstr "Spiele, die „{old}“ genutzt haben, nutzen jetzt „{new}“."
+
+#: understeer/ui/presets.py:2394
+msgid "No game assignments were changed by this operation."
+msgstr "Durch diesen Vorgang wurden keine Spielzuordnungen geändert."
+
+#: understeer/ui/presets.py:2396
+msgid "A temporary file was left behind: {file}"
+msgstr "Eine temporäre Datei ist übrig geblieben: {file}"
+
+#: understeer/ui/presets.py:2399
+msgid "The preset could not be renamed: {error}\n\nWhat was changed for it was undone."
+msgstr "Das Preset konnte nicht umbenannt werden: {error}\n\nDie dafür vorgenommenen Änderungen wurden zurückgenommen."
+
+#: understeer/ui/presets.py:2399
+msgid "The preset could not be renamed completely. Some files or game assignments may have changed. Please review your presets and game assignments before trying again."
+msgstr "Das Preset konnte nicht vollständig umbenannt werden. Einige Dateien oder Spielzuordnungen könnten sich geändert haben. Bitte prüfe deine Presets und Spielzuordnungen, bevor du es erneut versuchst."
+
+#: understeer/ui/presets.py:2399
+msgid "The preset could not be renamed completely: {error}"
+msgstr "Das Preset konnte nicht vollständig umbenannt werden: {error}"
+
+#: understeer/ui/presets.py:2411
+msgid "Please review your presets and game assignments before trying again."
+msgstr "Bitte prüfe deine Presets und Spielzuordnungen, bevor du es erneut versuchst."
+
 #: understeer/ui/presets.py:1436
 msgid "Preset renamed to “{name}”"
 msgstr "Preset in „{name}“ umbenannt"

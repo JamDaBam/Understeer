@@ -131,7 +131,7 @@ def test_app_runs_through(display, tmp_path):
     with open(out_path, "w") as out, open(err_path, "w") as err:
         result = subprocess.run(command, env=env, cwd=tmp_path, stdout=out,
                                 stderr=err, stdin=subprocess.DEVNULL,
-                                timeout=150)
+                                timeout=180)
     stdout = out_path.read_text(errors="replace")
     output = stdout + err_path.read_text(errors="replace")
     assert result.returncode == 0, output

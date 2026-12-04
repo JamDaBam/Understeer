@@ -186,6 +186,36 @@ EXPECTED_ERRORS = {"Could not save: Disk full",    # shown on purpose below
                    "review them and try again.",
                    "Could not load preset: C3 Renamed.json holds no preset",
                    "Could not delete preset: Disk full",
+                   # "rename preset" and R5-14: renaming stopped on purpose
+                   "Name Already Used: Another preset is already called "
+                   "“Rename Taken”.",
+                   "Could not rename preset: The preset file or the list of games "
+                   "changed while renaming. Please review them and try again.",
+                   "Could not rename preset: The preset could not be renamed "
+                   "completely: test: stopped\n\nThe preset file of “C3 U1 G” is "
+                   "kept unchanged.\n\nNo game assignments were changed by this "
+                   "operation.\n\nPlease review your presets and game assignments "
+                   "before trying again.",
+                   "Could not rename preset: The preset could not be renamed: "
+                   "test: stopped\n\nWhat was changed for it was undone.",
+                   "Could not rename preset: The preset could not be renamed "
+                   "completely. Some files or game assignments may have changed. "
+                   "Please review your presets and game assignments before trying "
+                   "again.\n\nThe preset file of “C3 U1 G” is kept unchanged.\n\nNo "
+                   "game assignments were changed by this operation.",
+                   "Could not rename preset: The list of games can't be read, so the "
+                   "games that use this preset can't be updated. Nothing was "
+                   "renamed.\n\ntest: unreadable",
+                   "Could not rename preset: The preset could not be renamed "
+                   "completely. Some files or game assignments may have changed. "
+                   "Please review your presets and game assignments before trying "
+                   "again.\n\nThe preset file of “C3 U1 G” is kept unchanged.",
+                   "Could not rename preset: The preset could not be renamed "
+                   "completely: test: stopped\n\nA preset file for “C3 U1 H2” was "
+                   "made and is kept.\n\nThe preset file of “C3 U1 H” is kept "
+                   "unchanged.\n\nGames that used “C3 U1 H” now use “C3 U1 H2”."
+                   "\n\nPlease review your presets and game assignments before "
+                   "trying again.",
                    # "preset results" makes PresetApply fail on purpose
                    "What became of the values of a preset can't be told"}
 
@@ -3635,6 +3665,308 @@ def steps(win):
                   and win.preset_adjusted == {} and tray().get("C3 Renamed") is None,
                   f"R5-13: deleted: {win.preset_state}")
 
+            # R5-14 (U-001): renamed, what is known of the preset goes with
+            # it as far as its file still holds what it was known for: the
+            # same values and entries left out, all stays (also fields of
+            # other versions changed); other values, saved as it is now;
+            # other entries left out, not applied or waiting any more.
+            # Stopped part way: told as checked, the old path kept unless
+            # the new file took its place; never told as renamed. A toast
+            # shown before goes with its Undo. Nothing read, written or
+            # shown on the wheelbase for any of it.
+            def u1_rename(src, old_name, new_name):
+                dst = reserve(new_name)
+                may_write(src)
+                write_own(dst, lambda: win._rename_preset(src, old_name, new_name))
+                gone(src)
+                return dst
+
+            def u1_edit(preset, change):
+                """The file of preset changed by another program."""
+                data = json.loads(preset.read_text(encoding="utf-8"))
+                change(data)
+                write_own(preset, lambda: preset.write_text(
+                    json.dumps(data, indent=2), encoding="utf-8"))
+
+            def u1_snapshot():
+                return (win.preset_state, dict(win.preset_adjusted),
+                        win._confirmed_here, dict(win._slot_confirmed))
+
+            def u1_moved(info, old, new):
+                """info (_SlotConfirmed or None) as a dict, as it is to be
+                once old is renamed to new: the same but for its path."""
+                if info is None:
+                    return None
+                return dict(vars(info), path=new if info.path == old else info.path)
+
+            def u1_kept(before, old, new):
+                """All known of the preset as before, under new."""
+                return ((win.preset_state, win.preset_adjusted) == before[:2]
+                        and u1_moved(win._confirmed_here, None, None)
+                        == u1_moved(before[2], old, new)
+                        and {k: u1_moved(i, None, None)
+                             for k, i in win._slot_confirmed.items()}
+                        == {k: u1_moved(i, old, new) for k, i in before[3].items()})
+
+            def u1_quiet():
+                return (not of("write") and not of("read") and not of("display")
+                        and not of("display write"))
+
+            def u1_renamed_told():
+                return any(e[1].startswith("Preset renamed to") for e in of("notify"))
+
+            def u1_body():
+                d = win.get_visible_dialog()
+                return ((d.get_heading(), d.get_body())
+                        if isinstance(d, Adw.AlertDialog) else None)
+
+            faults()
+            u1a = apply({"FF": ff1, "SHO": sho1}, name="C3 U1 A")
+            u1_known = u1_snapshot()
+            events.clear()
+            u1a2 = u1_rename(u1a, "C3 U1 A", "C3 U1 A2")
+            check(u1_known[0] == "applied" and win.active_preset == u1a2
+                  and u1_kept(u1_known, u1a, u1a2)
+                  and tray().get("C3 U1 A2") is True
+                  and toast() == ("Preset renamed to “C3 U1 A2”", None) and u1_quiet(),
+                  f"R5-14a: applied, renamed: still applied {win.preset_state} {events}")
+            u1_edit(u1a2, lambda d: d.update(note="a field of another version"))
+            u1_known = u1_snapshot()
+            events.clear()
+            u1a3 = u1_rename(u1a2, "C3 U1 A2", "C3 U1 A3")
+            check(win.active_preset == u1a3 and u1_kept(u1_known, u1a2, u1a3)
+                  and win.preset_state == "applied" and tray().get("C3 U1 A3") is True
+                  and u1_quiet(),
+                  f"R5-14b: only another field changed: still applied "
+                  f"{win.preset_state} {events}")
+            win.rows["SHO"].set_supported(False)
+            try:
+                u1b = apply({"FF": ff2, "SHO": sho2}, name="C3 U1 B")
+                u1_known = u1_snapshot()
+                events.clear()
+                u1b2 = u1_rename(u1b, "C3 U1 B", "C3 U1 B2")
+                check(u1_known[0] == "limited" and win.active_preset == u1b2
+                      and u1_kept(u1_known, u1b, u1b2)
+                      and win.preset_label.get_label() == "C3 U1 B2 ≈"
+                      and tray().get("C3 U1 B2 (with limits)") is True and u1_quiet(),
+                      f"R5-14c: with limits, renamed: still so {win.preset_state} "
+                      f"{tray()}")
+            finally:
+                win.rows["SHO"].set_supported(True)
+            u1d = apply({"FF": ff1}, name="C3 U1 D")
+            u1_applied_before = win.preset_state
+            u1_edit(u1d, lambda d: d["values"].update(FF=ff3))
+            events.clear()
+            u1d2 = u1_rename(u1d, "C3 U1 D", "C3 U1 D2")
+            u1_stored = json.loads(u1d2.read_text(encoding="utf-8"))["values"]
+            check(u1_applied_before == "applied"
+                  and win.active_preset == u1d2 and win.preset_state == "saved"
+                  and win.preset_adjusted == {} and win._confirmed_here is None
+                  and all(i.path != u1d2 for i in win._slot_confirmed.values())
+                  and win.active_values == win._applicable(u1_stored)
+                  and u1_stored["FF"] == ff3 and tray().get("C3 U1 D2") is False
+                  and u1_quiet(),
+                  f"R5-14d: its values changed by another program, renamed: saved "
+                  f"as it is now {win.preset_state} {win.active_values} {tray()}")
+            win.writable = False
+            u1_undone = []
+            u1_real_rename = config.rename_preset
+            u1_games_before = win.games_page.games
+            try:
+                u1_waits = {"FF": unlike("FF", 41, 42, 43, 44, 45)}
+                u1e = apply(u1_waits, name="C3 U1 E")
+                u1_ctx = win._pending_preset
+                events.clear()
+                u1e2 = u1_rename(u1e, "C3 U1 E", "C3 U1 E2")
+                u1_moved_ctx = win._pending_preset
+                check(u1_ctx is not None and win.preset_state == "pending"
+                      and u1_moved_ctx is not None and u1_moved_ctx.path == u1e2
+                      and u1_moved_ctx.name == "C3 U1 E2"
+                      and u1_moved_ctx.placed is u1_ctx.placed
+                      and win._pending_preset_valid(u1_moved_ctx)
+                      and tray().get("C3 U1 E2 (waiting for Apply)") is False
+                      and u1_quiet(),
+                      f"R5-14e: waiting, renamed: still waiting, under its name "
+                      f"{u1_moved_ctx} {win.preset_state}")
+                u1_edit(u1e2, lambda d: d["values"].update(XYZ=7))
+                events.clear()
+                u1e3 = u1_rename(u1e2, "C3 U1 E2", "C3 U1 E3")
+                check(win.active_preset == u1e3 and win._pending_preset is None
+                      and win.preset_state == "saved" and win.preset_adjusted == {}
+                      and tray().get("C3 U1 E3") is False and u1_quiet(),
+                      f"R5-14f: an entry left out of it added, renamed: not waiting "
+                      f"any more {win.preset_state} {tray()}")
+                events.clear()
+                u1e4 = u1_rename(u1e3, "C3 U1 E3", "C3 U1 E4")
+                check(win.active_preset == u1e4 and win._pending_preset is None
+                      and win.preset_state == "saved"
+                      and tray().get("C3 U1 E4") is False and u1_quiet(),
+                      f"R5-14g: renamed again: not waiting again {win.preset_state}")
+
+                # Stopped part way (config.rename_preset() as it may end)
+                u1g = apply(dict(u1_waits, FF=unlike("FF", 41, 42, 43, 44, 45)),
+                            name="C3 U1 G")
+                u1_ctx = win._pending_preset
+                u1_known = u1_snapshot()
+                u1g2 = reserve("C3 U1 G2")
+
+                def u1_partial(new_file, games, old_file, seen, u1_content=None):
+                    def rename_preset(path, new_name):
+                        if u1_content is not None:
+                            write_own(u1g2, lambda: u1g2.write_bytes(u1_content))
+                        raise config.PresetRenameIncomplete(
+                            "test: stopped", u1g2, new_file, games, old_file,
+                            games_seen=seen)
+                    return rename_preset
+
+                u1_loads, u1_saves = [], []
+
+                def u1_try(stand_in):
+                    """Renamed, ending as stand_in does, a save's Undo shown
+                    before: the dialog then, events cleared before; games.json
+                    read (load_games()) or saved meanwhile in u1_loads and
+                    u1_saves (never written here)."""
+                    u1_loads.clear()
+                    u1_saves.clear()
+                    real_load, real_save = config.load_games, config.save_games
+                    config.rename_preset = stand_in
+                    config.load_games = lambda: u1_loads.append(True) or real_load()
+                    config.save_games = lambda games: u1_saves.append(games)
+                    try:
+                        win._notify("Saved", "Undo", lambda: u1_undone.append(True))
+                        events.clear()
+                        win._rename_preset(u1g, "C3 U1 G", "C3 U1 G2")
+                    finally:
+                        config.rename_preset = u1_real_rename
+                        config.load_games, config.save_games = real_load, real_save
+                    u1_told = u1_body()
+                    close_dialogs(win)
+                    return u1_told
+
+                def u1_games_kept():
+                    """The games known here before, all as they were: not read
+                    again from games.json, nor saved."""
+                    return (win.games_page.games is u1_marker
+                            and u1_marker == u1_marker_as_was
+                            and not u1_loads and not u1_saves)
+
+                u1_heading = i18n._("Could not rename preset")
+                u1_look = i18n._("Please review your presets and game "
+                                 "assignments before trying again.")
+                # A list of games known here, as the games page had it: not
+                # to be lost to a games.json that can't be read (C4-3)
+                u1_marker = [{"game": "u1:test", "name": "U1 Test",
+                              "preset": u1g.name, "auto": True},
+                             {"game": "u1:other", "name": "U1 Other",
+                              "preset": None, "auto": False}]
+                u1_marker_as_was = json.loads(json.dumps(u1_marker))
+                win.games_page.games = u1_marker
+                u1_told = u1_try(u1_partial("other", "unchanged", "kept", "as_read",
+                                            b'{"name": "theirs", "values": {}}'))
+                check(u1_told == (u1_heading, "The preset could not be renamed "
+                                  "completely: test: stopped\n\nThe preset file of "
+                                  "“C3 U1 G” is kept unchanged.\n\nNo game "
+                                  "assignments were changed by this operation.\n\n"
+                                  + u1_look)
+                      and win.active_preset == u1g and win._pending_preset is u1_ctx
+                      and u1_ctx.name == "C3 U1 G" and win.preset_state == "pending"
+                      and u1_kept(u1_known, u1g, u1g) and win._toast_action is None
+                      and u1_games_kept()
+                      and not u1_renamed_told() and not u1_undone and u1_quiet(),
+                      f"R5-14h: another file made under the new name: the old "
+                      f"one stays as it was {u1_told} {win._pending_preset}")
+                u1_told = u1_try(u1_partial("removed", "unchanged", "kept", "as_read"))
+                check(u1_told == (u1_heading, "The preset could not be renamed: "
+                                  "test: stopped\n\nWhat was changed for it was "
+                                  "undone.")
+                      and win.active_preset == u1g and win._pending_preset is u1_ctx
+                      and win._toast_action is None and not u1_renamed_told()
+                      and u1_games_kept() and not u1_undone and u1_quiet(),
+                      f"R5-14i: undone: {u1_told}")
+                # Updated, but games.json can't be read now: not told as
+                # updated, nor read again
+                u1_told = u1_try(u1_partial("unknown", "updated", "kept", "unreadable"))
+                check(u1_told == (u1_heading, i18n._(
+                    "The preset could not be renamed completely. Some files or game "
+                    "assignments may have changed. Please review your presets and "
+                    "game assignments before trying again.")
+                    + "\n\nThe preset file of “C3 U1 G” is kept unchanged.")
+                      and win.active_preset == u1g and win._pending_preset is u1_ctx
+                      and win._toast_action is None and not u1_renamed_told()
+                      and u1_games_kept() and not u1_undone and u1_quiet(),
+                      f"R5-14j: not known: {u1_told}")
+                # Taken back, but games.json seen otherwise (not written
+                # here): not told as undone; no game assignment changed here
+                u1_told = u1_try(u1_partial("removed", "unchanged", "kept", "other"))
+                check(u1_told == (u1_heading, i18n._(
+                    "The preset could not be renamed completely. Some files or game "
+                    "assignments may have changed. Please review your presets and "
+                    "game assignments before trying again.")
+                    + "\n\nThe preset file of “C3 U1 G” is kept unchanged.\n\nNo "
+                    "game assignments were changed by this operation.")
+                      and win.active_preset == u1g and win._pending_preset is u1_ctx
+                      and win._toast_action is None and not u1_renamed_told()
+                      and u1_games_kept() and not u1_undone and u1_quiet(),
+                      f"R5-14l: games.json changed meanwhile: {u1_told}")
+
+                def u1_games_error(path, new_name):
+                    raise config.GamesFileError("test: unreadable")
+                u1_told = u1_try(u1_games_error)
+                check(u1_told == (u1_heading, i18n._(
+                    "The list of games can't be read, so the games that use this "
+                    "preset can't be updated. Nothing was renamed.\n\n{error}").format(
+                        error="test: unreadable"))
+                      and win.active_preset == u1g and win._pending_preset is u1_ctx
+                      and win.preset_state == "pending" and u1_kept(u1_known, u1g, u1g)
+                      and win._toast_action is None and not u1_renamed_told()
+                      and u1_games_kept() and not u1_undone and u1_quiet(),
+                      f"R5-14m: games.json can't be read: the games known here "
+                      f"stay {u1_told} {u1_loads} {u1_saves}")
+            finally:
+                config.rename_preset = u1_real_rename
+                win.games_page.games = u1_games_before
+                win.games_page.refresh()
+                win._cancel_pending()
+                win.writable = True
+            # Stopped part way once the new file took the old one's place
+            # (games use it): it goes on as the new one, still applied
+            u1h = apply({"FF": ff1}, name="C3 U1 H")
+            u1_known = u1_snapshot()
+            u1h2 = reserve("C3 U1 H2")
+            u1_content = json.dumps(dict(json.loads(u1h.read_text(encoding="utf-8")),
+                                         name="C3 U1 H2"), indent=2).encode()
+
+            def u1_took_place(path, new_name):
+                write_own(u1h2, lambda: u1h2.write_bytes(u1_content))
+                raise config.PresetRenameIncomplete("test: stopped", u1h2, "ours",
+                                                    "updated", "kept",
+                                                    games_seen="as_written")
+            config.rename_preset = u1_took_place
+            u1_marker = []
+            win.games_page.games = u1_marker
+            try:
+                win._notify("Saved", "Undo", lambda: u1_undone.append(True))
+                events.clear()
+                win._rename_preset(u1h, "C3 U1 H", "C3 U1 H2")
+            finally:
+                config.rename_preset = u1_real_rename
+            u1_told = u1_body()
+            close_dialogs(win)
+            check(u1_told == (u1_heading, "The preset could not be renamed "
+                              "completely: test: stopped\n\nA preset file for "
+                              "“C3 U1 H2” was made and is kept.\n\nThe preset file "
+                              "of “C3 U1 H” is kept unchanged.\n\nGames that used "
+                              "“C3 U1 H” now use “C3 U1 H2”.\n\n" + u1_look)
+                  and u1_known[0] == "applied" and win.active_preset == u1h2
+                  and u1_kept(u1_known, u1h, u1h2) and tray().get("C3 U1 H2") is True
+                  and tray().get("C3 U1 H") is False and win._toast_action is None
+                  and win.games_page.games is not u1_marker     # seen as written
+                  and not u1_renamed_told() and not u1_undone and u1_quiet(),
+                  f"R5-14k: took the old one's place: goes on as it {u1_told} "
+                  f"{win.active_preset} {win.preset_state}")
+            win.games_page.games = u1_games_before
+            win.games_page.refresh()
+
             # --- P1: what the display is asked to show, written for real
             # only by the stand-in's result; the window's own decision runs
             win.preset_display_row.set_active(True)
@@ -6241,6 +6573,84 @@ def steps(win):
             check(ok and confirmed(again, "C5d R2", got),
                   f"E9b-25: renamed: {moved} {ok} {label()} {away} {got}")
 
+            # E9b-25b. (U-001) Renamed after another program changed its
+            # file: only a field besides its values, still confirmed under
+            # its new name; an entry left out added, or another value, not
+            # confirmed any more, here or for its slot, nor applied; not
+            # again once back. The preset of the other slot stays as it is.
+            # Nothing read, written or shown on the wheelbase for renaming.
+            def u2_edit(p, change):
+                data = json.loads(p.read_text(encoding="utf-8"))
+                change(data)
+                write_own(p, lambda: p.write_text(json.dumps(data, indent=2),
+                                                  encoding="utf-8"))
+
+            def u2_rename(p, old_name, new_name):
+                new_p = reserve(new_name)
+                may_write(p)
+                write_own(new_p, lambda: win._rename_preset(p, old_name, new_name))
+                gone(p)
+                return new_p
+
+            def u2_untouched(got):
+                return (not of(got, "write") and not of(got, "read")
+                        and not of(got, "display") and not of(got, "display write"))
+
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            r = confirmed_in_first("C5d M", {"FF": ff, "SHO": sho})
+            u2_edit(r, lambda d: d.update(note="a field of another version"))
+            take()
+            new = u2_rename(r, "C5d M", "C5d M2")
+            got = take()
+            ok = (win._confirmed_here is not None and win._confirmed_here.path == new
+                  and win.preset_state == "applied" and tray().get("C5d M2") is True
+                  and u2_untouched(got))
+            got = away_and_back()
+            check(ok and confirmed(new, "C5d M2", got),
+                  f"E9b-25b: another field only: {ok} {label()} {got}")
+            for u2_name, u2_case, u2_change in (
+                    ("C5d X", "an entry left out", lambda d: d["values"].update(XYZ=7)),
+                    ("C5d V", "another value", lambda d: d["values"].update(
+                        FF=unlike("FF", 41, 42, 43, 44, 45)))):
+                ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+                r = confirmed_in_first(u2_name, {"FF": ff, "SHO": sho})
+                u2_edit(r, u2_change)
+                take()
+                new = u2_rename(r, u2_name, u2_name + " 2")
+                got = take()
+                ok = (win.active_preset == new and win._confirmed_here is None
+                      and key not in win._slot_confirmed and win.preset_adjusted == {}
+                      and win.preset_state == "saved"
+                      and tray().get(u2_name + " 2") is False and u2_untouched(got))
+                got = away_and_back()
+                check(ok and not_confirmed(new, u2_name + " 2", got,
+                                           mark="" if u2_name == "C5d X" else " •"),
+                      f"E9b-25c: {u2_case}, renamed: not confirmed {ok} {label()} "
+                      f"{win.preset_state} {got}")
+            # Confirmed for the first slot while in the second: its file
+            # changed (an entry left out added), renamed there: that
+            # confirmation goes, the preset of the second slot stays
+            ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            r = confirmed_in_first("C5d H", {"FF": ff, "SHO": sho})
+            to_slot(second)
+            take()
+            u2_there = (win.active_preset, win.preset_state, dict(win.preset_adjusted),
+                        win._confirmed_here)
+            u2_kept = win._slot_confirmed.get(key) is not None
+            u2_edit(r, lambda d: d["values"].update(XYZ=7))
+            new = u2_rename(r, "C5d H", "C5d H2")
+            got = take()
+            check(u2_kept and key not in win._slot_confirmed
+                  and (win.active_preset, win.preset_state, dict(win.preset_adjusted),
+                       win._confirmed_here) == u2_there
+                  and win._slot_presets.get(key) == new and u2_untouched(got),
+                  f"E9b-25d: confirmed for another slot, file changed, renamed: "
+                  f"{u2_kept} {win._slot_confirmed} {got}")
+            to_slot(first)
+            got = take()
+            check(not_confirmed(new, "C5d H2", got, n=1),
+                  f"E9b-25d: back: not confirmed again {label()} {got}")
+
             # E9b-26. Deleted (into the test's bin) while in another slot
             ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
             d = confirmed_in_first("C5d D", {"FF": ff, "SHO": sho})
@@ -7101,11 +7511,51 @@ def steps(win):
 
 
     def rename():
+        gt3, taken = config.preset_path("Test GT3"), config.preset_path("Rename Taken")
+        # A rename that fails takes a toast shown before with it, and its
+        # Undo (of a file that may have changed since): also for a name
+        # already used; nothing changed
+        config.write_preset(taken, "Rename Taken", {"FF": 50})
+        undo_called = []
+        rename_files = (gt3.read_bytes(), taken.read_bytes())
+        win._notify("Saved", "Undo", lambda: undo_called.append(True))
+        win._rename_preset(gt3, "Test GT3", "Rename Taken")
+        d = win.get_visible_dialog()
+        check(isinstance(d, Adw.AlertDialog) and d.get_heading() == "Name Already Used"
+              and win._toast_action is None and not undo_called
+              and (gt3.read_bytes(), taken.read_bytes()) == rename_files
+              and win.active_preset == gt3,
+              f"rename: name used, no Undo left: {win._toast_action}")
+        close_dialogs(win)
+        taken.unlink()
+        real_rename = config.rename_preset
+
+        def changed_meanwhile(path, new_name):
+            raise config.PresetConflict(f"{path.name} was changed")
+        config.rename_preset = changed_meanwhile
+        try:
+            win._notify("Saved", "Undo", lambda: undo_called.append(True))
+            win._rename_preset(gt3, "Test GT3", "Renamed")
+        finally:
+            config.rename_preset = real_rename
+        d = win.get_visible_dialog()
+        check(isinstance(d, Adw.AlertDialog)
+              and d.get_heading() == "Could not rename preset"
+              and d.get_body() == "The preset file or the list of games changed "
+                                  "while renaming. Please review them and try again."
+              and win._toast_action is None and not undo_called
+              and gt3.read_bytes() == rename_files[0] and win.active_preset == gt3
+              and not config.preset_path("Renamed").exists(),
+              f"rename: changed meanwhile, no Undo left: {win._toast_action}")
+        close_dialogs(win)
         win._rename_preset(config.preset_path("Test GT3"), "Test GT3", "Renamed")
         check(config.preset_path("Renamed").is_file(), "renamed file exists")
         check(win.active_preset == config.preset_path("Renamed"), "active follows rename")
         check(win.preset_label.get_label().startswith("Renamed"),
               f"preset button shows new name: {win.preset_label.get_label()!r}")
+        check(not gt3.exists() and win._toast_action is None
+              and win._toast_text.get_label() == "Preset renamed to “Renamed”",
+              f"rename: told as renamed: {win._toast_text.get_label()!r}")
     yield "rename preset", rename
 
     def rebuilt_without_wheel_base():
@@ -9757,6 +10207,21 @@ def steps(win):
     yield "reload", lambda: win._load_from_device()
 
 
+def trace_timing(event, since=None, **fields):
+    """With SMOKE_TRACE set (not empty), for timing the steps: one line
+    "SMOKE_TIMING <event> t=<time.monotonic() in s> <field>=<value> ..."
+    to stderr at once, with duration_ms since since (a t this returned);
+    returns its t. Without it: nothing, and None."""
+    if not os.environ.get("SMOKE_TRACE"):
+        return None
+    now = time.monotonic()
+    told = "".join(f" {key}={value}" for key, value in fields.items())
+    if since is not None:
+        told += f" duration_ms={(now - since) * 1000:.3f}"
+    print(f"SMOKE_TIMING {event} t={now:.6f}{told}", file=sys.stderr, flush=True)
+    return now
+
+
 def main():
     application = app.TunerApplication()
     session_log.log.addHandler(Collect())
@@ -9768,6 +10233,7 @@ def main():
         win = application.get_active_window()
         check(isinstance(win, Adw.ApplicationWindow), "main window shown")
         it = steps(win)
+        begun = []          # the names of the steps begun, in order
 
         def next_step():
             try:
@@ -9775,22 +10241,36 @@ def main():
                 if os.environ.get("SMOKE_TRACE"):
                     print("step:", name, file=sys.stderr, flush=True)
             except StopIteration:
+                trace_timing("FINISHED", steps=len(begun))
                 finished.append(True)
                 application.quit()
                 return False
+            begun.append(name)
+            number = len(begun)     # names can repeat, numbers don't
+            since = trace_timing("BEGIN", step=number, name=repr(name))
+            ended = "aborted"       # left by an exception that isn't caught here
             try:
                 fn()
+                ended = "returned"  # only that: its checks may have failed
                 steps_done.append(name)
             except Exception:
+                ended = "raised"
                 failures.append(f"step {name}: " + traceback.format_exc())
+            finally:
+                if since is not None:
+                    trace_timing("END", since, step=number, outcome=ended)
             return True
         GLib.timeout_add(STEP_MS, next_step)
         return False
 
     application.connect("activate", lambda a: GLib.timeout_add(1500, run_steps))
-    # The steps alone take STEP_MS each (about 71 s), more on a busy machine;
-    # a hang still ends here, well before test_ui.py's 150 s for the process
-    GLib.timeout_add_seconds(120, lambda: (failures.append("timeout"),
+    # The steps take STEP_MS each (about 80 s for all of them), and many run
+    # long synchronous checks of their own (rebuilding the window for another
+    # language among them): this leaves them room to finish. A hang still ends
+    # here; test_ui.py's 180 s for the process is the limit beyond that.
+    trace_timing("TIMER_ARMED", limit_s=150)
+    GLib.timeout_add_seconds(150, lambda: (failures.append("timeout"),
+                                           trace_timing("TIMEOUT"),
                                            application.quit()))
     session_log.setup()
     config.migrate_config()
