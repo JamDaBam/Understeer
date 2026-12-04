@@ -445,14 +445,18 @@ def test_merged_preset_changes_nothing_given():
     b'{"name": "X", "values": {"FF": -Infinity}}',
     b'{"name": "X", "values": {"FF": 1' + b"0" * 5000 + b"}}",
 ])
-def test_a_file_that_cant_be_read_as_a_preset_is_left_as_it_is(home, content):
+def test_a_file_that_cant_be_read_as_a_preset_is_left_as_it_is(home, monkeypatch,
+                                                               content):
     path = config.preset_path("Bad")
     path.parent.mkdir(parents=True)
     path.write_bytes(content)
+    # json.loads() never gets the text nested 100000 deep (too long for the spy)
+    seen, refused = _loads_spy(monkeypatch)
     with pytest.raises(ValueError):
         config.read_preset_file(path)
     with pytest.raises(ValueError):
         config.update_preset(path, "Bad", {"FF": 1}, content, "Folder")
+    assert not refused
     assert path.read_bytes() == content and _no_part_files()
     assert config.get_setting("preset_folders") is None
 
@@ -945,6 +949,220 @@ def test_rename_reads_a_games_file_nested_up_to_the_limit(games, used):
     assert not old.exists() and new.read_bytes() == _stage_bytes()
 
 
+# -- how deep a preset file may be nested (MAX_PRESET_DEPTH) --------------------
+# Counted as for games.json, before json.loads() reads the text: the preset
+# object is level 1, its "values" and "note" level 2, what is in them level 3.
+
+def _depth(value):
+    """How deep lists and objects are nested in value, counted on the data
+    (not the text, not as config counts): one holding no other is 1, a
+    scalar 0; keys don't count."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    elif not isinstance(value, list):
+        return 0
+    return 1 + max(map(_depth, value), default=0)
+
+
+def _deep_preset(depth, kind, where):
+    """(data, compact text) of a preset depth levels deep in all: lists,
+    objects or both in turns (_nested()) as its "note" or as the unknown
+    entry "x-deep" of its values; FF and XYZ beside it."""
+    data = {"name": "Deep", "values": {"FF": 65, "XYZ": 5}}
+    if where == "note":
+        data["note"] = _nested(depth - 1, kind)
+    else:
+        data["values"]["x-deep"] = _nested(depth - 2, kind)
+    return data, json.dumps(data)
+
+
+def _deep_rally():
+    """Rally 64 levels deep twice, side by side: in its note (objects) and
+    as the unknown entry "x-deep" of its values (both in turns), beside
+    XYZ (unknown) and FF. Built anew on each call."""
+    return {"name": "Rally", "folder": "WRC",
+            "values": {"FF": 70, "XYZ": 5, "x-deep": _nested(62, "mixed")},
+            "note": _nested(63, "objects")}
+
+
+@pytest.mark.parametrize("depth", [63, 64, 65])
+@pytest.mark.parametrize("kind, where", [
+    ("lists", "note"), ("objects", "note"), ("mixed", "note"), ("mixed", "values")])
+def test_preset_nesting_limit(monkeypatch, depth, kind, where):
+    """Up to 64 levels (the preset counted) are read as they are, deep
+    data in the note or in an unknown entry of the values; 65 are refused
+    before json.loads() is given them."""
+    data, text = _deep_preset(depth, kind, where)
+    assert _depth(data) == depth                            # built as meant
+    # One line of lists or objects; the preset and its values beside it
+    assert text.count("[") + text.count("{") == (depth + 1 if where == "note"
+                                                 else depth)
+    seen, refused = _loads_spy(monkeypatch, [text] if depth > 64 else [])
+    if depth <= 64:
+        assert config.parse_preset(text.encode()) == data
+        assert seen == [len(text)]
+    else:
+        with pytest.raises(ValueError, match="nested too deeply to be a preset"):
+            config.parse_preset(text.encode())
+        assert seen == []
+    assert not refused
+
+
+def _string_preset(lists):
+    """(text, data) of a preset with brackets, quotes and backslashes in
+    its strings (in the key of an unknown entry of its values, in a string
+    of its note; some written as JSON escapes), then lists lists in each
+    other in its note: 2 + lists levels deep in all. The data it is to be
+    read as is built apart from the text."""
+    bs = chr(92)                    # a backslash, not typed as one
+    key = "x-" + "[{" * 50 + bs + '"' + "]"
+    string = ("[{" * 50 + bs + '"' + bs + bs + bs + "u0022" + bs + "u005b"
+              + bs + "u007b" + "}]")
+    text = ('{"name": "S", "values": {"FF": 65, "' + key + '": 5}, "note": ["'
+            + string + '", ' + "[" * lists + "]" * lists + "]}")
+    data = {"name": "S", "values": {"FF": 65, "x-" + "[{" * 50 + '"]': 5},
+            "note": ["[{" * 50 + '"' + bs + '"' + "[{" + "}]",
+                     _nest([], lists - 1)]}
+    return text, data
+
+
+@pytest.mark.parametrize("lists", [62, 63], ids=["64-levels", "65-levels"])
+def test_preset_brackets_in_strings_dont_count(monkeypatch, lists):
+    """Brackets in strings (keys too), escaped quotes, backslashes and
+    unicode escapes don't count; the lists after the string do: 64 levels
+    in all are read, each string as it was written, 65 refused."""
+    text, data = _string_preset(lists)
+    bs = chr(92)
+    assert text.count(bs + "u00") == 3 and bs + "u0022" in text   # escapes kept
+    assert _depth(data) == 2 + lists                        # built as meant
+    seen, refused = _loads_spy(monkeypatch, [text] if lists > 62 else [])
+    if lists == 62:
+        assert config.parse_preset(text.encode()) == data
+        assert seen == [len(text)]
+    else:
+        with pytest.raises(ValueError, match="nested too deeply to be a preset"):
+            config.parse_preset(text.encode())
+        assert seen == []
+    assert not refused
+
+
+@pytest.mark.parametrize("content", [
+    pytest.param(b"[" * 100000 + b"]" * 100000, id="nested-100000"),
+    pytest.param(_deep_preset(65, "mixed", "note")[1].encode(),
+                 id="too-deep-in-a-note")])
+def test_parse_preset_never_gives_json_a_text_nested_too_deeply(monkeypatch, content):
+    """Nested too deeply: ValueError, with the file name, before
+    json.loads() is given the text."""
+    seen, refused = _loads_spy(monkeypatch, [content.decode()])
+    with pytest.raises(ValueError,
+                       match="Deep.json is nested too deeply to be a preset"):
+        config.parse_preset(content, "Deep.json")
+    assert seen == [] and not refused
+
+
+def test_preset_recursion_error_is_still_a_value_error(monkeypatch):
+    """Where json.loads() gives up with RecursionError within the limit,
+    it is still the ValueError it was, without the RecursionError."""
+    calls = []
+
+    def too_deep(*args, **kwargs):
+        calls.append(args[0])
+        raise RecursionError("maximum recursion depth exceeded")
+    monkeypatch.setattr(config.json, "loads", too_deep)
+    with pytest.raises(ValueError) as e:
+        config.parse_preset(b'{"name": "Small", "values": {"FF": 65}}', "Small.json")
+    assert type(e.value) is ValueError
+    assert str(e.value) == "Small.json is nested too deeply to be a preset"
+    assert e.value.__cause__ is None and e.value.__suppress_context__
+    assert len(calls) == 1                      # given to json.loads(), once
+
+
+@pytest.mark.parametrize("where", ["note", "values"])
+def test_update_preset_leaves_a_preset_nested_too_deeply_as_it_is(games, monkeypatch,
+                                                                  where):
+    """65 levels in the note or an unknown entry of the values: ValueError
+    before json.loads() is given it; nothing written, no file changed or
+    made (games.json, app.json, folders)."""
+    old, raw, new, before = _setup(games)
+    data, text = _deep_preset(65, "mixed", where)
+    content = text.encode()
+    old.write_bytes(content)
+    before = _files()
+    seen, refused = _loads_spy(monkeypatch, [text])
+    with pytest.raises(ValueError,
+                       match="Rally.json is nested too deeply to be a preset"):
+        config.update_preset(old, "Rally", {"FF": 70}, content, "Folder")
+    assert seen == [] and not refused
+    assert _files() == before and _no_part_files() and not new.exists()
+    assert config.get_setting("preset_folders") is None
+
+
+def test_update_preset_keeps_a_preset_nested_up_to_the_limit(games):
+    """64 levels, twice side by side: only FF changes, the deep note, the
+    deep unknown entry and XYZ stay; no other file changes."""
+    data = _deep_rally()
+    assert _depth(data) == 64                               # built as meant
+    assert _depth(data["note"]) == _depth(data["values"]) == 63
+    old, raw, new, before = _setup(games)
+    content = json.dumps(data).encode()                     # compact
+    old.write_bytes(content)
+    before = _files()
+    written = config.update_preset(old, "Rally", {"FF": 65}, content)
+    expected = {"name": "Rally", "folder": "WRC",
+                "values": {"FF": 65, "XYZ": 5, "x-deep": _nested(62, "mixed")},
+                "note": _nested(63, "objects")}
+    assert written == expected
+    after = _files()
+    assert after.pop("Rally.json") == json.dumps(expected, indent=2).encode()
+    del before["Rally.json"]
+    assert after == before and _no_part_files()
+
+
+def test_rename_leaves_a_preset_nested_too_deeply_as_it_is(games, monkeypatch):
+    """65 levels in the note: ValueError before json.loads() is given it;
+    no file changed or made, games.json (with a game using it) and
+    app.json too."""
+    old, raw, new, before = _setup(games)
+    data, text = _deep_preset(65, "mixed", "note")
+    old.write_bytes(text.encode())
+    before = _files()
+    seen, refused = _loads_spy(monkeypatch, [text])
+    with pytest.raises(ValueError,
+                       match="Rally.json is nested too deeply to be a preset"):
+        config.rename_preset(old, "Stage")
+    assert seen == [] and not refused
+    assert _files() == before and not _temps() and _no_part_files()
+    assert not new.exists()
+
+
+@pytest.mark.parametrize("used", [True, False], ids=["a-game-uses-it", "no-game-uses-it"])
+def test_rename_keeps_a_preset_nested_up_to_the_limit(games, used):
+    """64 levels, twice side by side: only the name changes, both deep
+    entries, XYZ and FF stay; the game using it uses the new file, without
+    one games.json stays as it is, byte for byte; nothing else changes."""
+    data = _deep_rally()
+    assert _depth(data) == 64                               # built as meant
+    assert _depth(data["note"]) == _depth(data["values"]) == 63
+    entries = GAMES if used else [GAMES[1], "x"]
+    old, raw, new, before = _setup(games, entries)
+    old.write_bytes(json.dumps(data).encode())              # compact
+    before = _files()
+    assert config.rename_preset(old, "Stage") == new
+    expected = {"name": "Stage", "folder": "WRC",
+                "values": {"FF": 70, "XYZ": 5, "x-deep": _nested(62, "mixed")},
+                "note": _nested(63, "objects")}
+    after = _files()
+    assert after.pop("Stage.json") == json.dumps(expected, indent=2).encode()
+    if used:
+        assert (after.pop("settings/games.json")
+                == json.dumps(_moved(GAMES), indent=2).encode())
+    else:
+        assert after.pop("settings/games.json") == before["settings/games.json"]
+    del before["Rally.json"], before["settings/games.json"]
+    assert after == before                                  # app.json and all else
+    assert not old.exists() and not _temps() and _no_part_files()
+
+
 def test_rename_stops_on_a_games_file_that_isnt_a_file(games):
     """P7: games.json there, but not readable as a file."""
     old, raw, new, before = _setup(games, entries=None)
@@ -958,14 +1176,17 @@ def test_rename_stops_on_a_games_file_that_isnt_a_file(games):
     b"\xff", b'{"name": "Rally", "name": "X", "values": {}}',
     b'{"name": "Rally", "values": {"FF": NaN}}', b'{"values": {"FF": 1e400}}',
     b"[" * 100000 + b"]" * 100000, b"[1]"])
-def test_rename_reads_the_preset_strictly(games, content):
+def test_rename_reads_the_preset_strictly(games, monkeypatch, content):
     """P20: a file that can't be read as a preset: ValueError, nothing
     changed."""
     old, raw, new, before = _setup(games)
     old.write_bytes(content)
     before = _files()
+    # json.loads() never gets the text nested 100000 deep (too long for the spy)
+    seen, refused = _loads_spy(monkeypatch)
     with pytest.raises(ValueError):
         config.rename_preset(old, "Stage")
+    assert not refused
     assert _files() == before and not _temps()
 
 
