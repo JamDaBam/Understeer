@@ -418,6 +418,9 @@ def _finite(text):
     return value
 
 
+MAX_PRESET_DEPTH = 64   # lists and objects in each other in a preset file
+
+
 def parse_preset(raw, what="the preset file"):
     """The dict of a preset file from its bytes, read strictly: UTF-8,
     JSON without keys given twice (in any object), NaN, Infinity or
@@ -425,13 +428,23 @@ def parse_preset(raw, what="the preset file"):
     there, is an object. Raises ValueError, with what (e.g. the file
     name) in its message. Numbers with a fraction are read as floats: the
     data is kept, not how a number was written or digits beyond a float's
-    precision."""
+    precision. Lists and objects nested deeper than MAX_PRESET_DEPTH (the
+    preset object counted) are refused before json.loads() reads them,
+    the same on every Python (_nested_deeper()); text within the limit
+    can still be refused by json.loads() itself."""
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates,
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{what} can't be read as a preset: {e}") from None
+    # Not in the try below, which would take it for an error of json
+    if _nested_deeper(text, MAX_PRESET_DEPTH):
+        raise ValueError(f"{what} is nested too deeply to be a preset")
+    try:
+        data = json.loads(text, object_pairs_hook=_no_duplicates,
                           parse_constant=_no_constant, parse_float=_finite)
     except RecursionError:
         raise ValueError(f"{what} is nested too deeply to be a preset") from None
-    except ValueError as e:     # also JSONDecodeError, UnicodeDecodeError
+    except ValueError as e:     # also JSONDecodeError
         raise ValueError(f"{what} can't be read as a preset: {e}") from None
     if not isinstance(data, dict) or not isinstance(data.get("values", {}), dict):
         raise ValueError(f"{what} holds no preset")
