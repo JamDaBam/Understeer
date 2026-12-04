@@ -180,6 +180,11 @@ STEP_MS = 300
 EXPECTED_ERRORS = {"Could not save: Disk full",    # shown on purpose below
                    "Could not save preset: Disk full",
                    "Could not load preset: Broken.json holds no preset",
+                   # JSON-3: presets nested too deeply, shown on purpose
+                   "Could not load preset: Deep Smoke.json is nested too deeply "
+                   "to be a preset",
+                   "Could not load preset: Deep Game.json is nested too deeply "
+                   "to be a preset",
                    # R5-12b: saving stopped on purpose
                    "Could not save preset: The settings or the preset file have "
                    "changed since saving was started. Nothing was saved. Please "
@@ -1102,6 +1107,250 @@ def steps(win):
             win._presets_changed()
         check(win.active_preset == gt3, "GT3 active again, as the next steps expect")
     yield "preset name per slot", preset_name_per_slot
+
+    # -- JSON-3: presets nested too deeply (65 levels, small) -------------------
+    def j3_deep_65(name):
+        """Bytes of a preset 65 levels deep in all (64 lists in its note),
+        with another name and the folder WRC stored in it."""
+        return ('{"name": "Stored ' + name + '", "folder": "WRC", '
+                '"values": {"SHO": 10}, "note": ' + "[" * 64 + "]" * 64
+                + "}").encode()
+
+    def j3_watch_writes():
+        """Every write to the wheelbase (write_values()) and the display
+        (display.write()) noted, and handed on only to the fake wheelbase
+        and the fake display; (wheelbase writes, display writes, a call
+        putting the real ones back)."""
+        real_write, real_display = window_module.write_values, window_module.display.write
+        display_path = win._display_path()
+        hw, shown = [], []
+
+        def j3_write(writes):
+            hw.append(dict(writes))
+            outside = [p for p in writes if os.path.dirname(p) != str(dev)]
+            if outside:                 # never handed on
+                raise AssertionError(f"write outside the fake wheelbase: {outside}")
+            return real_write(writes)
+
+        def j3_display_write(path, text):
+            if display_path is None or path != display_path:
+                raise AssertionError(f"display write elsewhere: {path}")
+            shown.append(text)
+            return real_display(path, text)
+
+        def j3_restore():
+            window_module.write_values = real_write
+            window_module.display.write = real_display
+        window_module.write_values = j3_write
+        window_module.display.write = j3_display_write
+        return hw, shown, j3_restore
+
+    def j3_close_error():
+        """The error dialog shown, as (heading, body), closed; None if none."""
+        d = win.get_visible_dialog()
+        if not isinstance(d, Adw.AlertDialog):
+            return None
+        told = (d.get_heading(), d.get_body())
+        d.force_close()
+        return told
+
+    def j3_state():
+        """What applying a preset that fails must leave as it was."""
+        return dict(
+            active=win.active_preset, values=dict(win.active_values),
+            state=win.preset_state, adjusted=dict(win.preset_adjusted),
+            waiting=win._pending_preset, pending=dict(win.pending),
+            here=win._confirmed_here, slots=dict(win._slot_presets),
+            confirmed=dict(win._slot_confirmed), unwritten=win._preset_unwritten,
+            mark=win.tray_preset_mark(), toast=win._toast_text.get_label(),
+            device=dict(win.device_values))
+
+    def j3_deep_not_applied():
+        """S1: applying a preset nested too deeply fails before anything is
+        written: its error; nothing written to the wheelbase or the
+        display; no message, notification, Undo or pending; the preset
+        applied as confirmed before stays as it was. Listed by its file
+        name, without a folder."""
+        deep = config.preset_path("Deep Smoke")
+        notes, desktop, restore = [], [], None
+        try:
+            win.preset_display_row.set_active(True)
+            win._apply_preset(gt3)              # confirmed, the usual way
+            here = win._confirmed_here
+            check(win.active_preset == gt3 and win.preset_state == "applied"
+                  and here is not None and here.path == gt3,
+                  f"S1: GT3 applied as confirmed first: {win.preset_state} {here}")
+            deep.write_bytes(j3_deep_65("Deep Smoke"))
+            win._presets_changed()
+            before, values_before = j3_state(), win.active_values
+            hw, shown, restore = j3_watch_writes()
+            win._notify = lambda *a, **k: notes.append(a)
+            win._desktop_notify = lambda *a, **k: desktop.append(a)
+            win._apply_preset(deep)
+            told = j3_close_error()
+            check(told == ("Could not load preset",
+                           "Deep Smoke.json is nested too deeply to be a preset"),
+                  f"S1: its error shown: {told}")
+            check(hw == [] and shown == [],
+                  f"S1: nothing written to the wheelbase or display: {hw} {shown}")
+            check(notes == [] and desktop == [],
+                  f"S1: no message, Undo or notification: {notes} {desktop}")
+            check(j3_state() == before and win.active_values is values_before
+                  and win._confirmed_here is here,
+                  f"S1: all as it was: {j3_state()} / {before}")
+            entries = application._tray_presets()
+            check(("Deep Smoke", str(deep), False) in entries
+                  and not any(isinstance(e[1], list)
+                              and any(k == str(deep) for _n, k, _c in e[1])
+                              for e in entries),
+                  f"S1: in the tray by its file name, in no folder: {entries}")
+            check(dict((n, on) for n, _k, on in (e for e in entries if len(e) == 3)
+                       if n.startswith("Test GT3")).get("Test GT3") is True,
+                  f"S1: GT3 still checked in the tray: {entries}")
+        finally:
+            if restore is not None:
+                restore()
+            win.__dict__.pop("_notify", None)
+            win.__dict__.pop("_desktop_notify", None)
+            j3_close_error()                    # left only if a check failed
+            win.preset_display_row.set_active(False)
+            deep.unlink(missing_ok=True)
+            win._presets_changed()
+        check(win.active_preset == gt3 and config.get_setting("preset_on_display") is None,
+              "S1: GT3 active again, the display option off, as the next steps expect")
+    yield "preset nested too deeply not applied", j3_deep_not_applied
+
+    def j3_game_with_deep_preset():
+        """S2: two games start, the first with a preset nested too deeply:
+        its error, the watch goes on and applies the second one's preset,
+        exactly its writes; nothing again while they run; both stopped."""
+        deep, good = config.preset_path("Deep Game"), config.preset_path("Rally Good")
+        real_running, real_watch = games.running_games, win._game_watch
+        games_before, running = win.games_page.games, set()
+        notes, desktop, restore = [], [], None
+        try:
+            deep.write_bytes(j3_deep_65("Deep Game"))
+            config.write_preset(good, "Rally Good", {"SHO": 50})
+            win._presets_changed()
+            win.preset_display_row.set_active(True)
+            win._apply_preset(gt3)              # GT3 (SHO 40) on the wheelbase
+            check((dev / "SHO").read_text().strip() == "40" and win.active_preset == gt3,
+                  "S2: GT3 on the wheelbase first")
+            win._game_watch = games.StartWatch(gone_seconds=0)
+            games.running_games = lambda: set(running)
+            win.games_page.games = [
+                dict(game="process:j3deep", name="Deep Racer", preset="Deep Game.json",
+                     auto=True),
+                dict(game="process:j3good", name="Good Racer", preset="Rally Good.json",
+                     auto=True)]
+            hw, shown, restore = j3_watch_writes()
+            win._notify = lambda *a, **k: notes.append(a)
+            win._desktop_notify = lambda *a, **k: desktop.append(a)
+            running.update({"process:j3deep", "process:j3good"})
+            result = win._check_games()
+            told = j3_close_error()
+            check(result == GLib.SOURCE_CONTINUE, f"S2: the watch goes on: {result!r}")
+            check(told == ("Could not load preset",
+                           "Deep Game.json is nested too deeply to be a preset"),
+                  f"S2: the error of the first game's preset: {told}")
+            check(hw == [{str(dev / "SHO"): 50}] and shown == ["Ral"],
+                  f"S2: only the second game's preset written: {hw} {shown}")
+            check(win.active_preset == good and win.preset_state == "applied"
+                  and (dev / "SHO").read_text().strip() == "50",
+                  f"S2: the second game's preset applied: {win.active_preset} "
+                  f"{win.preset_state}")
+            check(notes and not any("Deep" in str(n) for n in notes + desktop),
+                  f"S2: no message for the preset nested too deeply: {notes} {desktop}")
+            check(win._game_watch.running == {"process:j3deep", "process:j3good"},
+                  f"S2: both games seen running: {win._game_watch.running}")
+            hw.clear()
+            shown.clear()
+            again = win._check_games()          # still running: nothing again
+            check(again == GLib.SOURCE_CONTINUE and hw == [] and shown == []
+                  and j3_close_error() is None,
+                  f"S2: nothing applied again while they run: {hw} {shown}")
+            running.clear()
+            win._check_games()
+            check(win._game_watch.running == set() and hw == [] and shown == [],
+                  f"S2: both stopped: {win._game_watch.running}")
+        finally:
+            if restore is not None:
+                restore()
+            games.running_games = real_running
+            win._game_watch = real_watch
+            win.games_page.games = games_before
+            win.__dict__.pop("_notify", None)
+            win.__dict__.pop("_desktop_notify", None)
+            j3_close_error()                    # left only if a check failed
+            win.preset_display_row.set_active(False)
+            deep.unlink(missing_ok=True)
+            good.unlink(missing_ok=True)
+            win._apply_preset(gt3)              # as the next steps expect
+            win._presets_changed()
+        check(win.active_preset == gt3 and (dev / "SHO").read_text().strip() == "40"
+              and config.get_setting("preset_on_display") is None,
+              "S2: GT3 active again, the display option off, as the next steps expect")
+    yield "game preset nested too deeply", j3_game_with_deep_preset
+
+    def j3_deep_in_a_slot():
+        """S3: a preset applied as confirmed in a slot is replaced outside
+        Understeer by one nested too deeply; back in that slot: no preset
+        active, its confirmation dropped, not applied again, nothing
+        written to the wheelbase or the display."""
+        two = config.preset_path("Slot Deep")
+        config.write_preset(two, "Slot Deep", {"SHO": 30})
+        win._presets_changed()
+        first = int((dev / "SLOT").read_text())
+        second = 2 if first != 2 else 3
+        restore = None
+
+        def j3_on_slot(slot, sho):
+            """The wheelbase switched slots: they hold their own values."""
+            (dev / "SLOT").write_text(f"{slot}\n")
+            (dev / "SHO").write_text(f"{sho}\n")
+            win._load_from_device()
+        try:
+            # Prepared the usual way: applied as confirmed in the second slot
+            win.preset_display_row.set_active(True)
+            check(win.active_preset == gt3 and win.preset_state == "applied",
+                  f"S3: GT3 applied first: {win.preset_state}")
+            j3_on_slot(second, 70)
+            win._apply_preset(two)
+            info = win._confirmed_here
+            check(win.active_preset == two and win.preset_state == "applied"
+                  and info is not None and info.path == two,
+                  f"S3: Slot Deep applied as confirmed: {win.preset_state} {info}")
+            key = info.slot_key if info is not None else None
+            j3_on_slot(first, 40)
+            check(win.active_preset == gt3 and win._slot_presets.get(key) == two
+                  and win._slot_confirmed.get(key) is info,
+                  f"S3: Slot Deep kept as confirmed for its slot: {win._slot_presets}")
+            two.write_bytes(j3_deep_65("Slot Deep"))    # replaced outside Understeer
+            # What is checked: switching back to that slot
+            hw, shown, restore = j3_watch_writes()
+            j3_on_slot(second, 30)
+            check(win.active_preset is None and win.preset_state is None
+                  and win._confirmed_here is None and key not in win._slot_presets
+                  and key not in win._slot_confirmed,
+                  f"S3: no preset active, its confirmation dropped: {win.active_preset} "
+                  f"{win.preset_state} {win._slot_presets} {win._slot_confirmed}")
+            check(win.tray_preset_mark() == (False, "")
+                  and not any(e[2] for e in application._tray_presets() if len(e) == 3),
+                  f"S3: nothing checked in the tray: {win.tray_preset_mark()}")
+            check(hw == [] and shown == [] and win.get_visible_dialog() is None,
+                  f"S3: nothing written, not applied again, no dialog: {hw} {shown}")
+            restore()
+            restore = None
+        finally:
+            if restore is not None:
+                restore()
+            win.preset_display_row.set_active(False)
+            two.unlink(missing_ok=True)
+            j3_on_slot(first, 40)
+            win._presets_changed()
+        check(win.active_preset == gt3 and config.get_setting("preset_on_display") is None,
+              "S3: GT3 active again, the display option off, as the next steps expect")
+    yield "slot preset nested too deeply", j3_deep_in_a_slot
 
     def menu_entries():
         labels = []

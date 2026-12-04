@@ -267,10 +267,29 @@ def _scan():
         return []
     result = []
     for f in sorted(CONFIG_DIR.glob("*.json")):
-        data = _read_json(f)
+        data = _listed(f)
         name = data.get("name") if isinstance(data.get("name"), str) else f.stem
         result.append((name, f, clean_folder(data.get("folder"))))
     return result
+
+
+def _listed(path):
+    """The dict of the preset file at path as the list of presets reads
+    it (its name and folder), {} if it can't be read as one: damaged, no
+    object, or nested deeper than MAX_PRESET_DEPTH (refused the same on
+    every Python; within the limit, json.loads() may still give up).
+    Such a file is listed by its file name, without a folder, as a
+    damaged one always was; applying it still fails (read_preset()).
+    Its file keeps the folder stored in it, which shows again once the
+    file can be read. Nothing is written."""
+    try:
+        text = pathlib.Path(path).read_text(encoding="utf-8")
+        if _nested_deeper(text, MAX_PRESET_DEPTH):
+            return {}
+        data = json.loads(text)
+    except (OSError, ValueError, RecursionError):  # also JSONDecodeError, UnicodeDecodeError
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def list_presets():
@@ -347,7 +366,7 @@ def existing_folder(folder, besides=None):
 
 def preset_folder(path):
     """The folder of the preset at path, or None."""
-    return clean_folder(_read_json(path).get("folder"))
+    return clean_folder(_listed(path).get("folder"))
 
 
 def preset_path(name):
@@ -357,9 +376,19 @@ def preset_path(name):
 
 def read_preset(path):
     """Return (name, values) of a preset file. Raises OSError, or
-    ValueError for a file that holds no preset."""
+    ValueError for a file that holds no preset, also for one nested
+    deeper than MAX_PRESET_DEPTH (the preset object counted): refused
+    before json.loads() reads it, the same on every Python. Otherwise
+    read as leniently as ever, not as parse_preset() reads."""
     path = pathlib.Path(path)
-    data = json.loads(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    # Not in the try below: refused before json.loads() is given the text
+    if _nested_deeper(text, MAX_PRESET_DEPTH):
+        raise ValueError(f"{path.name} is nested too deeply to be a preset")
+    try:
+        data = json.loads(text)
+    except RecursionError:
+        raise ValueError(f"{path.name} is nested too deeply to be a preset") from None
     if not isinstance(data, dict) or not isinstance(data.get("values", {}), dict):
         raise ValueError(f"{path.name} holds no preset")
     name = data.get("name")

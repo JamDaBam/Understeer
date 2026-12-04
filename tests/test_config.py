@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import pathlib
 import stat
@@ -1877,3 +1878,302 @@ def test_rename_in_the_same_file_that_cant_be_written(games, monkeypatch):
     with pytest.raises(OSError):
         config.rename_preset(path, "A/B")
     assert path.read_bytes() == raw and not _temps()
+
+
+# -- reading presets leniently, JSON-3: nested too deeply -----------------------
+# read_preset() and the list of presets (_listed(), for _scan() and
+# preset_folder()) count as parse_preset() does, with MAX_PRESET_DEPTH,
+# before json.loads() reads the text; within the limit they read as
+# leniently as ever. A file nested too deeply is listed by its file name,
+# without a folder; its file keeps the folder stored in it.
+
+def _preset_bytes_file(name, content):
+    """The preset file name.json in the config folder holding content
+    (bytes, or text written as UTF-8), as it is; its path."""
+    path = config.preset_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content.encode() if isinstance(content, str) else content)
+    return path
+
+
+def _too_deep_in_wrc(which):
+    """Bytes of a preset "Deep" nested too deeply, "folder": "WRC" stored
+    in it: 100000 lists in its note, or 65 levels in all."""
+    if which == "nested-100000":
+        return (b'{"name": "Deep", "folder": "WRC", "values": {"FF": 65}, "note": '
+                + b"[" * 100000 + b"]" * 100000 + b"}")
+    data, _text = _deep_preset(65, "mixed", "note")
+    assert _depth(data) == 65                               # built as meant
+    return json.dumps(dict(data, folder="WRC")).encode()   # compact
+
+
+_WRC = {"A Climb": {"name": "Climb", "folder": "WRC", "values": {"FF": 40}},
+        "C Rally": {"name": "Rally", "folder": "WRC", "values": {"FF": 70}},
+        "D Drift": {"name": "Drift", "folder": "BeamNG", "values": {"FF": 55}}}
+
+
+def _wrc_presets(content):
+    """Climb and Rally in WRC, Drift in BeamNG, "B Deep" holding content
+    and app.json (a language); {file stem: path}."""
+    paths = {stem: _preset_bytes_file(stem, json.dumps(data, indent=2))
+             for stem, data in _WRC.items()}
+    paths["B Deep"] = _preset_bytes_file("B Deep", content)
+    config.set_setting("language", "de")
+    return paths
+
+
+@pytest.mark.parametrize("depth", [63, 64, 65])
+@pytest.mark.parametrize("kind, where", [("lists", "note"), ("mixed", "values")])
+def test_read_preset_nesting_limit(home, monkeypatch, depth, kind, where):
+    """Up to 64 levels (the preset counted) are read, deep data in the note
+    or in an unknown entry of the values; 65 are a ValueError with the
+    file name, before json.loads() is given the text."""
+    data, text = _deep_preset(depth, kind, where)
+    assert _depth(data) == depth                            # built as meant
+    path = _preset_bytes_file("Deep", text)
+    seen, refused = _loads_spy(monkeypatch, [text] if depth > 64 else [])
+    if depth <= 64:
+        assert config.read_preset(path) == ("Deep", data["values"])
+        assert seen == [len(text)]
+    else:
+        with pytest.raises(ValueError) as e:
+            config.read_preset(path)
+        assert str(e.value) == "Deep.json is nested too deeply to be a preset"
+        assert seen == []
+    assert not refused and path.read_bytes() == text.encode()
+
+
+@pytest.mark.parametrize("lists", [62, 63], ids=["64-levels", "65-levels"])
+def test_read_preset_brackets_in_strings_dont_count(home, monkeypatch, lists):
+    """Brackets in strings (keys too), escaped quotes, backslashes and
+    unicode escapes don't count; the lists after the string do: 64 levels
+    are read, each string as it was written, 65 refused."""
+    text, data = _string_preset(lists)
+    bs = chr(92)
+    assert text.count(bs + "u00") == 3 and bs + "u0022" in text   # escapes kept
+    assert bs + '"' in text and bs + bs in text
+    assert _depth(data) == 2 + lists                        # built as meant
+    path = _preset_bytes_file("S", text)
+    seen, refused = _loads_spy(monkeypatch, [text] if lists > 62 else [])
+    if lists == 62:
+        assert config.read_preset(path) == ("S", data["values"])
+        assert config._listed(path) == data                 # its note too
+        assert seen == [len(text)] * 2
+    else:
+        with pytest.raises(ValueError,
+                           match="^S.json is nested too deeply to be a preset$"):
+            config.read_preset(path)
+        assert config._listed(path) == {}
+        assert seen == []
+    assert not refused
+
+
+@pytest.mark.parametrize("content", [
+    pytest.param(b"[" * 100000 + b"]" * 100000, id="nested-100000"),
+    pytest.param(_deep_preset(65, "mixed", "note")[1].encode(),
+                 id="too-deep-in-a-note")])
+def test_read_preset_never_gives_json_a_text_nested_too_deeply(home, monkeypatch,
+                                                                content):
+    """Nested too deeply: ValueError, with the file name, before
+    json.loads() is given the text; the file stays as it is."""
+    path = _preset_bytes_file("Deep", content)
+    seen, refused = _loads_spy(monkeypatch, [content.decode()])
+    with pytest.raises(ValueError) as e:
+        config.read_preset(path)
+    assert type(e.value) is ValueError
+    assert str(e.value) == "Deep.json is nested too deeply to be a preset"
+    assert seen == [] and not refused
+    assert path.read_bytes() == content
+
+
+def test_read_preset_recursion_error_is_a_value_error(home, monkeypatch):
+    """Where json.loads() gives up with RecursionError within the limit,
+    read_preset() raises the ValueError of a preset nested too deeply,
+    without the RecursionError."""
+    path, raw = _preset_file("Small", {"name": "Small", "values": {"FF": 65}})
+    calls = []
+
+    def too_deep(*args, **kwargs):
+        calls.append(args[0])
+        raise RecursionError("maximum recursion depth exceeded")
+    monkeypatch.setattr(config.json, "loads", too_deep)
+    with pytest.raises(ValueError) as e:
+        config.read_preset(path)
+    assert type(e.value) is ValueError
+    assert str(e.value) == "Small.json is nested too deeply to be a preset"
+    assert e.value.__cause__ is None and e.value.__suppress_context__
+    assert calls == [raw.decode()]              # given to json.loads(), once
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("content, name, check", [
+    (b'{"name": "A", "values": {"FF": 50, "FF": 60}, "name": "B"}', "B",
+     lambda v: v == {"FF": 60}),
+    (b'{"name": "N", "values": {"FF": NaN, "SHO": Infinity, "DRI": -Infinity}}', "N",
+     lambda v: list(v) == ["FF", "SHO", "DRI"] and isinstance(v["FF"], float)
+     and math.isnan(v["FF"]) and v["SHO"] == math.inf and v["DRI"] == -math.inf),
+    (b'{"values": {"FF": 1e400, "SHO": 60}}', "Lenient",
+     lambda v: v == {"FF": math.inf, "SHO": 60}),
+    (b'{"understeer_preset": 9, "name": "U", "folder": "WRC", "later": true, '
+     b'"note": {"by": [1, {"a": 2}]}, "values": {"FF": 70, "XYZ": [1, {"a": 2}], '
+     b'"DRI": "x"}}', "U",
+     lambda v: v == {"FF": 70, "XYZ": [1, {"a": 2}], "DRI": "x"}),
+], ids=["duplicates", "nan-infinity", "too-big-number", "unknown-fields"])
+def test_read_preset_stays_lenient(home, monkeypatch, content, name, check):
+    """What parse_preset() refuses or keeps apart, read_preset() still
+    reads as it always did: the last of keys given twice, NaN and
+    Infinity, 1e400 as infinity, fields and entries it doesn't know (the
+    name as given, else the file name). Kept compatible only: values like
+    these are no settings for the wheelbase (sharing.clean_values())."""
+    path = _preset_bytes_file("Lenient", content)
+    seen, refused = _loads_spy(monkeypatch)
+    got_name, values = config.read_preset(path)
+    assert got_name == name and check(values)
+    assert seen == [len(content)] and not refused
+
+
+@pytest.mark.parametrize("which", ["nested-100000", "too-deep-in-a-note"])
+def test_a_preset_nested_too_deeply_is_listed_by_its_file_name(home, monkeypatch,
+                                                                which):
+    """Listed by its file name without a folder, never given to
+    json.loads(); WRC stays stored in its file. The other presets are
+    listed as always, with their names, folders and order; no file
+    changes, app.json neither."""
+    content = _too_deep_in_wrc(which)
+    assert content.count(b'"folder": "WRC"') == 1          # stored in it
+    p = _wrc_presets(content)
+    a, deep, c, d = p["A Climb"], p["B Deep"], p["C Rally"], p["D Drift"]
+    before = _files()
+    seen, refused = _loads_spy(monkeypatch, [content.decode()])
+    assert config.list_presets() == [("Climb", a), ("B Deep", deep), ("Rally", c),
+                                     ("Drift", d)]
+    assert config.list_presets_by_folder(empty=True) == [
+        (None, [("B Deep", deep)]), ("BeamNG", [("Drift", d)]),
+        ("WRC", [("Climb", a), ("Rally", c)])]
+    assert config.list_folders() == ["BeamNG", "WRC"]
+    assert config.preset_folder(deep) is None and config.preset_folder(c) == "WRC"
+    assert not refused and len(content) not in seen
+    assert _files() == before and _no_part_files()
+
+
+def test_the_list_keeps_a_preset_nested_up_to_the_limit(home, monkeypatch):
+    """64 levels, twice side by side: listed with its name, in its folder."""
+    data = _deep_rally()
+    assert _depth(data) == 64                               # built as meant
+    text = json.dumps(data)                                 # compact
+    path = _preset_bytes_file("Rally", text)
+    seen, refused = _loads_spy(monkeypatch)
+    assert config.list_presets_by_folder() == [("WRC", [("Rally", path)])]
+    assert config.preset_folder(path) == "WRC"
+    assert config.read_preset(path) == ("Rally", data["values"])
+    assert seen == [len(text)] * 3 and not refused
+
+
+def test_a_recursion_error_lists_the_preset_by_its_file_name(home, monkeypatch):
+    """Where json.loads() gives up with RecursionError on one file: that
+    one is listed by its file name without a folder, reading it is a
+    ValueError; the others as always; no file changes."""
+    a = _preset_bytes_file("A Drift", json.dumps(
+        {"name": "Drift", "folder": "BeamNG", "values": {"FF": 55}}))
+    small = json.dumps({"name": "Small", "folder": "WRC", "values": {"FF": 65}})
+    b = _preset_bytes_file("B Small", small)
+    before = _files()
+    seen, refused = _loads_spy(monkeypatch)
+    spy, gave_up = config.json.loads, []
+
+    def loads(text, *args, **kwargs):
+        if text == small:                   # where json.loads() gives up
+            gave_up.append(text)
+            raise RecursionError("maximum recursion depth exceeded")
+        return spy(text, *args, **kwargs)   # the others through the spy
+    monkeypatch.setattr(config.json, "loads", loads)
+    assert config.list_presets_by_folder() == [
+        (None, [("B Small", b)]), ("BeamNG", [("Drift", a)])]
+    assert config.preset_folder(b) is None and config.preset_folder(a) == "BeamNG"
+    with pytest.raises(ValueError,
+                       match="^B Small.json is nested too deeply to be a preset$"):
+        config.read_preset(b)
+    assert len(gave_up) == 3 and seen == [len(a.read_bytes())] * 2 and not refused
+    assert _files() == before
+
+
+@pytest.mark.parametrize("change", ["rename", "delete", "move-in", "move-out"])
+def test_folder_changes_leave_a_preset_nested_too_deeply_as_it_is(home, monkeypatch,
+                                                                   change):
+    """WRC holds Climb and Rally (shown) and Deep (65 levels, WRC stored in
+    it, shown without a folder). Renaming or deleting WRC changes Climb
+    and Rally only; moving Deep into a folder or out of any is a
+    ValueError. Deep stays as it is, byte for byte; app.json changes only
+    as the folder change asks; no file is made or taken away."""
+    content = _too_deep_in_wrc("too-deep-in-a-note")
+    p = _wrc_presets(content)
+    a, deep, c, d = p["A Climb"], p["B Deep"], p["C Rally"], p["D Drift"]
+    before = _files()
+    assert len(content) not in {len(v) for k, v in before.items() if k != "B Deep.json"}
+    seen, refused = _loads_spy(monkeypatch, [content.decode()])
+    expected = dict(before)
+    if change in ("rename", "delete"):
+        new = "Gravel" if change == "rename" else None
+        moved = (config.rename_folder("WRC", new) if change == "rename"
+                 else config.delete_folder("WRC"))
+        assert moved == 2                                   # Climb and Rally
+        for stem in ("A Climb", "C Rally"):
+            data = {"name": _WRC[stem]["name"]}
+            if new:
+                data["folder"] = new
+            data["values"] = _WRC[stem]["values"]
+            expected[stem + ".json"] = json.dumps(data, indent=2).encode()
+        if new:
+            expected["settings/app.json"] = json.dumps(
+                {"language": "de", "preset_folders": ["Gravel"]},
+                indent=2, sort_keys=True).encode()
+        shown = ([(None, [("B Deep", deep)]), ("BeamNG", [("Drift", d)]),
+                  ("Gravel", [("Climb", a), ("Rally", c)])] if new else
+                 [(None, [("Climb", a), ("B Deep", deep), ("Rally", c)]),
+                  ("BeamNG", [("Drift", d)])])
+    else:
+        with pytest.raises(ValueError,
+                           match="^B Deep.json is nested too deeply to be a preset$"):
+            config.set_preset_folder(deep, "BeamNG" if change == "move-in" else None)
+        shown = [(None, [("B Deep", deep)]), ("BeamNG", [("Drift", d)]),
+                 ("WRC", [("Climb", a), ("Rally", c)])]
+    # Stored: Deep keeps WRC in its file; shown: without a folder
+    assert _files() == expected and _no_part_files()
+    assert deep.read_bytes() == content and content.count(b'"folder": "WRC"') == 1
+    assert config.preset_folder(deep) is None
+    assert config.list_presets_by_folder() == shown
+    assert not refused and len(content) not in seen
+
+
+@pytest.mark.parametrize("change", ["after-rename", "after-delete"])
+def test_a_preset_readable_again_shows_in_its_stored_folder(home, monkeypatch, change):
+    """Deep, nested too deeply with WRC stored in it, is left out when WRC
+    is renamed or deleted. Made readable later outside Understeer, with
+    its folder kept, it shows in WRC again; app.json stays as it was."""
+    content = _too_deep_in_wrc("too-deep-in-a-note")
+    assert content.count(b'"folder": "WRC"') == 1          # stored in it
+    p = _wrc_presets(content)
+    a, deep, c, d = p["A Climb"], p["B Deep"], p["C Rally"], p["D Drift"]
+    seen, refused = _loads_spy(monkeypatch, [content.decode()])
+    if change == "after-rename":
+        assert config.rename_folder("WRC", "Gravel") == 2
+    else:
+        assert config.delete_folder("WRC") == 2
+    assert deep.read_bytes() == content and config.preset_folder(deep) is None
+    app = config.APP_SETTINGS_FILE.read_bytes()
+    # Made readable outside Understeer, the folder stored in it kept
+    deep.write_bytes(json.dumps({"name": "Deep", "folder": "WRC",
+                                 "values": {"FF": 65, "XYZ": 5}}).encode())
+    if change == "after-rename":
+        assert config.list_presets_by_folder(empty=True) == [
+            ("BeamNG", [("Drift", d)]), ("Gravel", [("Climb", a), ("Rally", c)]),
+            ("WRC", [("Deep", deep)])]
+        assert config.list_folders() == ["BeamNG", "Gravel", "WRC"]
+    else:
+        assert config.list_presets_by_folder(empty=True) == [
+            (None, [("Climb", a), ("Rally", c)]), ("BeamNG", [("Drift", d)]),
+            ("WRC", [("Deep", deep)])]
+        assert config.list_folders() == ["BeamNG", "WRC"]
+    assert config.preset_folder(deep) == "WRC" and config.existing_folder("wrc") == "WRC"
+    assert config.APP_SETTINGS_FILE.read_bytes() == app
+    assert not refused
