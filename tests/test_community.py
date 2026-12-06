@@ -154,20 +154,54 @@ def test_refused_answers_are_closed(server, monkeypatch, status, location,
 
 
 def test_timeout(server):
-    server.answer = lambda h: (time.sleep(1.5), h.send_body(GOOD))
-    assert kind(community.download, timeout=0.3) == "timeout"
+    gave_up = threading.Event()     # the client has stopped waiting
+    returned = threading.Event()    # the answer function has returned
+
+    def late(h):
+        gave_up.wait(1.5)           # holds the answer back, at most 1.5 s
+        returned.set()              # and writes nothing: nobody reads it any more
+    server.answer = late
+    try:
+        assert kind(community.download, timeout=0.3) == "timeout"
+    finally:
+        gave_up.set()
+    assert returned.wait(1.5)
+    assert len(server.requests) == 1
 
 
 def test_slow_download_hits_the_deadline(server):
+    gave_up = threading.Event()     # the client has stopped reading
+    returned = threading.Event()    # the answer function has returned
+    hung_up = []                    # when a write found the connection closed
+
     def trickle(h):
         h.send_response(200)
         h.end_headers()
         for _i in range(20):
-            h.wfile.write(b" ")
-            h.wfile.flush()
-            time.sleep(0.05)
+            if gave_up.is_set():
+                break               # nobody reads any more: write nothing
+            try:
+                h.wfile.write(b" ")
+                h.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                hung_up.append(time.monotonic())    # checked by the test below
+                break
+            gave_up.wait(0.05)      # a byte each 0.05 s while it reads
+        returned.set()
     server.answer = trickle
-    assert kind(community.download, deadline=0.2) == "timeout"
+    start = time.monotonic()
+    try:
+        with pytest.raises(community.Error) as e:
+            community.download(deadline=0.2)
+    finally:
+        gave_up.set()
+    assert e.value.kind == "timeout"
+    assert str(e.value) == "the download took too long"   # not a socket timeout
+    assert returned.wait(1.5)
+    assert len(server.requests) == 1
+    # The client closes only once past its deadline, so a write can find the
+    # connection closed only after it; one before tells of another failure.
+    assert all(at > start + 0.2 for at in hung_up)
 
 
 def test_network_unavailable(monkeypatch):
