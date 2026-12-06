@@ -273,6 +273,7 @@ class PresetsMixin:
     def _rebuild_presets_list(self):
         while (child := self.presets_box.get_first_child()) is not None:
             self.presets_box.remove(child)
+        self.preset_columns.clear()     # all of its grids are made again here
         groups = config.list_presets_by_folder(empty=True)
         presets = [p for _f, group in groups for p in group]
         loose = groups[0][1] if groups and groups[0][0] is None else []
@@ -294,8 +295,10 @@ class PresetsMixin:
         actions.append(folder_tile)
         actions.append(self._sim_defaults_tile())
         actions.set_sensitive(not choosing)     # nothing to choose there
-        # The presets without a folder; dropping one here takes it out
-        self.presets_flow = layout.tile_grid(max_per_line=7, columns=self.preset_columns)
+        # The presets without a folder, if there are any; dropping one on
+        # their section takes it out of its folder
+        self.presets_flow = layout.tile_grid(
+            max_per_line=7, columns=self.preset_columns) if loose else None
         if loose or len(groups) > (1 if loose else 0):
             self.presets_box.append(self._preset_section(None, loose))
         for folder, group in groups:

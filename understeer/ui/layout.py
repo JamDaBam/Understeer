@@ -63,6 +63,13 @@ class Columns:
         self._grids.append(grid)
         self.schedule()
 
+    def clear(self):
+        """Forget all grids, when the page takes all of them off to build
+        new ones: one never put on the page would otherwise stay here (see
+        _update()). The width stays until the new tiles are measured; an
+        update already waiting just sees the grids added since."""
+        self._grids = []
+
     def schedule(self):
         """Measure again once the main loop is idle, e.g. after tiles were
         added or the layout changed."""
