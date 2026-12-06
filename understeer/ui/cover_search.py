@@ -67,6 +67,7 @@ class KeyRow:
         self._timer = 0
         self._check_id = 0          # ignores answers about an older key
         self._loading = False
+        self._unsaved = None        # a key that couldn't be saved, as typed
         self.show_saved()
         self.row.connect("changed", self._changed)
         self.row.connect("entry-activated", lambda r: self.flush())
@@ -87,6 +88,7 @@ class KeyRow:
     def _changed(self, _row):
         if self._loading:
             return
+        self._unsaved = None
         self.row.remove_css_class("error")
         self._stop_timer()
         self._timer = GLib.timeout_add(self.DELAY_MS, self._timeout)
@@ -97,18 +99,27 @@ class KeyRow:
         return False
 
     def flush(self):
-        """Save the entered key now, if it differs from the saved one."""
+        """Save the entered key now, if it differs from the saved one. If
+        it can't be saved (told by config.set_setting()), the row is
+        marked and nothing is checked or said to be saved; typing again
+        tries again."""
         self._stop_timer()
         key = self.row.get_text().strip()
         if key == saved_key():
+            self.row.remove_css_class("error")
             return
+        if key == self._unsaved:
+            return              # refused as typed: not tried again by itself
         self._check_id += 1
+        if not config.set_setting(KEY_SETTING, key or None):
+            self.row.add_css_class("error")
+            self._unsaved = key
+            return
+        self._unsaved = None
         if not key:
-            config.set_setting(KEY_SETTING, None)
             log.info("SteamGridDB API key removed")
             self.notify(_("SteamGridDB API key removed"))
             return
-        config.set_setting(KEY_SETTING, key)
         log.info("SteamGridDB API key saved")
         check_id = self._check_id
 
@@ -379,8 +390,8 @@ class CoverSearch:
                 stack.set_visible_child_name("covers")
                 self.page.window._notify(error_text(error))
                 return
-            game["steamgriddb"] = found["id"]     # finds it again by itself
-            ok = self.page.set_cover(game, str(path))
+            # With its id it finds it again by itself; kept only if saved
+            ok = self.page.set_cover(game, str(path), steamgriddb=found["id"])
             try:
                 path.unlink()
             except OSError:

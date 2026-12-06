@@ -9,7 +9,7 @@ from .. import log as session_log
 from ..i18n import _
 from . import files, theme
 from .layout import SwitchRow
-from .look_prefs import LookGroups
+from .look_prefs import LookGroups, restoring, show_stored
 from .report_dialog import ReportDialog
 
 LAYOUTS = ["full", "compact"]      # tile sizes, see SettingTile.set_compact
@@ -264,9 +264,13 @@ class PreferencesMixin:
         return group
 
     def _set_preset_on_display(self, on):
-        if on != bool(config.get_setting(PRESET_ON_DISPLAY, False)):
-            log.info("Preset name on the wheel display: %s", "on" if on else "off")
-            config.set_setting(PRESET_ON_DISPLAY, on or None)
+        stored = bool(config.get_setting(PRESET_ON_DISPLAY, False))
+        if on != stored and not restoring(self.preset_display_row):
+            if config.set_setting(PRESET_ON_DISPLAY, on or None):
+                log.info("Preset name on the wheel display: %s",
+                         "on" if on else "off")
+            else:
+                show_stored(self.preset_display_row, stored)
 
     def _display_group(self):
         """A test of the display of the steering wheel: whether there is
@@ -372,7 +376,11 @@ class PreferencesMixin:
 
         def run_changed(row, _param):
             on = row.get_active()
-            config.set_setting("background", on or None)
+            if restoring(row):
+                return
+            if not config.set_setting("background", on or None):
+                show_stored(row, bool(config.get_setting("background")))
+                return
             log.info("Running in the background %s", "on" if on else "off")
             self.get_application().update_tray()
             login.set_sensitive(on)
@@ -382,7 +390,11 @@ class PreferencesMixin:
 
         def notify_changed(row, _param):
             on = row.get_active()
-            config.set_setting("game_notifications", None if on else False)
+            if restoring(row):
+                return
+            if not config.set_setting("game_notifications", None if on else False):
+                show_stored(row, bool(config.get_setting("game_notifications", True)))
+                return
             log.info("Notifications when a game starts %s", "on" if on else "off")
 
         def login_changed(row, _param):
@@ -506,8 +518,8 @@ class PreferencesMixin:
         layout = config.get_text("layout")
         self.layout = layout if layout in LAYOUTS else "full"
         self._apply_layout()
-        self.axis_roles = config.load_axis_roles()
-        self.roles_before_hidden = config.load_roles_before_hidden()
+        (self.axis_roles, self.roles_before_hidden,
+         self.axes_loaded) = config.read_axis_roles()
 
         def rebuild():
             self.relocalize()

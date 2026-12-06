@@ -3406,3 +3406,47 @@ msgstr "andere Änderungen, nicht darstellbarer Gerätewert: {ids}"
 #: understeer/ui/presets.py:887
 msgid "Some values of the wheelbase can't be shown here"
 msgstr "Einige Gerätewerte sind hier nicht darstellbar"
+
+#: understeer/ui/games_page.py:151
+msgid "Not saved: {file} changed meanwhile and was read again. Please make the change again."
+msgstr "Nicht gespeichert: {file} wurde inzwischen geändert und neu eingelesen. Bitte nimm die Änderung noch einmal vor."
+
+#: understeer/ui/games_page.py:154
+msgid "Not saved: {file} couldn't be written."
+msgstr "Nicht gespeichert: {file} konnte nicht geschrieben werden."
+
+#: understeer/ui/games_page.py:373
+msgid "Not saved: {file} couldn't be written. In the trash as well: {games}"
+msgstr "Nicht gespeichert: {file} konnte nicht geschrieben werden. Zusätzlich im Papierkorb: {games}"
+
+#: understeer/ui/games_page.py:405
+msgid "“{name}” is back, and in the trash as well"
+msgstr "„{name}“ ist zurück und liegt zusätzlich im Papierkorb"
+
+#: understeer/ui/games_page.py:487
+msgid "Not saved: {file} couldn't be written. A copy of the picture was left in the folder of pictures."
+msgstr "Nicht gespeichert: {file} konnte nicht geschrieben werden. Eine Kopie des Bildes ist im Bilderordner geblieben."
+
+#: understeer/ui/window.py:261
+msgid "Settings Not Saved"
+msgstr "Einstellungen nicht gespeichert"
+
+#: understeer/ui/window.py:262
+msgid "Understeer could not save {file}: it can't be read or written, or it was changed while Understeer was open. The file was left as it is, and your change is not saved in it. The log tells more."
+msgstr "Understeer konnte {file} nicht speichern: Die Datei kann nicht gelesen oder geschrieben werden, oder sie wurde geändert, während Understeer geöffnet war. Sie bleibt unverändert, und deine Änderung ist darin nicht gespeichert. Mehr dazu steht in der Logdatei."
+
+#: understeer/ui/window.py:852
+msgid "Not saved: {file} couldn't be written. The change holds until Understeer is closed."
+msgstr "Nicht gespeichert: {file} konnte nicht geschrieben werden. Die Änderung gilt, bis Understeer geschlossen wird."
+
+#: understeer/ui/presets.py:1704
+msgid "Not saved: {file} couldn't be written. Nothing was changed."
+msgstr "Nicht gespeichert: {file} konnte nicht geschrieben werden. Es wurde nichts geändert."
+
+#: understeer/ui/presets.py:1715
+msgid "Its folder shows only while a preset is in it: {file} couldn't be written."
+msgstr "Sein Ordner erscheint nur, solange ein Preset darin ist: {file} konnte nicht geschrieben werden."
+
+#: understeer/ui/presets.py:2626
+msgid "The folder “{folder}” is kept: {file} couldn't be written."
+msgstr "Der Ordner „{folder}“ bleibt: {file} konnte nicht geschrieben werden."

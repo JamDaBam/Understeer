@@ -108,10 +108,17 @@ def test_empty_slot_name_removes_it(home):
 
 
 def test_broken_slot_names_file(home):
+    """Read as no names; kept as it is, not written over (what it holds
+    may still be wanted once it is repaired), and written again once it
+    can be used."""
     config.SLOT_NAMES_FILE.parent.mkdir(parents=True)
     config.SLOT_NAMES_FILE.write_text("[1, 2")
     assert config.load_slot_names("0EB7:0020") == {}
-    config.save_slot_name("0EB7:0020", 3, "Rain")
+    assert config.save_slot_name("0EB7:0020", 3, "Rain") is False
+    assert config.SLOT_NAMES_FILE.read_text() == "[1, 2"
+    assert config.load_slot_names("0EB7:0020") == {}
+    config.SLOT_NAMES_FILE.write_text("{}")             # repaired
+    assert config.save_slot_name("0EB7:0020", 3, "Rain") is True
     assert config.load_slot_names("0EB7:0020") == {3: "Rain"}
 
 
@@ -2177,3 +2184,878 @@ def test_a_preset_readable_again_shows_in_its_stored_folder(home, monkeypatch, c
     assert config.preset_folder(deep) == "WRC" and config.existing_folder("wrc") == "WRC"
     assert config.APP_SETTINGS_FILE.read_bytes() == app
     assert not refused
+
+
+# -- settings files that can't be used are never written over (JSON-3b.2) -------
+# app.json, games.json, axes.json and slot_names.json: missing, read as they
+# are, or there but unusable; an unusable one is read as a missing one and
+# left as it is by every write. Extreme JSON never reaches json.loads().
+
+@pytest.fixture
+def settings(home, monkeypatch):
+    """The four settings files in the temporary home; refusals remembered
+    afresh and told to the list returned: (file name, automatic, why)."""
+    monkeypatch.setattr(config, "GAMES_FILE", config.CONFIG_DIR / "settings" / "games.json")
+    monkeypatch.setattr(config, "_logged", {})
+    monkeypatch.setattr(config, "_told", {})
+    monkeypatch.setattr(config, "_refusal_listener", None)
+    told = []
+    config.set_refusal_listener(
+        lambda path, automatic, why: told.append((path.name, automatic, why)))
+    config.CONFIG_DIR.joinpath("settings").mkdir(parents=True)
+    return told
+
+
+GAME = {"game": "steam:1", "name": "A", "preset": None, "auto": True}
+
+# file: (path, kind, a write the user asked for, the reading of nothing)
+SETTINGS_FILES = {
+    "app.json": (lambda: config.APP_SETTINGS_FILE, dict,
+                 lambda: config.set_setting("theme", "carbon"),
+                 lambda: (config.get_setting("theme"), config.get_text("theme"))
+                 == (None, None)),
+    "games.json": (lambda: config.GAMES_FILE, list,
+                   lambda: config.save_games([dict(GAME)]),
+                   lambda: config.load_games() == []
+                   and config.read_games()[0] == []),
+    "axes.json": (lambda: config.AXES_FILE, dict,
+                  lambda: config.save_axis_roles({"Pedals:1": "brake"}),
+                  lambda: config.read_axis_roles()[:2] == ({}, {})
+                  and config.load_axis_roles() == {}
+                  and config.load_roles_before_hidden() == {}),
+    "slot_names.json": (lambda: config.SLOT_NAMES_FILE, dict,
+                        lambda: config.save_slot_name("0EB7:0020", 1, "A"),
+                        lambda: config.load_slot_names("0EB7:0020") == {}),
+}
+
+
+def _deep(kind, depth):
+    """JSON of kind nested depth levels in all (the outermost counted)."""
+    if kind is list:
+        return b"[" * depth + b"]" * depth
+    return b'{"a": ' + b"[" * (depth - 1) + b"]" * (depth - 1) + b"}"
+
+
+# name: content for a file of kind
+UNUSABLE_CONTENT = {
+    "empty": lambda kind: b"",
+    "whitespace": lambda kind: b" \n\t\r ",
+    "damaged": lambda kind: b'{"theme": "carbon"' if kind is dict else b'[{"game": ',
+    "not-utf8": lambda kind: b'{"a": "\xff"}' if kind is dict else b'["\xff"]',
+    "bom": lambda kind: b"\xef\xbb\xbf" + (b"{}" if kind is dict else b"[]"),
+    "wrong-kind": lambda kind: b"[]" if kind is dict else b"{}",
+    "null": lambda kind: b"null",
+    "text": lambda kind: b'"carbon"',
+    "nested-65": lambda kind: _deep(kind, 65),
+    "nested-100000": lambda kind: _deep(kind, 100000),
+}
+
+
+def _seen(path):
+    """What is at path, to tell it unchanged: lstat and, for a regular
+    file, its bytes; for a symlink, where it leads."""
+    st = os.lstat(path)
+    if stat.S_ISREG(st.st_mode):
+        extra = path.read_bytes()
+    elif stat.S_ISLNK(st.st_mode):
+        extra = os.readlink(path)
+    else:
+        extra = None
+    return (st.st_mode, st.st_ino, st.st_size, st.st_mtime_ns, extra)
+
+
+def _settings_dir_listing():
+    return sorted(p.name for p in config.CONFIG_DIR.joinpath("settings").iterdir())
+
+
+def _no_writes(monkeypatch):
+    """write_file() fails the test if it is called at all."""
+    def write_file(path, data):
+        raise AssertionError(f"write_file was called for {path}")
+    monkeypatch.setattr(config, "write_file", write_file)
+
+
+def _check_left_alone(name, path, before, listing, told, write):
+    """A write the user asked for refused: False, the entry at path as it
+    was, no other file (no .part), told once, not as automatic."""
+    assert write() is False
+    assert _seen(path) == before and _settings_dir_listing() == listing
+    assert [t[:2] for t in told] == [(name, False)]
+
+
+@pytest.mark.parametrize("content", list(UNUSABLE_CONTENT))
+@pytest.mark.parametrize("name", list(SETTINGS_FILES))
+def test_an_unusable_settings_file_is_read_as_missing_and_left_alone(
+        settings, monkeypatch, name, content):
+    """Damaged, empty or only whitespace, not UTF-8, with a BOM, holding
+    no object (games.json: no list), nested too deeply: read as nothing,
+    never written (write_file() not called), told once. Text nested too
+    deeply never reaches json.loads()."""
+    where, kind, write, reads_nothing = SETTINGS_FILES[name]
+    path = where()
+    raw = UNUSABLE_CONTENT[content](kind)
+    path.write_bytes(raw)
+    deep = content.startswith("nested")
+    seen, refused = _loads_spy(monkeypatch, [raw.decode()] if deep else [])
+    assert config._settings_read(path, kind)[:2] == (config.UNUSABLE, None)
+    assert reads_nothing()
+    before, listing = _seen(path), _settings_dir_listing()
+    _no_writes(monkeypatch)
+    _check_left_alone(name, path, before, listing, settings, write)
+    assert write() is False and len(settings) == 1     # the same: told once
+    assert path.read_bytes() == raw and not refused
+    if deep:
+        assert seen == []
+
+
+def _make_entry(path, entry):
+    """Something at path that is no file that can be read."""
+    if entry == "directory":
+        path.mkdir()
+    elif entry == "fifo":
+        os.mkfifo(path)
+    elif entry == "broken-symlink":
+        os.symlink(path.parent / "nowhere.json", path)
+    elif entry == "symlink-to-directory":
+        (path.parent / "elsewhere").mkdir()
+        os.symlink(path.parent / "elsewhere", path)
+
+
+@pytest.mark.parametrize("entry", ["directory", "fifo", "broken-symlink",
+                                   "symlink-to-directory"])
+@pytest.mark.parametrize("name", list(SETTINGS_FILES))
+def test_an_entry_that_cant_be_read_is_no_missing_file(settings, monkeypatch,
+                                                       name, entry):
+    """A directory, a FIFO (read without blocking) or a symlink leading
+    nowhere or to a directory is there, but can't be used: not missing,
+    so nothing is made in its place."""
+    where, kind, write, reads_nothing = SETTINGS_FILES[name]
+    path = where()
+    _make_entry(path, entry)
+    assert config._settings_read(path, kind)[:2] == (config.UNUSABLE, None)
+    assert reads_nothing()
+    before, listing = _seen(path), _settings_dir_listing()
+    _no_writes(monkeypatch)
+    _check_left_alone(name, path, before, listing, settings, write)
+
+
+@pytest.mark.parametrize("error", ["read", "lstat"])
+@pytest.mark.parametrize("name", list(SETTINGS_FILES))
+def test_a_file_that_cant_be_read_is_left_alone(settings, monkeypatch, name, error):
+    """Reading fails (e.g. no permission), or the file seems gone but
+    looking at the entry fails: there but unusable, not missing."""
+    where, kind, write, reads_nothing = SETTINGS_FILES[name]
+    path = where()
+    path.write_bytes(b"{}" if kind is dict else b"[]")      # usable but for the error
+    real_read, real_lstat = config._read_regular, os.lstat
+
+    def read_regular(p, follow=True):
+        if pathlib.Path(p) == path:
+            if error == "read":
+                raise PermissionError(13, "Permission denied", str(p))
+            raise FileNotFoundError(2, "No such file or directory", str(p))
+        return real_read(p, follow)
+
+    def lstat(p, *args, **kwargs):
+        if error == "lstat" and isinstance(p, (str, os.PathLike)) \
+                and pathlib.Path(p) == path:
+            raise PermissionError(13, "Permission denied", str(p))
+        return real_lstat(p, *args, **kwargs)
+    monkeypatch.setattr(config, "_read_regular", read_regular)
+    before, listing = _seen(path), _settings_dir_listing()
+    monkeypatch.setattr(config.os, "lstat", lstat)
+    assert config._settings_read(path, kind)[:2] == (config.UNUSABLE, None)
+    assert reads_nothing()
+    _no_writes(monkeypatch)
+    assert write() is False
+    monkeypatch.setattr(config.os, "lstat", real_lstat)
+    assert _seen(path) == before and _settings_dir_listing() == listing
+    assert [t[:2] for t in settings] == [(name, False)]
+
+
+@pytest.mark.parametrize("name", list(SETTINGS_FILES))
+def test_a_missing_settings_file_is_made(settings, name):
+    """Nothing there (the settings folder there or not): read as nothing,
+    written as before."""
+    where, kind, write, reads_nothing = SETTINGS_FILES[name]
+    path = where()
+    path.parent.rmdir()
+    assert config._settings_read(path, kind) == (config.MISSING, None, None)
+    assert reads_nothing()
+    assert write() is True and path.is_file() and not settings
+    assert config._settings_read(path, kind)[0] == config.OK
+    assert _settings_dir_listing() == [path.name]
+
+
+def test_settings_are_still_read_leniently(settings):
+    """NaN, keys given twice and values of the wrong kind are read as ever;
+    a change keeps the rest, NaN written again as NaN."""
+    config.APP_SETTINGS_FILE.write_text(
+        '{"theme": "a", "theme": "carbon", "corner_radius": NaN, "layout": [1]}')
+    assert config.get_text("theme") == "carbon" and config.get_text("layout") is None
+    assert math.isnan(config.get_setting("corner_radius"))
+    assert config.set_setting("language", "de") is True
+    assert config.APP_SETTINGS_FILE.read_text() == (
+        '{\n  "corner_radius": NaN,\n  "language": "de",\n  "layout": [\n    1\n  ],\n'
+        '  "theme": "carbon"\n}')
+    config.GAMES_FILE.write_text('[{"game": "steam:1", "auto": NaN}, "junk", {"game": 5}]')
+    assert config.read_games() == ([{"game": "steam:1", "name": "steam:1",
+                                     "preset": None, "auto": True}], config.OK)
+    assert not settings
+
+
+# -- how deep a settings file may be nested (MAX_SETTINGS_DEPTH) ---------------
+
+@pytest.mark.parametrize("name", list(SETTINGS_FILES))
+@pytest.mark.parametrize("depth", [63, 64, 65])
+def test_settings_file_nesting_limit(settings, monkeypatch, name, depth):
+    """Up to 64 levels (the file's object or list counted) are read; 65
+    are refused before json.loads() is given them."""
+    where, kind, _write, _reads = SETTINGS_FILES[name]
+    raw = _deep(kind, depth)
+    expected = json.loads(raw) if depth <= 64 else None     # before the spy
+    where().write_bytes(raw)
+    seen, refused = _loads_spy(monkeypatch, [raw.decode()] if depth > 64 else [])
+    state, data, _why = config._settings_read(where(), kind)
+    if depth <= 64:
+        assert state == config.OK and data == expected
+        assert seen == [len(raw)]
+    else:
+        assert (state, data) == (config.UNUSABLE, None) and seen == []
+    assert not refused
+
+
+def test_brackets_in_setting_strings_dont_count(settings, monkeypatch):
+    """Brackets in strings (also escaped quotes before them) are no
+    levels: 64 levels with them are read."""
+    raw = ('{"key": "' + "[{" * 100 + chr(92) + '"[[", "x": '
+           + "[" * 63 + "]" * 63 + "}")
+    config.APP_SETTINGS_FILE.write_text(raw)
+    seen, refused = _loads_spy(monkeypatch)
+    assert config.get_text("key") == "[{" * 100 + '"[['
+    assert config.get_setting("x") == _nest([], 62)
+    assert seen == [len(raw)] * 2 and not refused
+
+
+def test_a_recursion_error_reading_a_settings_file_makes_it_unusable(settings,
+                                                                    monkeypatch):
+    """Where json.loads() gives up with RecursionError within the limit,
+    the file is unusable, not missing: left alone."""
+    config.APP_SETTINGS_FILE.write_text('{"theme": "carbon"}')
+    before = _seen(config.APP_SETTINGS_FILE)
+
+    def too_deep(*args, **kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+    monkeypatch.setattr(config.json, "loads", too_deep)
+    assert config._settings_read(config.APP_SETTINGS_FILE) == (
+        config.UNUSABLE, None, "is nested too deeply")
+    _no_writes(monkeypatch)
+    assert config.set_setting("language", "de") is False
+    assert _seen(config.APP_SETTINGS_FILE) == before
+
+
+@pytest.mark.parametrize("name", ["app.json", "games.json", "axes.json"])
+def test_nothing_nested_too_deeply_is_written(settings, monkeypatch, name):
+    """Data that would make a file nested deeper than the limit, which
+    reading would refuse, isn't written: False, the file as it was; 64
+    levels are written. (slot_names.json only stores texts in objects.)"""
+    where, kind, _write, _reads = SETTINGS_FILES[name]
+    path = where()
+    usable = b"{}" if kind is dict else b"[]"
+    path.write_bytes(usable)
+
+    def write(levels):          # the file levels deep, its object or list counted
+        if name == "app.json":              # {"deep": lists}
+            return config.set_setting("deep", _nest(1, levels - 1))
+        if name == "games.json":            # [{"note": lists}]
+            return config.save_games([dict(GAME, note=_nest(1, levels - 2))])
+        # {"before_hidden": {"Pedals:1": lists}}
+        return config.save_axis_roles({}, {"Pedals:1": _nest(1, levels - 2)})
+    seen, refused = _loads_spy(monkeypatch)
+    assert write(65) is False and path.read_bytes() == usable
+    assert [t[:2] for t in settings] == [(name, False)]
+    assert "nested too deeply" in settings[0][2]
+    assert write(64) is True
+    assert config._settings_read(path, kind)[0] == config.OK
+    assert not refused
+
+
+@pytest.mark.parametrize("value, why", [
+    (object(), "is not JSON serializable"),
+    ({1: "a", "b": "c"}, "can't be written"),           # keys can't be sorted
+], ids=["no-json", "unsortable-keys"])
+def test_settings_that_cant_be_written_as_json_are_not_written(settings, monkeypatch,
+                                                               value, why):
+    """json.dumps() refusing the data: False, the file as it was, told."""
+    config.APP_SETTINGS_FILE.write_text('{"theme": "carbon"}')
+    before = _seen(config.APP_SETTINGS_FILE)
+    _no_writes(monkeypatch)
+    assert config.set_setting("x", value) is False
+    assert _seen(config.APP_SETTINGS_FILE) == before
+    assert len(settings) == 1 and why in settings[0][2]
+
+
+def test_a_recursion_error_writing_settings_writes_nothing(settings, monkeypatch):
+    """Where json.dumps() gives up with RecursionError: False, nothing
+    written; NaN is still written as before (allow_nan kept)."""
+    config.GAMES_FILE.write_text("[]")
+
+    def too_deep(*args, **kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+    monkeypatch.setattr(config.json, "dumps", too_deep)
+    _no_writes(monkeypatch)
+    assert config.save_games([dict(GAME)]) is False
+    assert config.GAMES_FILE.read_text() == "[]"
+    assert settings == [("games.json", False, "can't be written: nested too deeply")]
+
+
+def test_nan_is_still_written(settings):
+    assert config.set_setting("x", float("nan")) is True
+    assert config.APP_SETTINGS_FILE.read_text() == '{\n  "x": NaN\n}'
+
+
+def test_a_settings_write_that_fails_is_false(settings, monkeypatch):
+    """write_file() failing (e.g. a full disk): False, told once for the
+    same failure, the file as it was, no .part file left."""
+    config.AXES_FILE.write_text('{"Pedals:1": "brake"}')
+    before, listing = _seen(config.AXES_FILE), _settings_dir_listing()
+
+    def disk_full(path, data):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(config, "write_file", disk_full)
+    assert config.save_axis_roles({"Pedals:1": "throttle"}) is False
+    assert config.save_axis_roles({"Pedals:1": "throttle"}) is False
+    assert _seen(config.AXES_FILE) == before and _settings_dir_listing() == listing
+    assert settings == [("axes.json", False,
+                         "can't be written: [Errno 28] No space left on device")]
+
+
+# -- the state a holder read a file in (save_games(), save_axis_roles()) --------
+
+def _games_held():
+    games, loaded = config.read_games()
+    return games, loaded
+
+
+def _axes_held():
+    roles, before, loaded = config.read_axis_roles()
+    return (roles, before), loaded
+
+
+HELD = {
+    "games": (lambda: config.GAMES_FILE, _games_held,
+              lambda data, loaded: config.save_games(data, loaded=loaded),
+              [dict(GAME)], b'[{"game": "steam:9", "name": "Kept"}]', b"[1, "),
+    "axes": (lambda: config.AXES_FILE, _axes_held,
+             lambda data, loaded: config.save_axis_roles(*data, loaded=loaded),
+             ({"Pedals:1": "brake"}, {}), b'{"Pedals:2": "throttle"}', b"{1, "),
+}
+
+
+@pytest.mark.parametrize("held", list(HELD))
+def test_what_was_read_from_an_unusable_file_never_replaces_a_repaired_one(
+        settings, monkeypatch, held):
+    """Read while damaged, repaired meanwhile: the stand-in held isn't
+    written over the repaired file, even though it can be used now; other
+    readers don't change that. Read again, it is written as usual."""
+    where, read, save, change, repaired, damaged = HELD[held]
+    path = where()
+    path.write_bytes(damaged)
+    data, loaded = read()
+    assert loaded == config.UNUSABLE
+    path.write_bytes(repaired)                          # repaired outside
+    before = _seen(path)
+    # Other readers see it as it is now; the state held stays what it was
+    assert config.read_games()[1] == config.OK or held != "games"
+    assert config.read_axis_roles()[2] == config.OK or held != "axes"
+    config.load_games(), config.load_axis_roles(), config.load_roles_before_hidden()
+    real = config.write_file
+    _no_writes(monkeypatch)
+    assert save(change, loaded) is False
+    assert _seen(path) == before
+    assert [t[:2] for t in settings] == [(path.name, False)]
+    assert "read it again first" in settings[0][2]
+    monkeypatch.setattr(config, "write_file", real)
+    data, loaded = read()                               # read again
+    assert loaded == config.OK
+    assert save(change, loaded) is True
+    assert read() == (change, config.OK)
+
+
+@pytest.mark.parametrize("held", list(HELD))
+def test_what_was_read_from_an_unusable_file_isnt_written_after_it_went(
+        settings, monkeypatch, held):
+    """Damaged, then removed outside: nothing is made from the stand-in;
+    read again (missing), it is made."""
+    where, read, save, change, _repaired, damaged = HELD[held]
+    path = where()
+    path.write_bytes(damaged)
+    data, loaded = read()
+    path.unlink()
+    real = config.write_file
+    _no_writes(monkeypatch)
+    assert save(change, loaded) is False and not os.path.lexists(path)
+    monkeypatch.setattr(config, "write_file", real)
+    data, loaded = read()
+    assert loaded == config.MISSING
+    assert save(change, loaded) is True and read() == (change, config.OK)
+
+
+@pytest.mark.parametrize("made", ["usable", "damaged", "broken-symlink"])
+@pytest.mark.parametrize("held", list(HELD))
+def test_what_was_read_while_missing_isnt_written_over_a_file_made_meanwhile(
+        settings, monkeypatch, held, made):
+    """AK3c: read while missing, a file (or any entry) made meanwhile: not
+    written over; read again, written as usual if it can be used."""
+    where, read, save, change, repaired, damaged = HELD[held]
+    path = where()
+    data, loaded = read()
+    assert loaded == config.MISSING
+    if made == "broken-symlink":
+        _make_entry(path, made)
+    else:
+        path.write_bytes(repaired if made == "usable" else damaged)
+    before = _seen(path)
+    real = config.write_file
+    _no_writes(monkeypatch)
+    assert save(change, loaded) is False and _seen(path) == before
+    assert len(settings) == 1
+    monkeypatch.setattr(config, "write_file", real)
+    data, loaded = read()
+    if made == "usable":
+        assert loaded == config.OK
+        assert save(change, loaded) is True and read() == (change, config.OK)
+    else:
+        assert loaded == config.UNUSABLE
+        assert save(change, loaded) is False and _seen(path) == before
+
+
+@pytest.mark.parametrize("held", list(HELD))
+def test_what_was_read_as_it_was_is_checked_again_before_writing(settings,
+                                                                 monkeypatch, held):
+    """Read as it was: written while the file can still be used, also made
+    again if it went meanwhile; not over a file damaged meanwhile."""
+    where, read, save, change, repaired, damaged = HELD[held]
+    path = where()
+    path.write_bytes(repaired)
+    data, loaded = read()
+    assert loaded == config.OK
+    path.write_bytes(damaged)
+    before = _seen(path)
+    real = config.write_file
+    _no_writes(monkeypatch)
+    assert save(change, loaded) is False and _seen(path) == before
+    monkeypatch.setattr(config, "write_file", real)
+    path.unlink()                                       # gone meanwhile
+    assert save(change, loaded) is True and read() == (change, config.OK)
+
+
+@pytest.mark.parametrize("held", list(HELD))
+def test_writing_without_a_state_checks_only_the_file_now(settings, monkeypatch, held):
+    """No state given (callers not changed yet): the file as it is now is
+    checked, as by the other settings writes; a state that is none of the
+    three is a mistake."""
+    where, read, save, change, repaired, damaged = HELD[held]
+    path = where()
+    path.write_bytes(damaged)
+    assert save(change, None) is False and path.read_bytes() == damaged
+    path.write_bytes(repaired)
+    assert save(change, None) is True and read() == (change, config.OK)
+    with pytest.raises(TypeError):
+        save(change, "fine")
+
+
+def test_axis_roles_are_read_once(settings, monkeypatch):
+    """Roles, roles before hidden and the state come from one reading."""
+    config.AXES_FILE.write_text(
+        '{"Pedals:1": "hidden", "Pedals:2": 3, "before_hidden": {"Pedals:1": "brake"}}')
+    seen, refused = _loads_spy(monkeypatch)
+    assert config.read_axis_roles() == ({"Pedals:1": "hidden"},
+                                        {"Pedals:1": "brake"}, config.OK)
+    assert len(seen) == 1 and not refused
+
+
+# -- telling a refusal (set_refusal_listener()) --------------------------------
+
+def test_a_refusal_is_told_once_and_one_of_an_automatic_write_hides_none(
+        settings, caplog):
+    """The same refusal again is neither logged nor told again; one of an
+    automatic write doesn't keep the same one asked for from being told,
+    and the reverse; a changed file is a new refusal."""
+    config.APP_SETTINGS_FILE.write_bytes(b"{nope")
+    with caplog.at_level("WARNING", logger="understeer.config"):
+        for _ in range(3):
+            assert config.set_setting("update_checked", 1, automatic=True) is False
+        assert config.set_setting("theme", "carbon") is False
+        assert config.set_setting("theme", "dark") is False
+        assert config.set_setting("update_checked", 2, automatic=True) is False
+    assert [t[:2] for t in settings] == [("app.json", True), ("app.json", False)]
+    assert len(caplog.records) == 2
+    assert "(automatic)" in caplog.messages[0] and "(automatic)" not in caplog.messages[1]
+    config.APP_SETTINGS_FILE.write_bytes(b"[1, 2]")     # damaged otherwise
+    assert config.set_setting("theme", "carbon") is False
+    assert [t[:2] for t in settings][2:] == [("app.json", False)]
+    assert "holds no object" in settings[2][2]
+
+
+def test_a_refusal_is_new_again_after_a_write(settings):
+    """Written once the file could be used again, a later refusal is told
+    again."""
+    config.SLOT_NAMES_FILE.write_bytes(b"[")
+    assert config.save_slot_name("0EB7:0020", 1, "A") is False
+    config.SLOT_NAMES_FILE.write_bytes(b"{}")
+    assert config.save_slot_name("0EB7:0020", 1, "A") is True
+    config.SLOT_NAMES_FILE.write_bytes(b"[")
+    assert config.save_slot_name("0EB7:0020", 1, "A") is False
+    assert [t[:2] for t in settings] == [("slot_names.json", False)] * 2
+
+
+def test_logging_and_telling_are_remembered_apart(settings, monkeypatch, caplog):
+    """Refused while nobody listens: logged, told to nobody. Listened to
+    later, the same refusal is told (not logged again)."""
+    config.set_refusal_listener(None)
+    config.AXES_FILE.write_bytes(b"{")
+    with caplog.at_level("WARNING", logger="understeer.config"):
+        assert config.save_axis_roles({"Pedals:1": "brake"}) is False
+        told = []
+        config.set_refusal_listener(lambda *a: told.append(a))
+        assert config.save_axis_roles({"Pedals:1": "brake"}) is False
+        assert config.save_axis_roles({"Pedals:1": "brake"}) is False
+    assert len(caplog.records) == 1 and len(told) == 1
+    assert told[0][0] == config.AXES_FILE and told[0][1] is False
+
+
+# -- folders: kept in app.json --------------------------------------------------
+
+def _two_presets_in_wrc():
+    a = config.preset_path("Rally")
+    b = config.preset_path("Climb")
+    config.write_preset(a, "Rally", {"FF": 50}, "WRC")
+    config.write_preset(b, "Climb", {"FF": 60}, "WRC")
+    return {p: p.read_bytes() for p in (a, b)}
+
+
+@pytest.mark.parametrize("step", ["rename", "merge", "delete", "new-empty"])
+def test_folder_steps_needing_app_json_are_refused_before_anything_moves(
+        settings, monkeypatch, step):
+    """Renaming or deleting a folder and keeping an empty one need the
+    folders kept: with app.json unusable, SettingsFileError before any
+    preset is touched; app.json and every preset as they were."""
+    presets = _two_presets_in_wrc()
+    config.APP_SETTINGS_FILE.write_bytes(b"{nope")
+    before = _seen(config.APP_SETTINGS_FILE)
+    _no_writes(monkeypatch)
+    with pytest.raises(config.SettingsFileError) as e:
+        if step == "rename":
+            config.rename_folder("WRC", "Gravel")
+        elif step == "merge":
+            config.rename_folder("WRC", None)
+        elif step == "delete":
+            config.delete_folder("WRC")
+        else:
+            config.add_folder("Empty", strict=True)
+    assert isinstance(e.value, OSError) and "app.json" in str(e.value)
+    assert {p: p.read_bytes() for p in presets} == presets
+    assert _seen(config.APP_SETTINGS_FILE) == before
+    assert [t[:2] for t in settings] == [("app.json", False)]
+
+
+def test_a_failed_write_of_the_folders_stops_a_rename(settings, monkeypatch):
+    """Not only checked: writing app.json failing stops renaming before
+    any preset moves."""
+    presets = _two_presets_in_wrc()
+    config.APP_SETTINGS_FILE.write_text("{}")
+
+    def write_file(path, data):
+        if pathlib.Path(path) == config.APP_SETTINGS_FILE:
+            raise OSError(28, "No space left on device")
+        raise AssertionError(f"write_file was called for {path}")
+    monkeypatch.setattr(config, "write_file", write_file)
+    with pytest.raises(config.SettingsFileError, match="No space left"):
+        config.rename_folder("WRC", "Gravel")
+    assert {p: p.read_bytes() for p in presets} == presets
+    assert config.APP_SETTINGS_FILE.read_text() == "{}"
+
+
+def test_keeping_a_folder_not_strictly_only_tells(settings):
+    """Not strict (as when a preset is put back from the bin): the folder
+    name is given back, app.json left as it is, the refusal told."""
+    config.APP_SETTINGS_FILE.write_bytes(b"{nope")
+    assert config.add_folder("Gravel", respell=False) == "Gravel"
+    assert config.APP_SETTINGS_FILE.read_bytes() == b"{nope"
+    assert [t[:2] for t in settings] == [("app.json", False)]
+
+
+@pytest.mark.parametrize("step", ["write", "move", "save-new", "save-into"])
+def test_a_preset_is_still_written_when_its_folder_cant_be_kept(settings, step):
+    """Saving or moving a preset into a new folder writes the preset even
+    if the folder can't be added to the folders kept; that it wasn't is
+    told apart (False), app.json left as it is."""
+    config.APP_SETTINGS_FILE.write_bytes(b"{nope")
+    path = config.preset_path("Rally")
+    if step == "write":
+        assert config.write_preset(path, "Rally", {"FF": 50}, "Gravel") is False
+    elif step == "move":
+        config.write_preset(path, "Rally", {"FF": 50}, None)
+        assert config.set_preset_folder(path, "Gravel") is False
+    else:
+        expected = config.NEW_PRESET
+        if step == "save-into":
+            config.write_preset(path, "Rally", {"FF": 50}, None)
+            expected = path.read_bytes()
+        data = config.update_preset(path, "Rally", {"FF": 70}, expected, "Gravel")
+        assert data.folder_kept is False and isinstance(data, dict)
+        assert data == json.loads(path.read_text())
+    assert config.preset_folder(path) == "Gravel"
+    assert config.list_presets_by_folder() == [("Gravel", [("Rally", path)])]
+    assert config.APP_SETTINGS_FILE.read_bytes() == b"{nope"
+    assert settings and all(t[:2] == ("app.json", False) for t in settings)
+
+
+@pytest.mark.parametrize("step", ["write", "move", "save", "keep"])
+def test_a_preset_in_a_folder_kept_is_a_whole_success(settings, step):
+    """With app.json usable: True / folder_kept True, the folder kept;
+    nothing told."""
+    path = config.preset_path("Rally")
+    if step == "write":
+        assert config.write_preset(path, "Rally", {"FF": 50}, "Gravel") is True
+    elif step == "move":
+        config.write_preset(path, "Rally", {"FF": 50})
+        assert config.set_preset_folder(path, "Gravel") is True
+    elif step == "save":
+        data = config.update_preset(path, "Rally", {"FF": 70}, config.NEW_PRESET,
+                                    "Gravel")
+        assert data.folder_kept is True
+    else:
+        config.write_preset(path, "Rally", {"FF": 50}, "Gravel")
+        assert config.write_preset(path, "Rally", {"FF": 60}) is True   # stays there
+        assert config.write_preset(path, "Rally", {"FF": 60}, None) is True
+    assert "Gravel" in config.list_folders() and not settings
+
+
+# -- checking before a change (JSON-3b.2c) ------------------------------------
+# A change that needs a settings file (and does more first: the bin,
+# pictures, presets) is checked before it starts, by the rules writing
+# uses; the check writes nothing and is told as writing is, once.
+# file: the check, as the windows make it (with the state held, if any)
+CHECKS = {
+    "app.json": lambda loaded=None: config.settings_writable(),
+    "games.json": lambda loaded=None: config.games_writable(loaded),
+    "axes.json": lambda loaded=None: config.axis_roles_writable(loaded),
+    "slot_names.json": lambda loaded=None: config.slot_names_writable(),
+}
+
+
+@pytest.mark.parametrize("content", ["damaged", "wrong-kind", "nested-100000"])
+@pytest.mark.parametrize("name", list(SETTINGS_FILES))
+def test_a_check_before_a_change_refuses_as_writing_would(settings, monkeypatch,
+                                                          name, content):
+    """An unusable file: the check is False, writes and parses nothing
+    extreme, leaves the file as it was, is told once; writing then is
+    refused the same and not told again."""
+    where, kind, write, _nothing = SETTINGS_FILES[name]
+    path = where()
+    path.write_bytes(UNUSABLE_CONTENT[content](kind))
+    before, listing = _seen(path), _settings_dir_listing()
+    _no_writes(monkeypatch)
+    _seen_texts, refused = _loads_spy(monkeypatch)
+    assert CHECKS[name]() is False
+    assert _seen(path) == before and _settings_dir_listing() == listing
+    assert [t[:2] for t in settings] == [(name, False)]
+    assert write() is False
+    assert _seen(path) == before and len(settings) == 1 and not refused
+
+
+@pytest.mark.parametrize("state", ["missing", "usable"])
+@pytest.mark.parametrize("name", list(SETTINGS_FILES))
+def test_a_check_before_a_change_passes_where_writing_would(settings, monkeypatch,
+                                                            name, state):
+    """Missing or usable: True, nothing written or told."""
+    where, kind, _write, _nothing = SETTINGS_FILES[name]
+    path = where()
+    if state == "usable":
+        path.write_bytes(b"{}" if kind is dict else b"[]")
+    before = _seen(path) if state == "usable" else None
+    _no_writes(monkeypatch)
+    assert CHECKS[name]() is True
+    if state == "usable":
+        assert _seen(path) == before
+    else:
+        assert not os.path.lexists(path)
+    assert not settings
+
+
+@pytest.mark.parametrize("case", ["repaired", "made-meanwhile", "as-read"])
+@pytest.mark.parametrize("held", list(HELD))
+def test_a_check_keeps_to_the_state_held(settings, monkeypatch, held, case):
+    """With the state the games or roles were read in, as writing them:
+    read while unusable, repaired since: False; read while missing, made
+    since: False; read as it is: True. Nothing written either way."""
+    where, read, _save, _change, repaired, damaged = HELD[held]
+    path = where()
+    name = "games.json" if held == "games" else "axes.json"
+    if case == "repaired":
+        path.write_bytes(damaged)
+    elif case == "as-read":
+        path.write_bytes(repaired)
+    _data, loaded = read()
+    if case != "as-read":
+        path.write_bytes(repaired)                      # changed outside
+    before = _seen(path)
+    _no_writes(monkeypatch)
+    assert CHECKS[name](loaded) is (case == "as-read")
+    assert _seen(path) == before
+    if case == "as-read":
+        assert not settings
+    else:
+        assert [t[:2] for t in settings] == [(name, False)]
+        assert "read it again first" in settings[0][2]
+
+
+def test_a_check_tells_automatic_apart(settings, monkeypatch):
+    """A check for a change nobody asked for (e.g. a cover found by
+    itself) is told as automatic; it doesn't hide one asked for."""
+    config.GAMES_FILE.write_bytes(b"[1, ")
+    _no_writes(monkeypatch)
+    assert config.games_writable(automatic=True) is False
+    assert config.settings_writable(automatic=True) is True
+    assert config.games_writable() is False
+    assert [t[:2] for t in settings] == [("games.json", True), ("games.json", False)]
+    assert config.save_games([dict(GAME)], automatic=True) is False
+    assert len(settings) == 2 and config.GAMES_FILE.read_bytes() == b"[1, "
+
+
+def test_a_check_with_a_state_it_doesnt_know_raises(settings, monkeypatch):
+    _no_writes(monkeypatch)
+    with pytest.raises(TypeError):
+        config.games_writable("fine")
+    with pytest.raises(TypeError):
+        config.axis_roles_writable(True)
+    assert not settings
+
+
+def test_a_listener_that_fails_changes_nothing_written(settings, monkeypatch, caplog):
+    """The listener raising: the write is refused as before (False, the
+    file as it was), the error only logged; not told again."""
+    calls = []
+
+    def fails(path, automatic, why):
+        calls.append(path.name)
+        raise RuntimeError("test: the window is gone")
+    config.set_refusal_listener(fails)
+    config.APP_SETTINGS_FILE.write_bytes(b'{"theme": ')
+    before = _seen(config.APP_SETTINGS_FILE)
+    _no_writes(monkeypatch)
+    with caplog.at_level("WARNING", logger="understeer.config"):
+        assert config.set_setting("theme", "carbon") is False
+        assert config.settings_writable() is False
+    assert _seen(config.APP_SETTINGS_FILE) == before
+    assert calls == ["app.json"]
+    assert "test: the window is gone" in caplog.text
+
+
+# -- pictures chosen for games: the old one goes once the new one is saved ---
+# (JSON-3b.2c.2) A new picture is copied under a name of its own, never over
+# a file there; a picture is deleted only right in its folder and only
+# while no game has it.
+@pytest.fixture
+def covers(home, monkeypatch):
+    """The folder of pictures chosen for games, in the temporary home."""
+    folder = config.CONFIG_DIR / "covers"
+    monkeypatch.setattr(config, "CUSTOM_COVER_DIR", folder)
+    return folder
+
+
+def _covers_held(folder):
+    """(name, bytes) of every entry in the folder of pictures."""
+    return sorted((p.name, p.read_bytes()) for p in folder.iterdir()) \
+        if folder.is_dir() else []
+
+
+def _game_with_cover(tmp_path):
+    game = {"game": "steam:1", "name": "A", "preset": None, "auto": True}
+    old = tmp_path / "old.png"
+    old.write_bytes(b"old picture")
+    config.set_game_cover(game, old)
+    return game
+
+
+@pytest.mark.parametrize("suffix", [".png", ".jpg"])
+def test_a_copied_picture_replaces_nothing(covers, tmp_path, suffix):
+    """The same suffix as the old picture or another: a new name of its
+    own each time; the game and the old picture as they were; nothing
+    else left (no *.part)."""
+    game = _game_with_cover(tmp_path)
+    held, before = dict(game), _covers_held(covers)
+    source = tmp_path / f"new{suffix}"
+    source.write_bytes(b"new picture")
+    path, seen = config.copy_game_cover(game, source)
+    again, _seen = config.copy_game_cover(game, source)
+    assert game == held
+    assert path.parent == covers and path.suffix == suffix
+    assert seen == config.file_seen(path)
+    assert len({path.name, again.name, held["cover"]}) == 3
+    assert _covers_held(covers) == sorted(
+        before + [(path.name, b"new picture"), (again.name, b"new picture")])
+
+
+def test_a_new_file_replaces_nothing(covers):
+    """write_new_file() with the name taken: FileExistsError, the file
+    there as it was, no *.part left."""
+    covers.mkdir(parents=True)
+    taken = covers / "taken.png"
+    taken.write_bytes(b"someone's")
+    with pytest.raises(FileExistsError):
+        config.write_new_file(taken, b"mine")
+    assert _covers_held(covers) == [("taken.png", b"someone's")]
+
+
+def test_a_picture_changed_since_it_was_known_stays(covers, tmp_path):
+    """With what it was seen as: deleted only while it is still that
+    file; one changed or put there meanwhile stays (False)."""
+    game = _game_with_cover(tmp_path)
+    path, seen = config.copy_game_cover(game, tmp_path / "old.png")
+    path.unlink()
+    path.write_bytes(b"put there meanwhile, longer")
+    assert config.delete_game_cover(path, [], seen) is False
+    assert path.read_bytes() == b"put there meanwhile, longer"
+    assert config.delete_game_cover(path, [], config.file_seen(path)) is True
+    assert not os.path.lexists(path)
+
+
+def test_a_picture_not_copied_leaves_all_as_it_was(covers, tmp_path, monkeypatch):
+    """Its name can't be linked (e.g. taken meanwhile): OSError; the game,
+    the old picture and the folder as they were, no *.part left."""
+    game = _game_with_cover(tmp_path)
+    held, before = dict(game), _covers_held(covers)
+    source = tmp_path / "new.png"
+    source.write_bytes(b"new picture")
+
+    def taken(*_args, **_kwargs):
+        raise FileExistsError(17, "test: the name is taken")
+    monkeypatch.setattr(config.os, "link", taken)
+    with pytest.raises(OSError):
+        config.copy_game_cover(game, source)
+    assert game == held and _covers_held(covers) == before
+
+
+def test_a_picture_goes_only_when_nothing_has_it(covers, tmp_path, monkeypatch):
+    """Not outside its folder, not while a game has it, kept (False) if
+    deleting fails; else gone (True), also if it was gone already."""
+    game = _game_with_cover(tmp_path)
+    path = config.game_cover_path(game)
+    elsewhere = tmp_path / "elsewhere.png"
+    elsewhere.write_bytes(b"not a game's")
+    assert config.delete_game_cover(elsewhere) is False
+    assert elsewhere.read_bytes() == b"not a game's"
+    assert config.delete_game_cover(path, [dict(game)]) is False and path.is_file()
+    real_unlink = pathlib.Path.unlink
+
+    def fails(self, *_args, **_kwargs):
+        raise PermissionError(13, "test: can't be deleted")
+    monkeypatch.setattr(pathlib.Path, "unlink", fails)
+    assert config.delete_game_cover(path, []) is False and path.is_file()
+    monkeypatch.setattr(pathlib.Path, "unlink", real_unlink)
+    assert config.delete_game_cover(path, [{"game": "steam:2"}]) is True
+    assert not os.path.lexists(path)
+    assert config.delete_game_cover(path) is True
