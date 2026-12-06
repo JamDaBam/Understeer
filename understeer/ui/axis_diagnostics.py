@@ -133,6 +133,7 @@ class AxisDiagnostics:
         role."""
         while (child := self.column.get_first_child()) is not None:
             self.column.remove(child)
+        self.columns.clear()            # all of its grids are made again here
         self.widgets = {}
         inputs = self.window.inputs
         problems = []

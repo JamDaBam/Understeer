@@ -10958,6 +10958,121 @@ def steps(win):
     yield "delete preset", delete
     yield "reload", lambda: win._load_from_device()
 
+    # -- grids of a list built anew aren't kept (after the timed steps) ------
+    own_grids = {"loose": config.preset_path("Grid Loose"),
+                 "in folder": config.preset_path("Grid Folder")}
+
+    def tile_grids(box):
+        from understeer.ui import layout
+        return [w for w in walk(box) if isinstance(w, layout.TileGrid)]
+
+    def holds(grids, grid):
+        return any(g is grid for g in grids)
+
+    def built_anew(rebuild, columns, box, times=3):
+        """rebuild() times over, the main loop not running in between: the
+        grids columns held after each, and the grids shown after the last.
+        The lists keep every grid alive: no two of them are one object, so
+        "is" can't mistake a new grid for an old one."""
+        held = []
+        for _ in range(times):
+            rebuild()
+            held.append(list(columns._grids))
+        return held, tile_grids(box)
+
+    def only_last(held, shown, unshown):
+        """Every grid shown is held; held are only grids of the last build:
+        none of an earlier one, as many after each build (same presets),
+        besides the ones shown just unshown ones, never put anywhere."""
+        last = held[-1]
+        return (all(holds(last, g) for g in shown)
+                and not any(holds(last, g) for earlier in held[:-1] for g in earlier)
+                and len({len(h) for h in held}) == 1
+                and len(last) == len(shown) + unshown
+                and sum(1 for g in last if g.get_parent() is None) == unshown)
+
+    def empty_folders():
+        """Folders without presets: each still gets a grid that isn't put
+        on the page (its section says "Drag presets here")."""
+        return sum(1 for folder, group in config.list_presets_by_folder(empty=True)
+                   if folder is not None and not group)
+
+    def rebuilt_grids():
+        for preset_file in own_grids.values():
+            if os.path.lexists(preset_file):
+                raise AssertionError(f"test preset there already: {preset_file}")
+        if "grid f" in (f.casefold() for f in config.list_folders()):
+            raise AssertionError("test folder there already: Grid F")
+        config.write_preset(own_grids["loose"], "Grid Loose", {"FF": 50})
+        config.write_preset(own_grids["in folder"], "Grid Folder", {"FF": 51}, "Grid F")
+        win._select_page("presets")
+        held, shown = built_anew(win._rebuild_presets_list, win.preset_columns,
+                                 win.presets_box)
+        unshown = empty_folders()
+        check(only_last(held, shown, unshown) and win.presets_flow is not None
+              and holds(shown, win.presets_flow),
+              f"T1: preset grids of the last build only: held "
+              f"{[len(h) for h in held]} shown {len(shown)} empty folders {unshown}")
+        # The axis analysis on axes of its own, as the input devices would
+        # report them (see "live input"), whatever the steps before left:
+        # the steering axis in the health check, one more in its device's
+        # section; the axes as they were afterwards
+        axes, monitor = win.axis_diagnostics, win.inputs
+        kept = (monitor.axes, monitor.all_axes, monitor.devices, monitor.denied)
+        own = [inputs.Axis("Grid Test Wheel", code, 0, 65535, 30000) for code in (0, 1)]
+        monitor.axes = {a.key: a for a in own}
+        monitor.all_axes = dict(monitor.axes)
+        monitor.devices, monitor.denied = ["Grid Test Wheel"], []
+        try:
+            held, shown = built_anew(axes.rebuild, axes.columns, axes.column)
+            check(len(shown) > 0 and only_last(held, shown, 0),
+                  f"T1: axis grids of the last build only: held "
+                  f"{[len(h) for h in held]} shown {len(shown)}")
+        finally:
+            monitor.axes, monitor.all_axes, monitor.devices, monitor.denied = kept
+            axes.rebuild()          # the axes as they were
+        # No preset without a folder: no grid made for them
+        real_groups = config.list_presets_by_folder
+        config.list_presets_by_folder = lambda empty=False: [
+            g for g in real_groups(empty) if g[0] is not None]
+        try:
+            held, shown = built_anew(win._rebuild_presets_list, win.preset_columns,
+                                     win.presets_box, times=2)
+            unshown = empty_folders()
+            check(only_last(held, shown, unshown) and win.presets_flow is None
+                  and "Grid F" in win.folder_flows,
+                  f"T3: no grid without loose presets: held {[len(h) for h in held]} "
+                  f"shown {len(shown)} empty folders {unshown} {win.presets_flow}")
+        finally:
+            config.list_presets_by_folder = real_groups
+        win._rebuild_presets_list()     # measured once idle, see below
+    yield "grids of a rebuilt list", rebuilt_grids
+
+    def rebuilt_grids_measured():
+        from understeer.ui import layout
+        try:
+            grids = tile_grids(win.presets_box)
+            places = [p for g in grids for p in walk(g)
+                      if isinstance(p, Gtk.FlowBoxChild) and p.get_child() is not None
+                      and p.get_child().get_visible()]
+            # Each place lines up with the columns of the page ...
+            shared = all(isinstance(p.get_layout_manager(), layout._ColumnLayout)
+                         and p.get_layout_manager().columns is win.preset_columns
+                         for p in places)
+            # ... which were measured, and all of them ask for one width
+            widths = {p.measure(Gtk.Orientation.HORIZONTAL, -1)[1] for p in places}
+            filled = [g for g in grids if any(p.get_parent() is g for p in places)]
+            check(shared and len(widths) == 1 and len(filled) >= 3
+                  and win.preset_columns.width > 0,
+                  f"T2: rebuilt grids in one width: {shared} {widths} {len(filled)} "
+                  f"{win.preset_columns.width}")
+        finally:
+            for preset_file in own_grids.values():
+                preset_file.unlink(missing_ok=True)
+            config.delete_folder("Grid F")
+            win._presets_changed()
+    yield "grids of a rebuilt list measured", rebuilt_grids_measured
+
 
 def trace_timing(event, since=None, **fields):
     """With SMOKE_TRACE set (not empty), for timing the steps: one line
