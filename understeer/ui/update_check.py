@@ -101,8 +101,14 @@ class UpdateCheckMixin:
         dialog.present(self)
 
     def set_update_check(self, on):
-        """Switch looking for new versions on or off (also the preference)."""
-        config.set_setting("update_check", bool(on))
+        """Switch looking for new versions on or off (also the preference).
+        Not if it can't be saved (told by config.set_setting()): the
+        preference shows what is stored again, which is what counts."""
+        if not config.set_setting("update_check", bool(on)):
+            refresh = getattr(self, "_refresh_update_row", None)
+            if refresh is not None and getattr(self, "update_row", None) is not None:
+                refresh()       # its handler compares with what is stored
+            return
         log.info("Looking for new versions %s", "on" if on else "off")
         row = getattr(self, "update_row", None)
         if row is not None and row.get_active() != bool(on):
@@ -111,7 +117,8 @@ class UpdateCheckMixin:
         if refresh is not None and row is not None:
             refresh()                       # the beta row depends on it
         if on:
-            config.set_setting("update_checked", None)      # look right away
+            config.set_setting("update_checked", None,      # look right away
+                               automatic=True)
             self._start_update_check()
         else:
             stop = getattr(self, "_update_stop", None)
@@ -122,8 +129,13 @@ class UpdateCheckMixin:
 
     def set_beta_notify(self, on):
         """Switch asking about test versions on or off (also the
-        preference). Looking for new versions stays as it is."""
-        config.set_setting("beta_notify", bool(on))
+        preference). Looking for new versions stays as it is. Not if it
+        can't be saved, as set_update_check()."""
+        if not config.set_setting("beta_notify", bool(on)):
+            refresh = getattr(self, "_refresh_update_row", None)
+            if refresh is not None and getattr(self, "beta_row", None) is not None:
+                refresh()
+            return
         log.info("Asking about test versions %s", "on" if on else "off")
         row = getattr(self, "beta_row", None)
         if row is not None and row.get_active() != bool(on):
@@ -138,7 +150,7 @@ class UpdateCheckMixin:
         if not config.get_setting("update_check") or not updates.due(
                 config.get_setting("update_checked")):
             return
-        config.set_setting("update_checked", time.time())
+        config.set_setting("update_checked", time.time(), automatic=True)
         seq = self._next_update_look()
         tasks.in_thread(updates.fetch_latest,
                         lambda latest, error: self._update_found(latest, error, seq),
@@ -157,7 +169,8 @@ class UpdateCheckMixin:
                      latest["version"])
             return False
         self._update_kept = seq
-        config.set_setting("update_latest", updates.for_display(latest))
+        config.set_setting("update_latest", updates.for_display(latest),
+                           automatic=True)
         return True
 
     def _update_found(self, latest, error, seq=None):
@@ -191,7 +204,7 @@ class UpdateCheckMixin:
                                    every=updates.BETA_CHECK_EVERY)):
             return
         self._beta_looking, self._beta_looked = True, time.time()
-        config.set_setting("beta_checked", self._beta_looked)
+        config.set_setting("beta_checked", self._beta_looked, automatic=True)
         current = self._current_version()
         tasks.in_thread(lambda: updates.fetch_beta(current), self._beta_found,
                         updates.Error)
@@ -206,7 +219,7 @@ class UpdateCheckMixin:
             return
         log.info("Newest test version on GitHub: %s",
                  beta["version"] if beta else "none")
-        config.set_setting("beta_latest", beta)
+        config.set_setting("beta_latest", beta, automatic=True)
         self._offer_beta()
 
     def _beta_to_offer(self):
@@ -237,11 +250,11 @@ class UpdateCheckMixin:
             (updates.beta_series(beta["version"]),
              config.get_text("beta_handled"),
              getattr(self, "_beta_handled", None)), updates.handled_series)
-        config.set_setting("beta_handled", self._beta_handled)
+        config.set_setting("beta_handled", self._beta_handled, automatic=True)
         self._beta_notified = updates.newest(
             (beta["version"], config.get_setting("beta_notified"),
              getattr(self, "_beta_notified", None)), updates.notified_beta)
-        config.set_setting("beta_notified", self._beta_notified)
+        config.set_setting("beta_notified", self._beta_notified, automatic=True)
 
     def _offer_beta(self):
         """Ask once about a new beta, only with the window open in front

@@ -66,18 +66,222 @@ def load_json(path, default=None):
         return default
 
 
-def _read_json(path):
-    """The dict in the JSON file at path, or {}."""
-    data = load_json(path)
-    return data if isinstance(data, dict) else {}
+# -- settings files: app.json, games.json, axes.json, slot_names.json ----------
+# Each is read and written whole. A file that is there but can't be used
+# (can't be read, no regular file, not UTF-8, damaged, empty, nested too
+# deeply, or holding no object, for games.json no list) is never written:
+# what it holds may still be wanted, e.g. once it is repaired. Reading it
+# gives what a missing file gives. Within that, a file is read as leniently
+# as ever (NaN, keys twice, values of the wrong kind are left to the reader
+# of each setting). Not atomic: between the check and the write another
+# program can still change the file (no compare-and-swap).
+MAX_SETTINGS_DEPTH = 64     # lists and objects in each other in a settings file
+
+MISSING = "missing"         # nothing is there, not even a broken symlink
+OK = "ok"                   # read as it is
+UNUSABLE = "unusable"       # there, but can't be used: never written over
+_LOADED = (MISSING, OK, UNUSABLE)
 
 
-def _save_json(path, data, sort_keys=False):
-    """Store data as JSON; a failure is logged, the app goes on."""
+class SettingsFileError(OSError):
+    """A settings file that has to be written for a change can't be: it is
+    there but can't be used, or writing it failed. Nothing was changed by
+    the step that raised it."""
+
+
+def _settings_read(path, kind=dict):
+    """(state, data, why) of the settings file at path: (OK, its data of
+    kind (dict or list), None), (MISSING, None, None) or (UNUSABLE, None,
+    why, for the log). Read without blocking (_read_regular()); lists and
+    objects nested deeper than MAX_SETTINGS_DEPTH are refused before
+    json.loads() reads them, the same on every Python. Writes nothing."""
+    path = pathlib.Path(path)
     try:
-        write_file(path, json.dumps(data, indent=2, sort_keys=sort_keys))
+        raw = _read_regular(path)[1]
+    except FileNotFoundError:
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return MISSING, None, None
+        except OSError as e:
+            return UNUSABLE, None, f"can't be read: {e}"
+        return UNUSABLE, None, "can't be read: it leads nowhere"   # e.g. a broken symlink
+    except OSError as e:            # also not a regular file
+        return UNUSABLE, None, f"can't be read: {e}"
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        return UNUSABLE, None, f"can't be read: {e}"
+    # Not in the try below: refused before json.loads() is given the text
+    if _nested_deeper(text, MAX_SETTINGS_DEPTH):
+        return UNUSABLE, None, "is nested too deeply"
+    try:
+        data = json.loads(text)
+    except RecursionError:
+        return UNUSABLE, None, "is nested too deeply"
+    except ValueError as e:         # also JSONDecodeError, e.g. an empty file
+        return UNUSABLE, None, f"is damaged: {e}"
+    if not isinstance(data, kind):
+        return UNUSABLE, None, "holds no list" if kind is list else "holds no object"
+    return OK, data, None
+
+
+def _read_json(path):
+    """The dict in the settings file at path, or {} if it is missing or
+    can't be used (_settings_read())."""
+    state, data, _why = _settings_read(path, dict)
+    return data if state == OK else {}
+
+
+# -- refused writes: told once (set_refusal_listener()) --------------------------
+_refusal_listener = None
+_logged = {}                # (path, automatic) -> the last refusal logged
+_told = {}                  # (path, automatic) -> the last refusal told to the listener
+
+
+def set_refusal_listener(listener):
+    """listener(path, automatic, why) is called once when a settings file
+    isn't written: automatic, whether nobody asked for the write (e.g. a
+    time noted by the app); why, in English, for the log. The same refusal
+    again (same file, same reason, the file unchanged, the same kind of
+    write) is told only once; one of an automatic write doesn't hide one
+    of a write the user asked for. Called while the write is refused, so
+    it must not raise, write settings or read them again for a retry.
+    None: nobody is told (still logged)."""
+    global _refusal_listener
+    _refusal_listener = listener
+
+
+def _file_seen(path):
+    """What identifies the file at path now, for telling a refusal once:
+    (device, inode, size, change time), or the kind of error."""
+    try:
+        st = os.lstat(path)
     except OSError as e:
-        log.warning("Could not save %s: %s", path, e)
+        return ("error", e.errno)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _refused(path, why, automatic, error=None):
+    """A settings file left unwritten: logged once and told once (each
+    remembered on its own), the same refusal again neither. error: the
+    OSError writing failed with, logged as before ("Could not save")."""
+    path, automatic = pathlib.Path(path), bool(automatic)
+    refusal = (why, _file_seen(path))
+    if _logged.get((path, automatic)) != refusal:
+        _logged[(path, automatic)] = refusal
+        mark = " (automatic)" if automatic else ""
+        if error is not None:
+            log.warning("Could not save%s %s: %s", mark, path, error)
+        else:
+            log.warning("Not saved%s: %s %s", mark, path, why)
+    if _refusal_listener is not None and _told.get((path, automatic)) != refusal:
+        _told[(path, automatic)] = refusal
+        try:
+            _refusal_listener(path, automatic, why)
+        except Exception:       # telling it can't change what was written
+            log.exception("Telling that %s wasn't saved failed", path)
+
+
+def _written(path):
+    """path was written: a refusal of it later is new again."""
+    path = pathlib.Path(path)
+    for remembered in (_logged, _told):
+        for automatic in (False, True):
+            remembered.pop((path, automatic), None)
+
+
+def _refusal(path, kind=dict, loaded=None):
+    """Why writing the settings file at path (holding kind) is refused as
+    it is now, before any data is looked at; None if it isn't. The rules
+    of _write_settings() (which uses this): the file there can't be used;
+    loaded UNUSABLE, whatever the file is now; loaded MISSING, but a file
+    is there now. Writes nothing."""
+    if loaded not in _LOADED and loaded is not None:
+        raise TypeError(f"loaded: one of {_LOADED} or None, not {loaded!r}")
+    state, _data, why = _settings_read(path, kind)
+    if state == UNUSABLE:
+        return f"{why}, so it was left as it is"
+    if loaded == UNUSABLE:
+        return "was read when it couldn't be used: read it again first"
+    if loaded == MISSING and state != MISSING:
+        return "is there now, but was missing when it was read: read it again first"
+    return None
+
+
+def _writable(path, kind=dict, loaded=None, automatic=False):
+    """Whether the settings file at path would be written now, checked
+    before a change that needs it (_refusal()); a refusal is logged and
+    told as one of writing it (_refused()). Writes nothing and guarantees
+    nothing: the write checks again, and can still fail or be refused
+    (the file changed meanwhile, the disk full, data that can't be
+    written as JSON)."""
+    path = pathlib.Path(path)
+    why = _refusal(path, kind, loaded)
+    if why is not None:
+        _refused(path, why, automatic)
+    return why is None
+
+
+def games_writable(loaded=None, automatic=False):
+    """Whether save_games() with loaded would write games.json as it is
+    now (_writable()): checked before a change of the games and what goes
+    with it (the bin, pictures)."""
+    return _writable(GAMES_FILE, list, loaded, automatic)
+
+
+def axis_roles_writable(loaded=None):
+    """Whether save_axis_roles() with loaded would write axes.json as it
+    is now (_writable())."""
+    return _writable(AXES_FILE, dict, loaded)
+
+
+def settings_writable(automatic=False):
+    """Whether set_setting() would write app.json as it is now
+    (_writable()), e.g. before presets go to the bin with their folder."""
+    return _writable(APP_SETTINGS_FILE, dict, None, automatic)
+
+
+def slot_names_writable():
+    """Whether save_slot_name() would write slot_names.json as it is now
+    (_writable())."""
+    return _writable(SLOT_NAMES_FILE, dict)
+
+
+def _write_settings(path, data, kind=dict, sort_keys=False, loaded=None,
+                    automatic=False):
+    """Write data (of kind) as the settings file at path; None if it was
+    written, else why not (logged and told once, see _refused()). Not
+    written: if the file there can't be used; if loaded (the state the
+    caller read the file in, see _settings_read()) is UNUSABLE, whatever
+    the file is now, until the caller read it again; if loaded is MISSING
+    but a file is there now; if data can't be written as JSON or would be
+    nested deeper than MAX_SETTINGS_DEPTH; if writing fails. loaded None:
+    the file is only checked as it is now. Nothing guards a usable file
+    changed between the check and the write (no compare-and-swap)."""
+    path = pathlib.Path(path)
+    why = _refusal(path, kind, loaded)
+    if why is None:
+        try:
+            text = json.dumps(data, indent=2, sort_keys=sort_keys)
+        except RecursionError:
+            why = "can't be written: nested too deeply"
+        except (ValueError, TypeError) as e:
+            why = f"can't be written: {e}"
+        else:
+            if _nested_deeper(text, MAX_SETTINGS_DEPTH):
+                why = "can't be written: nested too deeply"
+    error = None
+    if why is None:
+        try:
+            write_file(path, text)
+        except OSError as e:
+            why, error = f"can't be written: {e}", e
+    if why is not None:
+        _refused(path, why, automatic, error)
+        return why
+    _written(path)
+    return None
 
 
 def migrate_config():
@@ -95,25 +299,41 @@ def migrate_config():
 BEFORE_HIDDEN_KEY = "before_hidden"
 
 
+def read_axis_roles():
+    """(roles, before_hidden, loaded) from one reading of axes.json:
+    {axis key: role} as the user assigned them, {axis key: role} of the
+    hidden axes that had a role before, and the state the file was read
+    in (MISSING, OK or UNUSABLE), to give save_axis_roles() with them."""
+    state, data, _why = _settings_read(AXES_FILE, dict)
+    data = data if state == OK else {}
+    roles = {k: v for k, v in data.items() if isinstance(v, str)}
+    before = data.get(BEFORE_HIDDEN_KEY)
+    if not isinstance(before, dict):
+        before = {}
+    before = {k: v for k, v in before.items()
+              if isinstance(k, str) and isinstance(v, str) and v}
+    return roles, before, state
+
+
 def load_axis_roles():
     """{axis key: role} as the user assigned them."""
-    return {k: v for k, v in _read_json(AXES_FILE).items() if isinstance(v, str)}
+    return read_axis_roles()[0]
 
 
 def load_roles_before_hidden():
     """{axis key: role} of the hidden axes that had a role before."""
-    data = _read_json(AXES_FILE).get(BEFORE_HIDDEN_KEY)
-    if not isinstance(data, dict):
-        return {}
-    return {k: v for k, v in data.items()
-            if isinstance(k, str) and isinstance(v, str) and v}
+    return read_axis_roles()[1]
 
 
-def save_axis_roles(roles, before_hidden=None):
+def save_axis_roles(roles, before_hidden=None, loaded=None):
+    """Store the roles; whether they were written. loaded: the state
+    read_axis_roles() gave with the roles changed here, so roles of a file
+    that couldn't be used (or was missing, but is there now) don't replace
+    it (_write_settings()); None: only the file as it is now is checked."""
     data = dict(roles)
     if before_hidden:
         data[BEFORE_HIDDEN_KEY] = dict(before_hidden)
-    _save_json(AXES_FILE, data)
+    return _write_settings(AXES_FILE, data, loaded=loaded) is None
 
 
 def load_slot_names(model):
@@ -126,8 +346,10 @@ def load_slot_names(model):
 
 
 def save_slot_name(model, slot, name):
-    """Remember a slot name for this model; an empty name removes it."""
-    data = _read_json(SLOT_NAMES_FILE)
+    """Remember a slot name for this model; an empty name removes it.
+    Whether it was written: not if slot_names.json can't be used."""
+    state, data, _why = _settings_read(SLOT_NAMES_FILE, dict)
+    data = data if state == OK else {}
     names = data.get(model)
     names = names if isinstance(names, dict) else {}
     if name.strip():
@@ -138,7 +360,8 @@ def save_slot_name(model, slot, name):
         data[model] = names
     else:
         data.pop(model, None)
-    _save_json(SLOT_NAMES_FILE, data, sort_keys=True)
+    return _write_settings(SLOT_NAMES_FILE, data, sort_keys=True,
+                           loaded=state) is None
 
 
 def get_setting(key, default=None):
@@ -154,14 +377,24 @@ def get_text(key):
     return value if isinstance(value, str) else None
 
 
-def set_setting(key, value):
-    """Store an app setting; None removes it."""
-    data = _read_json(APP_SETTINGS_FILE)
+def set_setting(key, value, automatic=False):
+    """Store an app setting; None removes it. Whether it was written: not
+    if app.json can't be used (then nothing in it changes), or if writing
+    fails. automatic: nobody asked for it (e.g. a time noted by the app),
+    for telling a refusal (set_refusal_listener())."""
+    return _set_setting(key, value, automatic) is None
+
+
+def _set_setting(key, value, automatic=False):
+    """set_setting(); None if written, else why not."""
+    state, data, _why = _settings_read(APP_SETTINGS_FILE, dict)
+    data = data if state == OK else {}
     if value is None:
         data.pop(key, None)
     else:
         data[key] = value
-    _save_json(APP_SETTINGS_FILE, data, sort_keys=True)
+    return _write_settings(APP_SETTINGS_FILE, data, sort_keys=True,
+                           loaded=state, automatic=automatic)
 
 
 def _file_name(name):
@@ -180,10 +413,18 @@ def load_games():
     "preset" is the file name of a preset in CONFIG_DIR, or None.
     "cover" (optional) is the file name of a picture the user chose, in
     CUSTOM_COVER_DIR; "steamgriddb" (optional) the game's SteamGridDB id.
+    [] if games.json is missing or can't be used.
     """
-    data = load_json(GAMES_FILE)
-    if not isinstance(data, list):
-        return []
+    return read_games()[0]
+
+
+def read_games():
+    """(games, loaded): the games as load_games() gives them and the state
+    games.json was read in (MISSING, OK or UNUSABLE), to give save_games()
+    with them."""
+    state, data, _why = _settings_read(GAMES_FILE, list)
+    if state != OK:
+        return [], state
     games = []
     for g in data:
         if isinstance(g, dict) and isinstance(g.get("game"), str):
@@ -197,11 +438,17 @@ def load_games():
             sgdb = g.get("steamgriddb")
             if isinstance(sgdb, int) and not isinstance(sgdb, bool) and sgdb > 0:
                 games[-1]["steamgriddb"] = sgdb
-    return games
+    return games, state
 
 
-def save_games(games):
-    _save_json(GAMES_FILE, games)
+def save_games(games, loaded=None, automatic=False):
+    """Store the list of games; whether it was written. loaded: the state
+    read_games() gave with the games changed here, so games of a file that
+    couldn't be used (or was missing, but is there now) don't replace it
+    (_write_settings()); None: only the file as it is now is checked.
+    automatic: nobody asked for it (e.g. a cover found by itself)."""
+    return _write_settings(GAMES_FILE, games, kind=list, loaded=loaded,
+                           automatic=automatic) is None
 
 
 def game_cover_path(game):
@@ -237,6 +484,84 @@ def remove_game_cover(game):
             path.unlink()
         except OSError:
             pass
+
+
+def file_seen(path):
+    """What identifies the file at path now (_file_seen()): (device,
+    inode, size, modification time), or the kind of error, e.g. once it
+    is gone. The same later: as far as can be told, the same file,
+    unchanged (no guarantee against a change that keeps all four)."""
+    return _file_seen(path)
+
+
+def write_new_file(path, data):
+    """Make the file path with data (bytes), never replacing anything:
+    written whole to a temporary *.part file of its own in the same
+    folder first, then linked to path, which fails if path is taken.
+    Returns file_seen() of what was made, to tell it later from a file
+    changed or put there by someone else. Raises OSError; the temporary
+    file is removed (one that can't be is logged; backups and the bin
+    leave *.part files out)."""
+    path = pathlib.Path(path)
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".understeer-new-",
+                                suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            st = os.fstat(f.fileno())
+        os.link(temp, path, follow_symlinks=False)
+    finally:
+        try:
+            os.unlink(temp)
+        except OSError as e:
+            log.warning("Could not delete %s: %s", temp, e)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def copy_game_cover(game, source):
+    """Copy the picture at source for game under a new name of its own
+    in CUSTOM_COVER_DIR (write_new_file(): nothing there is replaced);
+    returns (its path, file_seen() of it as made). Nothing else changes:
+    the game keeps the picture it has until the new name is saved as its
+    "cover" (then delete_game_cover() the old one). Raises OSError."""
+    source = pathlib.Path(source)
+    data = source.read_bytes()
+    suffix = source.suffix.lower() or ".img"
+    stem = hashlib.sha1(game["game"].encode()).hexdigest()[:16]
+    CUSTOM_COVER_DIR.mkdir(parents=True, exist_ok=True)
+    path = CUSTOM_COVER_DIR / f"{stem}-{os.urandom(4).hex()}{suffix}"
+    return path, write_new_file(path, data)
+
+
+def delete_game_cover(path, games=(), seen=None):
+    """Delete a picture chosen for a game that is wanted no more, e.g. the
+    old one once a new one is saved: only a file right in
+    CUSTOM_COVER_DIR, and not while one of games (dicts as load_games()
+    gives them) still has it as its "cover"; with seen (file_seen() of it
+    when it was known), not if it is another file or changed since.
+    Whether it is gone; if not, it stays and why is logged."""
+    path = pathlib.Path(path)
+    if path.parent != CUSTOM_COVER_DIR or _file_name(path.name) is None:
+        log.warning("Picture %s not deleted: not one chosen for a game", path)
+        return False
+    if any(isinstance(g, dict) and g.get("cover") == path.name for g in games):
+        log.info("Picture %s kept: a game still has it", path.name)
+        return False
+    if not os.path.lexists(path):
+        return True
+    if seen is not None and _file_seen(path) != seen:
+        log.warning("Picture %s kept: it isn't the one known (changed or "
+                    "put there meanwhile)", path.name)
+        return False
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return True
+    except OSError as e:
+        log.warning("Could not delete picture %s: %s", path, e)
+        return False
+    return True
 
 
 def game_preset_path(game):
@@ -311,19 +636,35 @@ def _kept_folders():
     return names
 
 
-def _keep_folders(names):
-    set_setting("preset_folders", sorted(names, key=str.casefold) or None)
+def _keep_folders(names, strict=False):
+    """Store the folders kept; whether they were written. strict: raise
+    SettingsFileError if not (app.json can't be used or written)."""
+    why = _set_setting("preset_folders", sorted(names, key=str.casefold) or None)
+    if why is not None and strict:
+        raise SettingsFileError(f"The folders can't be changed: "
+                                f"{APP_SETTINGS_FILE.name} {why}")
+    return why is None
 
 
-def add_folder(folder, respell=True):
-    """Keep folder, also while no preset is in it. Returns its name as
-    stored: with respell, an existing folder's spelling. None: no name."""
+def _add_folder(folder, respell=True, strict=False):
+    """add_folder(); (its name as stored, whether the folders kept hold it
+    now)."""
     folder = existing_folder(folder) if respell else clean_folder(folder)
-    if folder is not None:
-        kept = _kept_folders()
-        if folder.casefold() not in {k.casefold() for k in kept}:
-            _keep_folders(kept + [folder])
-    return folder
+    if folder is None:
+        return None, True
+    kept = _kept_folders()
+    if folder.casefold() in {k.casefold() for k in kept}:
+        return folder, True
+    return folder, _keep_folders(kept + [folder], strict)
+
+
+def add_folder(folder, respell=True, strict=False):
+    """Keep folder, also while no preset is in it. Returns its name as
+    stored: with respell, an existing folder's spelling. None: no name.
+    strict: raises SettingsFileError if it can't be kept (app.json can't
+    be used or written); else that is only logged and told
+    (set_refusal_listener())."""
+    return _add_folder(folder, respell, strict)[0]
 
 
 def list_presets_by_folder(empty=False):
@@ -398,17 +739,29 @@ def read_preset(path):
 def write_preset(path, name, values, folder=KEEP):
     """Write a preset file; raises OSError. folder: the folder to put it
     in, None for none; left out, a preset written again stays in its
-    folder."""
+    folder. Returns whether the folders kept hold its folder (False: the
+    preset was written, but a new folder couldn't be kept as app.json
+    can't be used or written; it shows while a preset is in it)."""
+    folder_kept = True
     if folder is KEEP:
         folder = preset_folder(path)
     elif clean_folder(folder):
-        add_folder(folder, respell=False)   # kept once the preset leaves
+        # kept once the preset leaves
+        folder_kept = _add_folder(folder, respell=False)[1]
     data = {"name": name}
     folder = clean_folder(folder)
     if folder:
         data["folder"] = folder
     data["values"] = values
     write_file(path, json.dumps(data, indent=2))
+    return folder_kept
+
+
+class SavedPreset(dict):
+    """The dict update_preset() wrote. folder_kept: False if the preset was
+    written, but its new folder couldn't be added to the folders kept
+    (app.json can't be used or written); it shows while a preset is in it."""
+    folder_kept = True
 
 
 # -- saving the current settings into a preset (the window's Save) ------------
@@ -520,7 +873,8 @@ def merged_preset(old, name, values, folder=KEEP):
 def update_preset(path, name, values, expected, folder=KEEP):
     """Save values into the preset file at path, keeping all else it holds
     (merged_preset()), completely or not at all (write_file()). Returns the
-    dict written.
+    dict written (a SavedPreset: its folder_kept False if the preset was
+    written, but its folder couldn't be added to the folders kept).
 
     expected says what the file is to hold, there is no default:
     NEW_PRESET for a new preset, no file may be there; else the bytes it
@@ -550,12 +904,13 @@ def update_preset(path, name, values, expected, folder=KEEP):
         old = parse_preset(current, path.name)
     else:
         raise TypeError("expected: NEW_PRESET or the bytes the file was read as")
-    data = merged_preset(old, name, values, folder)
+    data = SavedPreset(merged_preset(old, name, values, folder))
     # All of the text first: if it can't be made, nothing is written
     text = _preset_text(data, path.name)
     write_file(path, text)
     if folder is not KEEP and clean_folder(folder):
-        add_folder(folder, respell=False)   # kept once the preset leaves
+        # kept once the preset leaves
+        data.folder_kept = _add_folder(folder, respell=False)[1]
     return data
 
 
@@ -574,23 +929,25 @@ def _preset_text(data, file_name):
 
 def set_preset_folder(path, folder):
     """Put a preset into folder (None: into no folder); raises OSError
-    or ValueError (bad file)."""
+    or ValueError (bad file). Returns whether the folders kept hold its
+    folder (write_preset())."""
     name, values = read_preset(path)
-    write_preset(path, name, values, existing_folder(folder))
+    return write_preset(path, name, values, existing_folder(folder))
 
 
 def rename_folder(old, new):
     """Give a folder a new name (also another spelling, e.g. "beamng" to
     "BeamNG"), or merge it into another one (new None: the presets leave
     the folder, which is gone then). Returns how many presets moved;
-    raises OSError."""
+    raises OSError: SettingsFileError, before any preset moved, if the
+    folders kept can't be written (app.json can't be used or written)."""
     old, new = clean_folder(old), existing_folder(new, besides=old)
     if old is None:
         return 0
     kept = [k for k in _kept_folders() if k.casefold() != old.casefold()]
     if new is not None and new.casefold() not in {k.casefold() for k in kept}:
         kept.append(new)
-    _keep_folders(kept)
+    _keep_folders(kept, strict=True)
     moved = 0
     for name, path, folder in _scan():
         if folder is not None and folder.casefold() == old.casefold() \
@@ -603,7 +960,8 @@ def rename_folder(old, new):
 
 def delete_folder(folder):
     """Remove a folder; its presets stay, without a folder. Returns how
-    many presets were in it; raises OSError."""
+    many presets were in it; raises OSError (also SettingsFileError, see
+    rename_folder())."""
     return rename_folder(folder, None)
 
 

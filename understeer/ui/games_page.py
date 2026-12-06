@@ -7,6 +7,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from .. import config, games, steamgriddb, trash
 from ..i18n import _
 from . import cover_search, files, layout, tasks
+from . import look_prefs as prefs
 from .live import CoverView
 from .names import cap_row, full_name_tip, label_factory, name_label, short
 from .selection import Selection
@@ -28,7 +29,9 @@ class GamesPage:
 
     def __init__(self, window):
         self.window = window
-        self.games = config.load_games()
+        # With the state games.json was read in: what is read from a file
+        # that can't be used is never saved (config.save_games())
+        self.games, self.loaded = config.read_games()
         self.running = set()
         self.replaced = False       # the window made a new page (language, import)
         self._downloading = set()   # ids of games whose cover is being fetched
@@ -96,12 +99,91 @@ class GamesPage:
             self.running = set(running)
             self.refresh()
 
-    def _save(self):
-        config.save_games(self.games)
+    def reload(self):
+        """Read games.json again, e.g. once renaming a preset wrote it."""
+        self.games, self.loaded = config.read_games()
+
+    def _copy(self):
+        """The games as they are, to go back to if saving a change fails
+        (_put_back()): each game with what it holds now."""
+        return [(g, dict(g)) for g in self.games]
+
+    def _put_back(self, before):
+        """The games as they were (_copy()): the same game objects, so
+        whoever holds one (a tile, a download, a cover search) still holds
+        a listed game, with what it held then."""
+        for game, held in before:
+            game.clear()
+            game.update(held)
+        self.games = [game for game, _held in before]
+
+    def _listed(self, game):
+        """Whether game is one of the games here, this very object: one
+        held from before the games were read again, or one deleted, is
+        not, even if it holds the same."""
+        return any(g is game for g in self.games)
+
+    def _can_save(self, automatic=False):
+        """Whether games.json can be saved now: checked before anything
+        changes (the games, the bin, pictures). If not, told
+        (_not_saved()), and nothing is to change."""
+        if config.games_writable(self.loaded, automatic):
+            return True
+        self._not_saved(automatic=automatic)
+        return False
+
+    def _save(self, before=None, automatic=False, partly=None):
+        """Save the games, changed from before (_copy()); whether they
+        were written. If not: _not_saved(before, automatic, partly)."""
+        if config.save_games(self.games, self.loaded, automatic):
+            self.loaded = config.OK
+            return True
+        self._not_saved(before, automatic, partly)
+        return False
+
+    def _not_saved(self, before=None, automatic=False, partly=None):
+        """games.json wasn't written. Read again when it was read while it
+        couldn't be used or was missing and is otherwise now (repaired,
+        removed or made meanwhile): the games are read again from it, the
+        only way to go on; the change isn't made again. Not when it is as
+        it was read (e.g. still missing, writing failed): then, as else,
+        the games go back to before, if given (_put_back()). A file that
+        can't be used now is held as such: once repaired, the games are
+        read again before any change is saved. The tiles are built again;
+        told unless automatic. partly: what was done all the same, told
+        instead of the plain message; then nothing is read again now."""
+        games, state = config.read_games()
+        reread = self.loaded != config.OK \
+            and state not in (config.UNUSABLE, self.loaded) and partly is None
+        if reread:
+            self.games, self.loaded = games, state
+            log.info("Games read again from %s: %d", config.GAMES_FILE.name,
+                     len(games))
+        else:
+            if before is not None:
+                self._put_back(before)
+            if state == config.UNUSABLE:
+                self.loaded = config.UNUSABLE
+        GLib.idle_add(lambda: self.refresh() and False)
+        if automatic:
+            return
+        name = config.GAMES_FILE.name
+        if reread:
+            text = _("Not saved: {file} changed meanwhile and was read again. "
+                     "Please make the change again.")
+        else:
+            text = partly or _("Not saved: {file} couldn't be written.")
+        self.window._notify(text.format(file=name))
 
     def _on_download_toggled(self, row, _param):
         active = row.get_active()
-        config.set_setting("download_covers", active or None)
+        if prefs.restoring(row):
+            return
+        if not config.set_setting("download_covers", active or None):
+            # Not saved: shown as it is stored, which is what counts
+            prefs.show_stored(row, bool(config.get_setting("download_covers",
+                                                           False)))
+            return
         self.search_btn.set_sensitive(active)
         log.info("Cover downloads %s", "on" if active else "off")
         if active:
@@ -274,31 +356,61 @@ class GamesPage:
         return tile
 
     def _set_preset(self, game, preset):
+        if not self._can_save():
+            return
+        before = self._copy()
         log.info("Preset of %s set to %s", game["name"], preset)
         game["preset"] = preset
-        self._save()
+        self._save(before)
 
     def _set_auto(self, game, auto):
+        if not self._can_save():
+            return
+        before = self._copy()
         log.info("Auto-apply for %s %s", game["name"], "on" if auto else "off")
         game["auto"] = auto
-        self._save()
+        self._save(before)
 
     def _remove_games(self, removed):
         """Put games in the bin, with their preset and picture; the message
-        offers Undo, and they stay in the bin (the Trash button)."""
-        items = []
+        offers Undo, and they stay in the bin (the Trash button). Nothing
+        happens if games.json can't be saved, as far as that is known
+        before (_can_save()). Only games listed here, these very objects
+        (_listed()): nothing of one held from before goes to the bin."""
+        removed = [g for g in removed if self._listed(g)]
+        if not removed or not self._can_save():
+            return
+        before = self._copy()
+        # (game, its item in the bin, its picture, file_seen() of that,
+        # the item's files as made): the picture stays in its folder
+        # (copied into the bin) until the games are saved without the game
+        put = []
         for game in removed:
+            cover = config.game_cover_path(game)
+            seen = config.file_seen(cover) if cover is not None else None
+            made = {}
             try:
-                items.append(trash.put_game(game))
+                put.append((game, trash.put_game(game, keep_cover=True,
+                                                 made=made),
+                            cover, seen, made))
             except OSError as e:
                 self.window._error(_("Could not delete game"), str(e))
                 break
             log.info("Removed game %s (%s)", game["name"], game["game"])
-        gone = set(id(g) for g in removed[:len(items)])
-        if not items:
+        if not put:
             return
+        items = [item for _game, item, _cover, _seen, _made in put]
+        gone = set(id(g) for g, _item, _cover, _seen, _made in put)
         self.games = [g for g in self.games if id(g) not in gone]
-        self._save()
+        if config.save_games(self.games, self.loaded):
+            self.loaded = config.OK
+        else:
+            self._not_deleted(before, put)
+            self.window._trash_changed()
+            return
+        for _game, _item, cover, seen, _made in put:
+            if cover is not None:       # its copy is in the bin
+                config.delete_game_cover(cover, self.games, seen)
         GLib.idle_add(lambda: self.refresh() and False)
         self.window._trash_changed()
         text = (_("“{name}” deleted").format(name=short(removed[0]["name"]))
@@ -307,22 +419,105 @@ class GamesPage:
 
         def undo():
             for item in items:
-                self.restore(item)
+                if not self.restore(item):
+                    break
 
         self.window._notify(text, _("Undo"), undo)
 
+    def _not_deleted(self, before, put):
+        """games.json wasn't written after the games of put went to the
+        bin (_remove_games(); their pictures are where they were): the
+        games here are all as before. The item of each comes out of the
+        bin again (trash.read_game(), trash.drop()), but only if it is the
+        one put there, unchanged since it was made (its file and its copy
+        of the picture, as put_game() made them; not known: changed),
+        games.json lists the game and its picture is still the one
+        copied: else the item may be the only copy, and stays (a
+        copy, as the game is here too; nothing is tried again). Told what
+        is where (also after an automatic refusal: this was asked for)."""
+        listed, state = config.read_games()
+        on_disk = {g["game"] for g in listed} if state == config.OK else set()
+        left = []
+        for game, item, cover, seen, made in put:
+            if game["game"] not in on_disk:
+                why = f"{config.GAMES_FILE.name} doesn't list it"
+            elif cover is not None and config.file_seen(cover) != seen:
+                why = f"its picture {cover.name} changed or went"
+            else:
+                try:
+                    found = trash.read_game(item, [])
+                except (trash.Error, OSError) as e:
+                    found, why = None, f"it can't be read again: {e}"
+                if found is not None and found.game.get("game") != game["game"]:
+                    why = "it holds another game"
+                elif found is not None and (not made or found.seen != made):
+                    why = "it changed since it was put there"
+                elif found is not None and not trash.drop(found):
+                    why = "it couldn't be taken out"
+                elif found is not None:
+                    log.info("Game %s taken back out of the bin: %s wasn't "
+                             "written", game["game"], config.GAMES_FILE.name)
+                    continue
+            log.warning("Game %s left in the bin as well (%s): %s wasn't "
+                        "written", game["game"], why, config.GAMES_FILE.name)
+            left.append(game)
+        self._put_back(before)
+        if state == config.UNUSABLE:
+            self.loaded = config.UNUSABLE
+        GLib.idle_add(lambda: self.refresh() and False)
+        name = config.GAMES_FILE.name
+        if not left:
+            self.window._notify(_("Not saved: {file} couldn't be written.")
+                                .format(file=name))
+            return
+        self.window._notify(_(
+            "Not saved: {file} couldn't be written. In the trash as well: "
+            "{games}").format(
+                file=name, games=", ".join(short(g["name"]) for g in left)))
+
     def restore(self, item):
-        """Put a game back from the bin; returns whether it worked."""
+        """Put a game back from the bin; returns whether it is back. Not if
+        games.json can't be saved, as far as that is known before
+        (_can_save()). The bin keeps it until it is saved here: its picture
+        is copied back under a name of its own first (replacing nothing),
+        then the games are saved with it, and only then the item and its
+        picture leave the bin (trash.read_game(), trash.drop()). Not saved:
+        the games as before, the copy gone again (kept and told if it can't
+        be), the item untouched. Not taken out of the bin: the game is
+        back all the same, which is told."""
+        if not self._can_save():
+            return False
         try:
-            game = trash.restore_game(item, self.games)
+            found = trash.read_game(item, self.games)
+            copy = seen = None
+            if found.cover is not None:
+                copy, seen = config.copy_game_cover(found.game, found.cover)
+                found.game["cover"] = copy.name
         except (trash.Error, OSError) as e:
             self.window._error(_("Could not restore game"), str(e))
             return False
+        game = found.game
+        before = self._copy()
         self.games.append(game)
         self.games.sort(key=lambda g: g["name"].lower())
-        self._save()
+        if not config.save_games(self.games, self.loaded):
+            left = copy is not None and not config.delete_game_cover(
+                copy, [held for _g, held in before], seen)
+            self._not_saved(before, partly=_(
+                "Not saved: {file} couldn't be written. A copy of the picture "
+                "was left in the folder of pictures.") if left else None)
+            self.window._trash_changed()
+            return False
+        self.loaded = config.OK
+        log.info("Game %s put back from the bin", game["game"])
+        taken_out = trash.drop(found)
         self.refresh()
         self.window._trash_changed()
+        if not taken_out:
+            # After the message of whoever asked (e.g. "restored")
+            text = _("“{name}” is back, and in the trash as well").format(
+                name=short(game["name"]))
+            GLib.idle_add(lambda: self.window._notify(text) and False)
         return True
 
     def _ask_rename(self, game):
@@ -337,17 +532,19 @@ class GamesPage:
 
     def _rename(self, game, name):
         name = " ".join(name.split())
-        if not name or name == game["name"]:
+        if not name or name == game["name"] or not self._can_save():
             return
+        before = self._copy()
         log.info("Game %s renamed to %r", game["game"], name)
         game["name"] = name
         self.games.sort(key=lambda g: g["name"].lower())
-        self._save()
-        self.refresh()
+        if self._save(before):
+            self.refresh()
 
     def _add(self, game_id, name, steamgriddb_id=None):
-        if any(g["game"] == game_id for g in self.games):
+        if any(g["game"] == game_id for g in self.games) or not self._can_save():
             return
+        before = self._copy()
         log.info("Added game %s (%s)%s", name, game_id,
                  f", SteamGridDB {steamgriddb_id}" if steamgriddb_id else "")
         game = {"game": game_id, "name": name, "preset": None, "auto": True}
@@ -355,8 +552,8 @@ class GamesPage:
             game["steamgriddb"] = steamgriddb_id
         self.games.append(game)
         self.games.sort(key=lambda g: g["name"].lower())
-        self._save()
-        self.refresh()
+        if self._save(before):
+            self.refresh()
 
     # -- own pictures --------------------------------------------------------
     def _choose_cover(self, game):
@@ -371,8 +568,12 @@ class GamesPage:
         if path is not None:                    # else cancelled
             self.set_cover(game, path)
 
-    def set_cover(self, game, path, quiet=False):
-        """Use the picture at path for game; returns whether it worked."""
+    def set_cover(self, game, path, quiet=False, steamgriddb=None):
+        """Use the picture at path for game; returns whether it worked.
+        quiet: found by itself (a download), nothing told; also not that
+        games.json can't be saved, which stops it before the picture is
+        copied (_can_save()). steamgriddb: the game's SteamGridDB id,
+        kept with the picture."""
         try:
             Gdk.Texture.new_from_filename(path)
         except GLib.Error as e:
@@ -381,22 +582,60 @@ class GamesPage:
             if not quiet:
                 self.window._notify(_("This picture can't be opened"))
             return False
+        if not self._listed(game):
+            # Held from before the games were read again, or deleted: the
+            # picture would go to no game (checked before any file changes)
+            log.info("Picture for %s not set: that game isn't listed here "
+                     "(any more)", game["name"])
+            if not quiet:
+                self.window._notify(_("Could not save the picture"))
+            return False
+        if not self._can_save(automatic=quiet):
+            return False
         try:
-            config.set_game_cover(game, path)
+            # Under a new name: the old picture stays until this is saved
+            new, new_seen = config.copy_game_cover(game, path)
         except OSError as e:
             log.warning("Could not copy picture %s: %s", path, e)
             if not quiet:
                 self.window._notify(_("Could not save the picture"))
             return False
+        before = self._copy()
+        old = config.game_cover_path(game)
+        old_seen = config.file_seen(old) if old is not None else None
+        game["cover"] = new.name
+        if steamgriddb is not None:
+            game["steamgriddb"] = steamgriddb
+        if not config.save_games(self.games, self.loaded, quiet):
+            # The game as before, with its old picture; the copy made here
+            # goes again if it is still the one made (else kept, and told)
+            left = not config.delete_game_cover(
+                new, [held for _g, held in before], new_seen)
+            self._not_saved(before, quiet, partly=_(
+                "Not saved: {file} couldn't be written. A copy of the picture "
+                "was left in the folder of pictures.") if left else None)
+            return False
+        self.loaded = config.OK
         log.info("Picture for %s set from %s", game["name"], path)
-        self._save()
+        if old is not None and old != new:
+            config.delete_game_cover(old, self.games, old_seen)
         self.refresh()
         return True
 
     def _remove_cover(self, game):
+        """Forget the picture chosen for game. Its file goes only once
+        games.json is saved without it; if not, both stay as they were."""
+        if not self._listed(game) or not self._can_save():
+            return
+        before = self._copy()
+        old = config.game_cover_path(game)
+        old_seen = config.file_seen(old) if old is not None else None
+        game.pop("cover", None)
+        if not self._save(before):
+            return
         log.info("Picture for %s removed", game["name"])
-        config.remove_game_cover(game)
-        self._save()
+        if old is not None:     # unless it changed meanwhile
+            config.delete_game_cover(old, self.games, old_seen)
         self.refresh()
 
     # -- downloaded covers ---------------------------------------------------
@@ -463,12 +702,16 @@ class GamesPage:
             self._downloading.discard(game_id)
             if error is not None:
                 log.warning("SteamGridDB cover for %s: %s", game["name"], error)
-            shown = False
+            shown = stale = False
             if source == "steamgriddb":
                 # Not from a page the window has replaced: its games are
-                # old, saving them would undo what changed since
-                if not self.replaced and game in self.games \
-                        and self._cover_file(game) is None:
+                # old, saving them would undo what changed since. Not for
+                # a game held from before the games were read again or
+                # deleted (the same object only, set_cover()): nothing
+                # changes then, and it isn't told as found
+                if not self.replaced and not self._listed(game):
+                    stale = True
+                elif not self.replaced and self._cover_file(game) is None:
                     shown = self.set_cover(game, str(path), quiet=True)
                 try:
                     path.unlink()
@@ -476,9 +719,13 @@ class GamesPage:
                     pass
             if self.replaced:
                 return
-            found = source is not None and self._cover_file(game) is not None
+            found = not stale and source is not None \
+                and self._cover_file(game) is not None
             if found:
                 log.info("Downloaded cover for %s from %s", game["name"], source)
+            elif stale:
+                log.info("Cover for %s not taken: the game changed meanwhile",
+                         game["name"])
             else:
                 log.info("No cover online for %s", game["name"])
                 self._failed.add(game_id)
@@ -527,7 +774,7 @@ class GamesPage:
 
     def choose_covers(self, chosen):
         """Pick covers on SteamGridDB for these games, one after another."""
-        chosen = [g for g in chosen if g in self.games]
+        chosen = [g for g in chosen if self._listed(g)]
         if chosen:
             log.info("Choosing covers for %s", ", ".join(g["name"] for g in chosen))
             cover_search.CoverSearch(self, chosen[0], chosen[1:])

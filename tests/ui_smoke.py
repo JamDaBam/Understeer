@@ -149,7 +149,7 @@ games.download_cover = _refused("games.download_cover", OSError)
 
 from understeer import app, background, backup, config, inputs, releases, sharing, trash, updates, log as session_log  # noqa: E402
 from understeer import i18n  # noqa: E402
-from understeer.ui import cover_search, files, theme  # noqa: E402
+from understeer.ui import cover_search, files, look_prefs, theme  # noqa: E402
 from understeer.ui.setting_tile import SettingTile  # noqa: E402
 from understeer.ui import window as window_module  # noqa: E402
 from understeer.ui.report_dialog import ReportDialog  # noqa: E402
@@ -284,14 +284,17 @@ class ChosenFile:
     save, save_finish = open, open_finish
 
 
-def tiny_png():
-    """A picture of one pixel that GTK can show."""
+def tiny_png(text=None):
+    """A picture of one pixel that GTK can show; with text (bytes) in a
+    tEXt chunk, so that pictures can be told apart by their bytes."""
     def chunk(kind, data):
         return (struct.pack(">I", len(data)) + kind + data
                 + struct.pack(">I", zlib.crc32(kind + data)))
     return (b"\x89PNG\r\n\x1a\n"
             + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00")) + chunk(b"IEND", b""))
+            + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
+            + (chunk(b"tEXt", b"Comment\x00" + text) if text is not None else b"")
+            + chunk(b"IEND", b""))
 
 
 def find_row(widget, title):
@@ -585,6 +588,7 @@ def steps(win):
         finally:
             other.shut_down()
             other.destroy()
+            win._listen_for_refusals()      # the first window is told again
         win.standard_name_rows[1].set_text("C SET")
         check(menu()[0] == ["Auto", "C SET"], f"named: {menu()}")
         win.slot_dropdown.set_selected(1)               # C SET
@@ -4073,21 +4077,22 @@ def steps(win):
                 def u1_try(stand_in):
                     """Renamed, ending as stand_in does, a save's Undo shown
                     before: the dialog then, events cleared before; games.json
-                    read (load_games()) or saved meanwhile in u1_loads and
-                    u1_saves (never written here)."""
+                    read (read_games(), also through load_games()) or saved
+                    meanwhile in u1_loads and u1_saves (never written here)."""
                     u1_loads.clear()
                     u1_saves.clear()
-                    real_load, real_save = config.load_games, config.save_games
+                    real_load, real_save = config.read_games, config.save_games
                     config.rename_preset = stand_in
-                    config.load_games = lambda: u1_loads.append(True) or real_load()
-                    config.save_games = lambda games: u1_saves.append(games)
+                    config.read_games = lambda: u1_loads.append(True) or real_load()
+                    config.save_games = lambda games, loaded=None, automatic=False: \
+                        u1_saves.append(games)
                     try:
                         win._notify("Saved", "Undo", lambda: u1_undone.append(True))
                         events.clear()
                         win._rename_preset(u1g, "C3 U1 G", "C3 U1 G2")
                     finally:
                         config.rename_preset = u1_real_rename
-                        config.load_games, config.save_games = real_load, real_save
+                        config.read_games, config.save_games = real_load, real_save
                     u1_told = u1_body()
                     close_dialogs(win)
                     return u1_told
@@ -7647,7 +7652,8 @@ def steps(win):
                 '{"0EB7:0020": {"\u00b2": "x", "1": "Race"}}')
             config.SLOT_COUNTS_FILE.write_text('{"0EB7:0020": 6}')   # older versions
             theme.apply()
-            win.axis_roles = config.load_axis_roles()
+            # The roles with the state they were read in, as the window holds them
+            win.axis_roles, _hidden, win.axes_loaded = config.read_axis_roles()
             win.relocalize()
             win._announce_update()
             check(win.slot_names == {1: "Race"} and win.slot_count == 5,
@@ -7662,9 +7668,506 @@ def steps(win):
                 else:
                     f.write_bytes(content)
             theme.apply()
-            win.axis_roles = config.load_axis_roles()
+            # The roles with the state they were read in, as the window holds them
+            win.axis_roles, _hidden, win.axes_loaded = config.read_axis_roles()
             win.relocalize()
     yield "damaged settings", damaged_settings
+
+    # -- JSON-3b.2c: settings files that can't be saved ------------------------
+    # An unusable file is never written; a change needing it is refused
+    # before anything of it happens; a dialog once per file and state (none
+    # for automatic writes), a message each time; held data read from a
+    # file that couldn't be used (or was missing) is read again, not saved.
+    def j3c_keep():
+        """The four settings files as they are, to put back."""
+        return {f: f.read_bytes() if f.exists() else None
+                for f in (config.APP_SETTINGS_FILE, config.GAMES_FILE,
+                          config.AXES_FILE, config.SLOT_NAMES_FILE)}
+
+    def j3c_put_back(kept):
+        close_dialogs(win)
+        for f, content in kept.items():
+            if content is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.write_bytes(content)
+        win.games_page.reload()
+        win.games_page.refresh()
+        win.axis_roles, win.roles_before_hidden, win.axes_loaded = \
+            config.read_axis_roles()
+        win._rebuild_axes_list()
+
+    def j3c_heading():
+        d = win.get_visible_dialog()
+        return d.get_heading() if isinstance(d, Adw.AlertDialog) else None
+
+    def j3c_toast():
+        return win._toast_text.get_label() if win._toast is not None else None
+
+    def j3c_covers():
+        folder = config.CUSTOM_COVER_DIR
+        return sorted((p.name, p.read_bytes()) for p in folder.iterdir()) \
+            if folder.is_dir() else []
+
+    def games_refused():
+        """games.json can't be used: nothing changes, also not in the bin or
+        of the pictures; told by a dialog once and a message each time."""
+        kept = j3c_keep()
+        page = win.games_page
+        picture = scratch / "j3c.png"
+        picture.write_bytes(tiny_png())
+        copied = None               # the copy of the picture made here
+        covers_at_start = set(name for name, _data in j3c_covers())
+        try:
+            close_dialogs(win)
+            config.GAMES_FILE.parent.mkdir(parents=True, exist_ok=True)
+            config.GAMES_FILE.write_text("[]")
+            page.reload()
+            page._add("j3c:1", "J3C One")
+            game = [g for g in page.games if g["game"] == "j3c:1"][0]
+            check(page.set_cover(game, str(picture)) and page.loaded == config.OK,
+                  "j3c: a game with a picture, saved")
+            copied = config.game_cover_path(game)
+            games_before = [dict(g) for g in page.games]
+            broken = b'[{"game": "j3c:1"'
+            config.GAMES_FILE.write_bytes(broken)
+            bin_before, covers_before = trash.items("game"), j3c_covers()
+            page._remove_games([game])
+            check(config.GAMES_FILE.read_bytes() == broken
+                  and trash.items("game") == bin_before
+                  and j3c_covers() == covers_before and page.games == games_before,
+                  "j3c: deleting a game stops before the bin and the pictures")
+            check(j3c_heading() == "Settings Not Saved"
+                  and j3c_toast() == "Not saved: games.json couldn't be written.",
+                  f"j3c: told once by a dialog: {j3c_heading()} {j3c_toast()}")
+            close_dialogs(win)
+            win._notify("Other")
+            page._remove_cover(game)
+            page.set_cover(game, str(picture))
+            page._set_auto(game, False)
+            page._add("j3c:2", "J3C Two")
+            check(config.GAMES_FILE.read_bytes() == broken
+                  and j3c_covers() == covers_before and page.games == games_before
+                  and j3c_heading() is None
+                  and j3c_toast() == "Not saved: games.json couldn't be written.",
+                  f"j3c: refused again, a message, no second dialog: {j3c_heading()}")
+            # Read while it couldn't be used, repaired meanwhile: read again,
+            # the change not made
+            page.reload()
+            check(page.games == [] and page.loaded == config.UNUSABLE,
+                  "j3c: read as unusable")
+            repaired = b'[{"game": "j3c:r", "name": "J3C Repaired"}]'
+            config.GAMES_FILE.write_bytes(repaired)
+            page._add("j3c:3", "J3C Three")
+            check(config.GAMES_FILE.read_bytes() == repaired
+                  and [g["game"] for g in page.games] == ["j3c:r"]
+                  and page.loaded == config.OK
+                  and j3c_toast() == "Not saved: games.json changed meanwhile and "
+                                     "was read again. Please make the change again.",
+                  f"j3c: read again after a repair: {page.games} {j3c_toast()}")
+            page._add("j3c:3", "J3C Three")
+            check([g["game"] for g in config.load_games()] == ["j3c:r", "j3c:3"],
+                  "j3c: made again, saved")
+            # Missing when read, there now
+            config.GAMES_FILE.unlink()
+            page.reload()
+            made = b'[{"game": "j3c:m", "name": "J3C Made"}]'
+            config.GAMES_FILE.write_bytes(made)
+            page._add("j3c:4", "J3C Four")
+            check(config.GAMES_FILE.read_bytes() == made
+                  and [g["game"] for g in page.games] == ["j3c:m"],
+                  "j3c: missing when read, made meanwhile: not written over")
+            close_dialogs(win)
+            # Checked before, failing when written: the games as before
+            page._add("j3c:5", "J3C Five")
+            five = [g for g in page.games if g["game"] == "j3c:5"][0]
+            saved = config.GAMES_FILE.read_bytes()
+            real_write = config.write_file
+
+            def disk_full(path, data):
+                if pathlib.Path(path) == config.GAMES_FILE:
+                    raise OSError(28, "No space left on device")
+                return real_write(path, data)
+            config.write_file = disk_full
+            try:
+                page._set_auto(five, False)
+            finally:
+                config.write_file = real_write
+            check(config.GAMES_FILE.read_bytes() == saved
+                  and [g["auto"] for g in page.games if g["game"] == "j3c:5"] == [True]
+                  and j3c_toast() == "Not saved: games.json couldn't be written.",
+                  f"j3c: a failed write: the game as before {page.games}")
+
+            # JSON-3b.2c.2: checked before, failing when written, with the
+            # bin and pictures: all as before, or told what is where
+            def on_full_disk(action):
+                """action() while games.json can't be written."""
+                config.write_file = disk_full
+                try:
+                    return action()
+                finally:
+                    config.write_file = real_write
+            check(page.set_cover(five, str(picture)) and page._listed(five),
+                  "j3c: five with a picture, saved")
+            five_cover = config.game_cover_path(five) or config.CUSTOM_COVER_DIR
+            saved = config.GAMES_FILE.read_bytes()
+            bin_before, covers_before = trash.items("game"), j3c_covers()
+            on_full_disk(lambda: page._remove_games([five]))
+            check(config.GAMES_FILE.read_bytes() == saved
+                  and trash.items("game") == bin_before
+                  and j3c_covers() == covers_before and page._listed(five)
+                  and five_cover.is_file()
+                  and j3c_toast() == "Not saved: games.json couldn't be written.",
+                  f"j3c: deleted, not written: taken back out of the bin {j3c_toast()}")
+            # Two deleted, one item can't be taken out again: that one in the
+            # bin as well (its copy of the picture), both games as before
+            page._add("j3c:5b", "J3C Five B")
+            five_b = [g for g in page.games if g["game"] == "j3c:5b"][0]
+            saved = config.GAMES_FILE.read_bytes()
+            bin_before, covers_before = trash.items("game"), j3c_covers()
+            real_drop = trash.drop
+            trash.drop = lambda found: (found.game["game"] != "j3c:5"
+                                        and real_drop(found))
+            try:
+                on_full_disk(lambda: page._remove_games([five, five_b]))
+            finally:
+                trash.drop = real_drop
+            left = [i for i in trash.items("game") if i not in bin_before]
+            left_cover = sorted((config.CONFIG_DIR / "trash").glob(
+                f"{left[0]['id']}.cover*")) if left else []
+            check(config.GAMES_FILE.read_bytes() == saved
+                  and [i["name"] for i in left] == ["J3C Five"]
+                  and page._listed(five) and page._listed(five_b)
+                  and j3c_covers() == covers_before and five_cover.is_file()
+                  and len(left_cover) == 1
+                  and left_cover[0].read_bytes() == five_cover.read_bytes()
+                  and j3c_toast() == "Not saved: games.json couldn't be written. In "
+                                     "the trash as well: J3C Five",
+                  f"j3c: of two, one left in the bin as well: {j3c_toast()}")
+            # JSON-3b.2c.5: an item changed after it was made (here its copy
+            # of the picture, before games.json fails) isn't the one made:
+            # left in the bin as it is now, told; the other taken out
+            bin_before, covers_before = trash.items("game"), j3c_covers()
+            ids_before = {i["id"] for i in bin_before}
+            saved = config.GAMES_FILE.read_bytes()
+
+            def changed_then_full(path, data):
+                if pathlib.Path(path) == config.GAMES_FILE:
+                    for p in (config.CONFIG_DIR / "trash").glob("*.cover*"):
+                        if p.name.split(".")[0] not in ids_before:
+                            p.write_bytes(b"changed meanwhile")
+                return disk_full(path, data)
+            win._notify("Other")
+            config.write_file = changed_then_full
+            try:
+                page._remove_games([five, five_b])
+            finally:
+                config.write_file = real_write
+            left = [i for i in trash.items("game") if i not in bin_before]
+            left_cover = sorted((config.CONFIG_DIR / "trash").glob(
+                f"{left[0]['id']}.cover*")) if left else []
+            check(config.GAMES_FILE.read_bytes() == saved
+                  and [i["name"] for i in left] == ["J3C Five"]
+                  and page._listed(five) and page._listed(five_b)
+                  and j3c_covers() == covers_before and five_cover.is_file()
+                  and len(left_cover) == 1
+                  and left_cover[0].read_bytes() == b"changed meanwhile"
+                  and j3c_toast() == "Not saved: games.json couldn't be written. In "
+                                     "the trash as well: J3C Five",
+                  f"j3c: an item changed since it was made stays: {j3c_toast()}")
+            # Put back from the bin: the bin keeps it until it is saved here
+            five_bytes = five_cover.read_bytes()
+            bin_before = trash.items("game")
+            page._remove_games([five])
+            new_items = [i["id"] for i in trash.items("game") if i not in bin_before]
+            check(len(new_items) == 1 and not page._listed(five)
+                  and not five_cover.exists(),
+                  "j3c: five deleted, its picture in the bin")
+            item = new_items[0] if new_items else "none"
+
+            def bin_files():
+                return sorted((p.name, p.read_bytes()) for p in
+                              (config.CONFIG_DIR / "trash").glob(f"{item}.*"))
+            held_bin, saved = bin_files(), config.GAMES_FILE.read_bytes()
+            covers_before = j3c_covers()
+            win._notify("Other")
+            done = on_full_disk(lambda: page.restore(item))
+            check(done is False and bin_files() == held_bin and len(held_bin) == 2
+                  and j3c_covers() == covers_before
+                  and config.GAMES_FILE.read_bytes() == saved
+                  and all(g["game"] != "j3c:5" for g in page.games)
+                  and j3c_toast() == "Not saved: games.json couldn't be written.",
+                  f"j3c: put back, not written: all as before {j3c_toast()}")
+            # Its copy of the picture can't be removed again: kept, told
+            real_delete = config.delete_game_cover
+            config.delete_game_cover = lambda *_a, **_k: False
+            try:
+                done = on_full_disk(lambda: page.restore(item))
+            finally:
+                config.delete_game_cover = real_delete
+            check(done is False and bin_files() == held_bin
+                  and len(j3c_covers()) == len(covers_before) + 1
+                  and config.GAMES_FILE.read_bytes() == saved
+                  and j3c_toast() == "Not saved: games.json couldn't be written. A "
+                                     "copy of the picture was left in the folder "
+                                     "of pictures.",
+                  f"j3c: put back, not written, the copy left: told {j3c_toast()}")
+
+            def stored(game_id):
+                return [g for g in config.load_games() if g["game"] == game_id]
+            check(page.restore(item) and bin_files() == []
+                  and [g.get("cover") for g in stored("j3c:5")]
+                  == [g.get("cover") for g in page.games if g["game"] == "j3c:5"]
+                  and config.game_cover_path(stored("j3c:5")[0]).read_bytes()
+                  == five_bytes,
+                  "j3c: put back and written: with its picture, out of the bin")
+            # Written, but the item can't be taken out: back, told
+            back = [g for g in page.games if g["game"] == "j3c:5"][0]
+            bin_before = trash.items("game")
+            page._remove_games([back])
+            new_items = [i["id"] for i in trash.items("game") if i not in bin_before]
+            trash.drop = lambda _found: False
+            try:
+                done = bool(new_items) and page.restore(new_items[0])
+            finally:
+                trash.drop = real_drop
+            check(done is True and len(stored("j3c:5")) == 1
+                  and new_items[0] in [i["id"] for i in trash.items("game")]
+                  and settle(lambda: j3c_toast() == "“J3C Five” is back, and in "
+                                                    "the trash as well", 2),
+                  f"j3c: back, not out of the bin: told {j3c_toast()}")
+            # Without a picture
+            bin_before = trash.items("game")
+            page._remove_games([five_b])
+            new_items = [i["id"] for i in trash.items("game") if i not in bin_before]
+            check(len(new_items) == 1 and page.restore(new_items[0])
+                  and "cover" not in stored("j3c:5b")[0]
+                  and new_items[0] not in [i["id"] for i in trash.items("game")],
+                  "j3c: put back without a picture")
+            # Missing when read, still missing, writing fails: not read again
+            config.GAMES_FILE.unlink()
+            page.reload()
+            on_full_disk(lambda: page._add("j3c:6", "J3C Six"))
+            check(not config.GAMES_FILE.exists() and page.games == []
+                  and page.loaded == config.MISSING
+                  and j3c_toast() == "Not saved: games.json couldn't be written.",
+                  f"j3c: still missing, a failed write: not read again {j3c_toast()}")
+            # Read as it is, unusable since: held so; repaired: read again
+            config.GAMES_FILE.write_text('[{"game": "j3c:7", "name": "J3C Seven"}]')
+            page.reload()
+            seven = page.games[0]
+            config.GAMES_FILE.write_bytes(broken)
+            page._set_auto(seven, False)
+            check(page.loaded == config.UNUSABLE and seven["auto"] is True
+                  and config.GAMES_FILE.read_bytes() == broken,
+                  f"j3c: found unusable, held so: {page.loaded}")
+            mended = b'[{"game": "j3c:8", "name": "J3C Eight"}]'
+            config.GAMES_FILE.write_bytes(mended)
+            page._set_auto(seven, False)
+            check(config.GAMES_FILE.read_bytes() == mended
+                  and [g["game"] for g in page.games] == ["j3c:8"]
+                  and page.loaded == config.OK and not page._listed(seven)
+                  and j3c_toast() == "Not saved: games.json changed meanwhile and "
+                                     "was read again. Please make the change again.",
+                  f"j3c: repaired: read again first {page.games} {j3c_toast()}")
+            close_dialogs(win)
+            # A picture replaced or removed, not written: the old one kept,
+            # the same suffix or another; written: the old one goes then
+            page._add("j3c:9", "J3C Nine")
+            nine = [g for g in page.games if g["game"] == "j3c:9"][0]
+            first = scratch / "j3c-first.png"
+            first.write_bytes(tiny_png(b"j3c first"))
+            check(page.set_cover(nine, str(first)), "j3c: nine with a picture")
+            nine_held, saved = dict(nine), config.GAMES_FILE.read_bytes()
+            covers_before = j3c_covers()
+            same = scratch / "j3c-same.png"
+            same.write_bytes(tiny_png(b"j3c same suffix"))
+            other = scratch / "j3c-other"           # no suffix: ".img"
+            other.write_bytes(tiny_png(b"j3c other suffix"))
+            for source in (same, other):
+                done = on_full_disk(lambda: page.set_cover(nine, str(source)))
+                check(done is False and nine == nine_held and page._listed(nine)
+                      and j3c_covers() == covers_before
+                      and config.GAMES_FILE.read_bytes() == saved
+                      and j3c_toast() == "Not saved: games.json couldn't be written.",
+                      f"j3c: replacing, not written ({source.name}): the old "
+                      f"picture kept {j3c_toast()}")
+            on_full_disk(lambda: page._remove_cover(nine))
+            check(nine == nine_held and j3c_covers() == covers_before
+                  and config.GAMES_FILE.read_bytes() == saved
+                  and j3c_toast() == "Not saved: games.json couldn't be written.",
+                  f"j3c: removing, not written: the picture kept {j3c_toast()}")
+            # A game held from before, the same as a listed one: nothing done
+            stale = dict(nine)
+            bin_before = trash.items("game")
+            win._notify("Other")
+            check(page.set_cover(stale, str(same)) is False
+                  and page._remove_games([stale]) is None
+                  and j3c_covers() == covers_before
+                  and trash.items("game") == bin_before
+                  and config.GAMES_FILE.read_bytes() == saved
+                  and j3c_toast() == "Could not save the picture",
+                  f"j3c: a game held from before: nothing changes {j3c_toast()}")
+            def nine_stored():
+                return [g for g in config.load_games() if g["game"] == "j3c:9"][0]
+            old = config.game_cover_path(nine)
+            check(page.set_cover(nine, str(same)) and not old.exists()
+                  and config.game_cover_path(nine).read_bytes()
+                  == tiny_png(b"j3c same suffix")
+                  and nine_stored().get("cover") == nine["cover"],
+                  "j3c: replaced and written: the old picture gone")
+            new = config.game_cover_path(nine)
+            check(page._remove_cover(nine) is None and not new.exists()
+                  and "cover" not in nine_stored(),
+                  "j3c: removed and written: the picture gone")
+        finally:
+            j3c_put_back(kept)
+            if copied is not None:
+                copied.unlink(missing_ok=True)
+            for name, _data in j3c_covers():        # the pictures made here
+                if name not in covers_at_start:
+                    (config.CUSTOM_COVER_DIR / name).unlink(missing_ok=True)
+            for item in trash.items("game"):
+                if item["name"].startswith("J3C"):
+                    trash.remove(item["id"])
+            win._trash_changed()
+    yield "games.json can't be saved", games_refused
+
+    def axes_and_names_refused():
+        """axes.json and slot_names.json can't be used: roles and names stay
+        as they are, not saved; roles read again once repaired."""
+        kept = j3c_keep()
+        key = "J3C Pedals:1"
+        try:
+            close_dialogs(win)
+            config.AXES_FILE.parent.mkdir(parents=True, exist_ok=True)
+            broken = b'{"J3C Pedals:1": '
+            config.AXES_FILE.write_bytes(broken)
+            win.axis_roles, win.roles_before_hidden, win.axes_loaded = \
+                config.read_axis_roles()
+            win._set_axis_role(key, "brake")
+            check(config.AXES_FILE.read_bytes() == broken and key not in win.axis_roles
+                  and win.axes_loaded == config.UNUSABLE
+                  and j3c_heading() == "Settings Not Saved"
+                  and j3c_toast() == "Not saved: axes.json couldn't be written.",
+                  f"j3c: a role not set: {win.axis_roles} {j3c_heading()}")
+            close_dialogs(win)
+            config.AXES_FILE.write_text('{"J3C Pedals:2": "throttle"}')
+            win._set_axis_role(key, "brake")
+            check(win.axis_roles == {"J3C Pedals:2": "throttle"}
+                  and win.axes_loaded == config.OK
+                  and json.loads(config.AXES_FILE.read_text())
+                  == {"J3C Pedals:2": "throttle"},
+                  f"j3c: roles read again after a repair: {win.axis_roles}")
+            win._set_axis_role(key, "brake")
+            check(json.loads(config.AXES_FILE.read_text())
+                  == {"J3C Pedals:2": "throttle", key: "brake"},
+                  "j3c: set again, saved")
+            close_dialogs(win)
+            # Slot names
+            if win.model is not None:
+                names = dict(win.slot_names)
+                broken = b'{"x": '
+                config.SLOT_NAMES_FILE.write_bytes(broken)
+                win._on_slot_name_changed(1, "J3C Slot")
+                check(win.slot_names == names
+                      and config.SLOT_NAMES_FILE.read_bytes() == broken
+                      and win.slot_name_rows[1].has_css_class("error")
+                      and j3c_toast() == "Not saved: slot_names.json couldn't be "
+                                         "written.",
+                      f"j3c: a slot name not taken as saved: {win.slot_names}")
+                win.slot_name_rows[1].remove_css_class("error")
+            else:
+                check(False, "j3c: a wheelbase model for slot names")
+        finally:
+            j3c_put_back(kept)
+    yield "axes.json and slot_names.json can't be saved", axes_and_names_refused
+
+    def app_settings_refused():
+        """app.json can't be used: an automatic write is only logged, one the
+        user made told, also when it comes after one automatic; in the
+        background kept until the window shows; switches show what is
+        stored; folders not changed, presets not moved or deleted."""
+        kept = j3c_keep()
+        folder_a = config.preset_path("J3C A")
+        folder_b = config.preset_path("J3C B")
+        row = win.games_page.download_row
+        win._desktop_notify = lambda *a: None
+        try:
+            close_dialogs(win)
+            config.write_preset(folder_a, "J3C A", {"FF": 10}, "J3C Folder")
+            config.write_preset(folder_b, "J3C B", {"FF": 20}, "J3C Folder")
+            win._presets_changed()
+            presets = {p: p.read_bytes() for p in (folder_a, folder_b)}
+            config.APP_SETTINGS_FILE.write_bytes(b'{"layout": ')
+            broken = config.APP_SETTINGS_FILE.read_bytes()
+            check(config.set_setting("last_version", "0.0.1", automatic=True) is False
+                  and j3c_heading() is None, "j3c: automatic: no dialog")
+            check(config.set_setting("j3c", True) is False
+                  and j3c_heading() == "Settings Not Saved",
+                  "j3c: asked for after an automatic one: told")
+            close_dialogs(win)
+            # Switches show what is stored again (unusable: the default)
+            row = win.games_page.download_row
+            stored = bool(config.get_setting("download_covers", False))
+            row.set_active(stored)
+            row.set_active(not stored)
+            check(row.get_active() == stored
+                  and config.APP_SETTINGS_FILE.read_bytes() == broken,
+                  "j3c: a switch that couldn't be saved shows what is stored")
+            # Folders
+            bin_before = trash.items("preset")
+            win._new_folder("J3C Empty")
+            check("J3C Empty" not in config.list_folders()
+                  and j3c_toast() == "Not saved: app.json couldn't be written. "
+                                     "Nothing was changed.",
+                  f"j3c: an empty folder not made: {j3c_toast()}")
+            win._rename_folder("J3C Folder", "J3C Renamed")
+            win._delete_folder("J3C Folder")
+            win._delete_presets([folder_a, folder_b], folder="J3C Folder")
+            check({p: p.read_bytes() for p in presets} == presets
+                  and trash.items("preset") == bin_before
+                  and config.APP_SETTINGS_FILE.read_bytes() == broken
+                  and j3c_heading() is None,
+                  "j3c: renaming or deleting the folder stops before any preset")
+            # A preset moved into a new folder: moved, the folder not kept
+            win._set_preset_folder(folder_a, "J3C A", "J3C New")
+            check(config.preset_folder(folder_a) == "J3C New"
+                  and config.APP_SETTINGS_FILE.read_bytes() == broken
+                  and j3c_toast() == "“J3C A” moved to “J3C New” · Its folder shows "
+                                     "only while a preset is in it: app.json "
+                                     "couldn't be written.",
+                  f"j3c: moved, its folder not kept: {j3c_toast()}")
+            # In the background: kept until the window shows
+            config.APP_SETTINGS_FILE.write_bytes(b'{"layout": "full"')
+            win.go_to_background(announce=False)
+            config.set_setting("j3c", True)
+            check(win._settings_waiting == ["app.json"] and j3c_heading() is None,
+                  f"j3c: kept while in the background: {win._settings_waiting}")
+            win.show_again()
+            check(j3c_heading() == "Settings Not Saved" and not win._settings_waiting,
+                  "j3c: told once the window shows")
+            close_dialogs(win)
+            config.set_setting("j3c", True)
+            check(j3c_heading() is None, "j3c: the same refusal not told again")
+            # Once repaired, written; a later refusal told again
+            config.APP_SETTINGS_FILE.write_text("{}")
+            check(config.set_setting("j3c", True), "j3c: written once repaired")
+            config.APP_SETTINGS_FILE.write_bytes(b"[]")
+            config.set_setting("j3c", None)
+            check(j3c_heading() == "Settings Not Saved", "j3c: a new refusal told")
+        finally:
+            del win._desktop_notify
+            j3c_put_back(kept)
+            # The switch as stored again, without saving it
+            look_prefs.show_stored(row, bool(config.get_setting("download_covers",
+                                                                False)))
+            for path in (folder_a, folder_b):
+                path.unlink(missing_ok=True)
+            win._presets_changed()
+    yield "app.json can't be saved", app_settings_refused
+    yield "j3c: the window listens", lambda: check(
+        config._refusal_listener is not None, "j3c: a listener is set")
 
     def not_utf8():
         bad = config.CONFIG_DIR / "Latin.json"
@@ -9043,8 +9546,8 @@ def steps(win):
 
     def beta_user_saving_fails():
         save = config.set_setting
-        config.set_setting = lambda key, value: None if key in (
-            "beta_handled", "beta_notified") else save(key, value)
+        config.set_setting = lambda key, value, automatic=False: None if key in (
+            "beta_handled", "beta_notified") else save(key, value, automatic)
         try:
             d = offer("2.4.0-beta.11")
             check(d is not None, "told about beta.11")

@@ -1494,7 +1494,8 @@ class PresetsMixin:
         # to overwrite without asking
         if self._write_preset(path, name, self._collect_values(),
                               config.NEW_PRESET, folder):
-            self._notify(_("Preset “{name}” saved").format(name=short(name)))
+            self._notify(_("Preset “{name}” saved").format(name=short(name))
+                         + self._unkept_note())
 
     # -- folders ---------------------------------------------------------------
     def _name_dialog(self, title, body, rows, action, done, name_row=None,
@@ -1646,11 +1647,18 @@ class PresetsMixin:
         if folder is None:
             return                          # the dialog asks for one
         if path is not None:
+            # The preset keeps it shown; kept in the folders too if app.json
+            # can be written (else told: config, _set_preset_folder())
             config.add_folder(folder)
             self._set_preset_folder(path, name, folder)
             return
         existed = folder.casefold() in {f.casefold() for f in config.list_folders()}
-        folder = config.add_folder(folder)
+        try:
+            # Empty, it is only kept in app.json: made only if written there
+            folder = config.add_folder(folder, strict=True)
+        except config.SettingsFileError as e:
+            self._folders_not_saved(e)
+            return
         log.info("Folder %r made", folder)
         self._presets_changed()
         self._notify((_("Folder “{folder}” already exists") if existed else
@@ -1687,9 +1695,33 @@ class PresetsMixin:
         dialog.connect("response", on_response)
         dialog.present(self)
 
+    def _folders_not_saved(self, e):
+        """A folder step stopped before anything changed: the folders kept
+        (app.json) can't be written (config.SettingsFileError e, told by
+        config once per state as well)."""
+        log.info("Folders not changed: %s", e)
+        self._presets_changed()
+        self._notify(_("Not saved: {file} couldn't be written. Nothing was "
+                       "changed.").format(file=config.APP_SETTINGS_FILE.name))
+
+    def _unkept_note(self):
+        """For the message of a preset saved or moved into a folder: that
+        the folder couldn't be added to the folders kept (app.json can't be
+        used or written), so it shows only while a preset is in it; "" if
+        it was. Forgotten once asked."""
+        unkept, self._folder_unkept = getattr(self, "_folder_unkept", False), False
+        if not unkept:
+            return ""
+        return " · " + _("Its folder shows only while a preset is in it: {file} "
+                         "couldn't be written.").format(
+                             file=config.APP_SETTINGS_FILE.name)
+
     def _delete_folder(self, folder):
         try:
             moved = config.delete_folder(folder)
+        except config.SettingsFileError as e:
+            self._folders_not_saved(e)
+            return
         except (OSError, ValueError) as e:
             self._error(_("Could not delete folder"), str(e))
             self._presets_changed()
@@ -1703,15 +1735,17 @@ class PresetsMixin:
         if folder == config.preset_folder(path):
             return
         try:
-            config.set_preset_folder(path, folder)
+            kept = config.set_preset_folder(path, folder)
         except (OSError, ValueError) as e:
             self._error(_("Could not move preset"), str(e))
             return
         log.info("Preset %s moved to folder %r", pathlib.Path(path).name, folder)
+        self._folder_unkept = not kept
         self._presets_changed()
-        self._notify(_("“{name}” moved to “{folder}”").format(
+        self._notify((_("“{name}” moved to “{folder}”").format(
             name=short(name), folder=short(folder)) if folder else
             _("“{name}” is in no folder now").format(name=short(name)))
+            + self._unkept_note())
 
     def _ask_rename_folder(self, folder):
         entry = Adw.EntryRow(title=_("Name"), text=folder, activates_default=True)
@@ -1729,6 +1763,9 @@ class PresetsMixin:
             return
         try:
             moved = config.rename_folder(old, new)
+        except config.SettingsFileError as e:
+            self._folders_not_saved(e)      # before any preset moved
+            return
         except (OSError, ValueError) as e:
             self._error(_("Could not rename folder"), str(e))
             self._presets_changed()             # some may have moved
@@ -1766,6 +1803,8 @@ class PresetsMixin:
         except (OSError, ValueError) as e:
             self._error(_("Could not save preset"), str(e))
             return False
+        if not data.folder_kept:
+            self._folder_unkept = True      # told with the message of saving
         stored = self._applicable(data["values"])
         self._preset_file_written(path, stored)
         self._set_active_preset(path, stored, *self._saved_state(path, stored))
@@ -1937,8 +1976,8 @@ class PresetsMixin:
             self._preset_file_written(path, old_values)
             self._set_active_preset(path, old_values)
 
-        self._notify(_("Preset “{name}” saved").format(name=short(name)),
-                     _("Undo"), undo)
+        self._notify(_("Preset “{name}” saved").format(name=short(name))
+                     + self._unkept_note(), _("Undo"), undo)
 
     # -- sharing ---------------------------------------------------------------
     def _shared(self, path):
@@ -2271,8 +2310,10 @@ class PresetsMixin:
     def _write_imported(self, path, name, values, folder=None):
         """folder: the shared one; without, a replaced preset keeps its own."""
         try:
-            config.write_preset(path, name, values, config.existing_folder(folder)
-                                if folder else config.KEEP)
+            if not config.write_preset(path, name, values,
+                                       config.existing_folder(folder)
+                                       if folder else config.KEEP):
+                self._folder_unkept = True  # told with the message of importing
         except OSError as e:
             self._error(_("Could not save preset"), str(e))
             return False
@@ -2294,10 +2335,12 @@ class PresetsMixin:
         self._presets_changed()
         if len(added) == 1:
             path, name = added[0]
-            self._notify(_("Preset “{name}” imported").format(name=short(name)),
+            self._notify(_("Preset “{name}” imported").format(name=short(name))
+                         + self._unkept_note(),
                          _("Apply"), lambda: self._ask_apply_preset(path))
         else:
-            self._notify(_("Presets imported: {n}").format(n=len(added)))
+            self._notify(_("Presets imported: {n}").format(n=len(added))
+                         + self._unkept_note())
 
     def _ask_rename_preset(self, path, name):
         entry = Adw.EntryRow(title=_("Name"), text=name, activates_default=True)
@@ -2347,7 +2390,7 @@ class PresetsMixin:
             return
         log.info("Preset %s renamed to %r (%s)", path.name, new_name, new_path.name)
         self._follow_rename(path, new_path)
-        self.games_page.games = config.load_games()
+        self.games_page.reload()
         self._presets_changed()
         self._notify(_("Preset renamed to “{name}”").format(name=short(new_name)))
 
@@ -2391,7 +2434,7 @@ class PresetsMixin:
         if updated:
             # Written here and seen so: the games as they are now. Else
             # those known here stay (see _rename_failed())
-            self.games_page.games = config.load_games()
+            self.games_page.reload()
         self._presets_changed()
         new, old = short(new_name), short(old_name)
         facts = []
@@ -2525,7 +2568,11 @@ class PresetsMixin:
         """Put presets in the bin; the message offers Undo, and they stay
         in the bin (the Trash button) for trash.KEEP_DAYS days. folder:
         their folder, deleted with them if all of them went; Undo brings
-        it back too."""
+        it back too. With a folder, nothing goes if the folders kept
+        (app.json) can't be written, as far as that is known before."""
+        if folder is not None and not config.settings_writable():
+            self._folders_not_saved("app.json can't be written")
+            return
         items, names, files = [], [], set()
         for path in paths:
             name = self._preset_name(path)
@@ -2549,10 +2596,15 @@ class PresetsMixin:
                                     if i.path != pathlib.Path(path)}
         if not items:
             return
+        kept = None         # the folder that couldn't be deleted after all
         if folder is not None and len(items) == len(paths):
             try:
                 config.delete_folder(folder)
                 log.info("Folder %r deleted with %d presets", folder, len(items))
+            except config.SettingsFileError as e:
+                # The presets are in the bin already: told with them below
+                log.info("Folder %r kept: %s", folder, e)
+                folder, kept = None, folder
             except OSError as e:
                 self._error(_("Could not delete folder"), str(e))
                 folder = None
@@ -2570,6 +2622,10 @@ class PresetsMixin:
             text = _("Presets deleted: {n}").format(n=len(names))
         if games:
             text += " · " + _("Used by: {games}").format(games=join_names(games))
+        if kept is not None:
+            text += " · " + _("The folder “{folder}” is kept: {file} couldn't be "
+                              "written.").format(folder=short(kept),
+                                                 file=config.APP_SETTINGS_FILE.name)
 
         def undo():
             for item in items:

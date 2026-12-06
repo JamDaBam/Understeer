@@ -5,6 +5,8 @@ Parts of it live in their own modules as mixins: the live input display
 """
 import logging
 import os
+import pathlib
+import weakref
 from collections import namedtuple
 from types import MappingProxyType
 
@@ -138,6 +140,10 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._in_background = False     # window hidden, still watching games
         self._shut_down = False
         self._news = []                 # versions still to show after an update
+        # Settings files that couldn't be saved for a change the user made
+        # (see _settings_refused()): whose dialog is open, still to show
+        self._settings_open = set()
+        self._settings_waiting = []
         self._save_dialog = None        # asking to save the active preset
 
         self.rows = {}           # attr id -> SettingTile
@@ -184,8 +190,9 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._preset_names = {}     # preset path -> name, see _rebuild_preset_menu
 
         self.inputs = InputMonitor(self._on_input, self._on_input_gone)
-        self.axis_roles = config.load_axis_roles()
-        self.roles_before_hidden = config.load_roles_before_hidden()
+        # With the state axes.json was read in (config.save_axis_roles())
+        (self.axis_roles, self.roles_before_hidden,
+         self.axes_loaded) = config.read_axis_roles()
         self.show_hidden_axes = False
         self.axis_widgets = {}   # axis key -> (level bar, value label, max label)
         self._input_timer = 0
@@ -208,6 +215,67 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         GLib.idle_add(lambda: self._announce_update() and False)
         GLib.idle_add(lambda: self._start_update_check() and False)
         self.connect("close-request", self._on_close)
+        self.connect("notify::visible", lambda w, _p: self._show_settings_waiting())
+        self._listen_for_refusals()
+
+    # -----------------------------------------------------------------------
+    # Settings files that can't be saved
+    # -----------------------------------------------------------------------
+    def _listen_for_refusals(self):
+        """Be told by config when a settings file isn't written. Held
+        weakly: a window gone or shut down hears nothing; one made later
+        takes over. What the listener does can't change what was saved
+        (config catches its errors too)."""
+        ref = weakref.ref(self)
+
+        def listener(path, automatic, why):
+            window = ref()
+            if window is None or window._shut_down:
+                return
+            try:
+                window._settings_refused(path, automatic)
+            except Exception:
+                log.exception("Could not tell that %s wasn't saved", path)
+
+        config.set_refusal_listener(listener)
+
+    def _settings_refused(self, path, automatic):
+        """config didn't write the settings file path (logged there, told
+        once per file and state). Automatic writes are only logged; for a
+        change the user made, a dialog: at once, or once the window is
+        seen again (in the background)."""
+        if not automatic:
+            self._settings_dialog(pathlib.Path(path).name)
+
+    def _settings_dialog(self, file_name):
+        """Tell that file_name couldn't be saved; never twice at once. With
+        the window hidden, kept until it shows."""
+        if file_name in self._settings_open:
+            return
+        if self._in_background or not self.get_visible():
+            if file_name not in self._settings_waiting:
+                self._settings_waiting.append(file_name)
+            return
+        self._settings_open.add(file_name)
+        d = Adw.AlertDialog(
+            heading=_("Settings Not Saved"),
+            body=_("Understeer could not save {file}: it can't be read or "
+                   "written, or it was changed while Understeer was open. The "
+                   "file was left as it is, and your change is not saved in "
+                   "it. The log tells more.").format(file=file_name))
+        d.add_response("ok", _("OK"))
+        d.set_default_response("ok")
+        d.set_close_response("ok")
+        d.connect("closed", lambda d: self._settings_open.discard(file_name))
+        d.present(self)
+
+    def _show_settings_waiting(self):
+        """The window shows: tell what couldn't be saved meanwhile."""
+        if self._in_background or not self.get_visible():
+            return
+        waiting, self._settings_waiting = self._settings_waiting, []
+        for file_name in waiting:
+            self._settings_dialog(file_name)
 
     def flush_live(self):
         """Write a live change that is still waiting for its short delay."""
@@ -312,7 +380,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.set_visible(False)
         log.info("Running in the background")
         if announce and not config.get_setting("background_hint_shown"):
-            config.set_setting("background_hint_shown", True)
+            config.set_setting("background_hint_shown", True, automatic=True)
             self._desktop_notify(
                 "background", _("Understeer runs in the background"),
                 _("It applies the presets of your games when they start. "
@@ -656,7 +724,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                 self._show_news()
         # Only released versions are remembered, not ones run from git.
         elif last != current and releases.has_notes(current):
-            config.set_setting("last_version", current)
+            config.set_setting("last_version", current, automatic=True)
 
     def _show_news(self):
         """Show the news of an update that is still waiting to be seen."""
@@ -664,7 +732,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             return
         versions, self._news = self._news, []
         self._show_whats_new(versions)
-        config.set_setting("last_version", versions[0])
+        config.set_setting("last_version", versions[0], automatic=True)
 
     def _dialog_size(self):
         """The size of every big dialog: the same for all, growing with the
@@ -778,13 +846,23 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             tile.set_compact(compact)
         layout.update_columns()     # the tiles have other minimum widths
 
+    def _session_only(self):
+        """A choice that works at once couldn't be saved (told by config):
+        it holds until Understeer is closed."""
+        self._notify(_("Not saved: {file} couldn't be written. The change "
+                       "holds until Understeer is closed.").format(
+                           file=config.APP_SETTINGS_FILE.name))
+
     def _set_layout(self, layout):
         self.layout = layout
-        config.set_setting("layout", layout)
+        saved = config.set_setting("layout", layout)
         self._apply_layout()
+        if not saved:
+            self._session_only()
 
     def _set_language(self, language):
-        config.set_setting("language", language)
+        if not config.set_setting("language", language):
+            self._session_only()
         i18n.set_language(language)
         # Wait until the language menu has finished its signal: it is
         # replaced as well.
@@ -914,8 +992,18 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if self._filling_slot_names or self.model is None:
             return
         names = self.standard_slot_names if standard else self.slot_names
-        config.save_slot_name(self._standard_names_key() if standard
-                              else self.model, n, text)
+        rows = self.standard_name_rows if standard else self.slot_name_rows
+        if not config.save_slot_name(self._standard_names_key() if standard
+                                     else self.model, n, text):
+            # Not saved (told by config): the name in use stays; the row
+            # keeps what was typed, marked, to try again by typing
+            if n in rows:
+                rows[n].add_css_class("error")
+            self._notify(_("Not saved: {file} couldn't be written.").format(
+                file=config.SLOT_NAMES_FILE.name))
+            return
+        if n in rows:
+            rows[n].remove_css_class("error")
         if text.strip():
             names[n] = text.strip()
         else:

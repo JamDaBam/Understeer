@@ -194,9 +194,52 @@ class LiveInputMixin:
             self.strip_pedals.append(box)
             self.strip_widgets[axis.key] = (bar, value)
 
+    def _axes_can_save(self):
+        """Whether axes.json can be saved now, checked before a role
+        changes; if not, told (_axes_not_saved())."""
+        if config.axis_roles_writable(self.axes_loaded):
+            return True
+        self._axes_not_saved()
+        return False
+
+    def _axes_before(self):
+        """The roles as they are, to go back to if saving fails."""
+        return dict(self.axis_roles), dict(self.roles_before_hidden)
+
+    def _axes_not_saved(self, before=None):
+        """axes.json wasn't written. Read again when it was read while it
+        couldn't be used or was missing and is otherwise now (repaired,
+        removed or made meanwhile): the roles are read again from it, the
+        only way to go on (the change isn't made again). Not when it is as
+        it was read (e.g. still missing, writing failed): then, as else,
+        they go back to before, if given. A file that can't be used now is
+        held as such: once repaired, the roles are read again before any
+        change is saved. Shown again and told."""
+        roles, hidden, state = config.read_axis_roles()
+        reread = self.axes_loaded != config.OK \
+            and state not in (config.UNUSABLE, self.axes_loaded)
+        if reread:
+            self.axis_roles, self.roles_before_hidden = roles, hidden
+            self.axes_loaded = state
+        else:
+            if before is not None:
+                self.axis_roles, self.roles_before_hidden = before
+            if state == config.UNUSABLE:
+                self.axes_loaded = config.UNUSABLE
+        self._show_axis_roles()
+        file_name = config.AXES_FILE.name
+        self._notify((_("Not saved: {file} changed meanwhile and was read again. "
+                        "Please make the change again.") if reread else
+                      _("Not saved: {file} couldn't be written.")).format(
+                          file=file_name))
+
     def _set_axis_role(self, key, role):
         """Give the axis a role; hiding it keeps its role for showing it
-        again (_show_axis_again)."""
+        again (_show_axis_again). Not if axes.json can't be saved, as far
+        as that is known before."""
+        if not self._axes_can_save():
+            return
+        before = self._axes_before()
         old = self.axis_roles.get(key, "")
         if role == "hidden":
             if old and old != "hidden":
@@ -207,12 +250,22 @@ class LiveInputMixin:
             self.axis_roles[key] = role
         else:
             self.axis_roles.pop(key, None)
-        self._axis_roles_changed()
+        self._axis_roles_changed(before)
 
-    def _axis_roles_changed(self):
-        """Save the roles and show them on the pedals tab and in the axis
-        diagnostics, after the signal of the list or button has finished."""
-        config.save_axis_roles(self.axis_roles, self.roles_before_hidden)
+    def _axis_roles_changed(self, before):
+        """Save the roles (changed from before) and show them on the pedals
+        tab and in the axis diagnostics; if not saved, see
+        _axes_not_saved()."""
+        if config.save_axis_roles(self.axis_roles, self.roles_before_hidden,
+                                  self.axes_loaded):
+            self.axes_loaded = config.OK
+            self._show_axis_roles()
+        else:
+            self._axes_not_saved(before)
+
+    def _show_axis_roles(self):
+        """Show the roles on the pedals tab and in the axis diagnostics,
+        after the signal of the list or button has finished."""
         GLib.idle_add(lambda: self._rebuild_axes_list() and False)
         if self.axis_diagnostics:       # it shows the roles as names
             GLib.idle_add(lambda: self.axis_diagnostics and
@@ -241,11 +294,14 @@ class LiveInputMixin:
         if self.axis_roles.get(key) != "hidden":
             self._set_axis_role(key, role)
             return
+        if not self._axes_can_save():
+            return
+        before = self._axes_before()
         if role:
             self.roles_before_hidden[key] = role
         else:
             self.roles_before_hidden.pop(key, None)
-        self._axis_roles_changed()
+        self._axis_roles_changed(before)
 
     def _toggle_hidden(self, show):
         if show != self.show_hidden_axes:

@@ -62,22 +62,67 @@ def put_preset(path):
     return item_id
 
 
-def put_game(game):
+def put_game(game, keep_cover=False, made=None):
     """Put a game (a dict of config.load_games()) into the bin, with the
     picture the user chose for it; returns the item's id. The caller
-    removes it from its games. Raises OSError."""
+    removes it from its games. The picture is copied into the bin first
+    (under the item's own name, replacing nothing), then the item is
+    written (a new file, replacing nothing); only then the picture leaves
+    its folder, and only if it is still the one copied. keep_cover: it
+    stays there, for the caller to delete once the game is gone for sure
+    (config.delete_game_cover()). made: a dict, given the item's files as
+    made ({path: config.file_seen() of it}, as GameItem.seen holds them),
+    to tell later whether read_game() reads them unchanged. Raises
+    OSError, with nothing of the item left as far as it can be removed
+    (else logged) and the picture where it was."""
     item_id = _new_id()
     entry = {"kind": "game", "name": game.get("name") or game.get("game"),
              "deleted": time.time(), "game": dict(game)}
     cover = config.game_cover_path(game)
+    kept = None
     if cover is not None:
+        seen = config.file_seen(cover)
+        data = cover.read_bytes()
+        if config.file_seen(cover) != seen:
+            raise OSError(f"{cover.name} changed while it was copied")
         kept = _folder() / f"{item_id}.cover{cover.suffix}"
         kept.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(cover, kept)
+        kept_seen = config.write_new_file(kept, data)
         entry["cover"] = kept.name
-    _store(item_id, entry)
+    path = _folder() / f"{item_id}.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path_seen = config.write_new_file(path, json.dumps(
+            entry, indent=2, ensure_ascii=False).encode("utf-8"))
+    except OSError:
+        if kept is not None:
+            _drop_own(kept, kept_seen)
+        raise
+    if made is not None:
+        made[path] = path_seen
+        if kept is not None:
+            made[kept] = kept_seen
+    if cover is not None and not keep_cover:
+        config.delete_game_cover(cover, seen=seen)
     log.info("Game %s put in the bin", game.get("game"))
     return item_id
+
+
+def _drop_own(path, seen):
+    """Delete a file this module just made (seen: config.file_seen() of
+    it as made); one that changed since, or is another, stays. Whether it
+    is gone; why not is logged."""
+    if config.file_seen(path) != seen:
+        log.warning("%s left in the bin: it isn't the one made", path.name)
+        return False
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return True
+    except OSError as e:
+        log.warning("Could not delete %s: %s", path, e)
+        return False
+    return True
 
 
 def items(kind=None):
@@ -138,24 +183,36 @@ def restore_preset(item_id):
     return path
 
 
-def restore_game(item_id, games):
-    """The game of an item, with its chosen picture back in place, for
-    the caller to add to games (its list of games). Raises Error if a game
-    with that id is there already, or OSError."""
-    data = _read(item_id)
+def _game_data(data, games):
+    """The game (a copy) of an item's data; raises Error if it holds
+    none or a game with its id is in games (a list of games) already."""
     game = data.get("game")
     if data.get("kind") != "game" or not isinstance(game, dict) \
             or not isinstance(game.get("game"), str):
         raise Error("not a game")
     if any(g.get("game") == game["game"] for g in games):
         raise Error("the game is there already")
-    game = dict(game)
+    return dict(game)
+
+
+def restore_game(item_id, games):
+    """The game of an item, with its chosen picture back in place, for
+    the caller to add to games (its list of games). Raises Error if a game
+    with that id is there already, or OSError; a picture there with the
+    name of the one in the bin is never replaced (OSError then, all left
+    as it was). Takes it out of the bin before the caller can save the
+    games: the window uses read_game() and drop() instead."""
+    data = _read(item_id)
+    game = _game_data(data, games)
     cover = data.get("cover")
-    if cover and config._file_name(game.get("cover")):
+    if cover and config._file_name(cover) and config._file_name(game.get("cover")):
         source = _folder() / cover
         if source.is_file():
             config.CUSTOM_COVER_DIR.mkdir(parents=True, exist_ok=True)
-            os.replace(source, config.CUSTOM_COVER_DIR / game["cover"])
+            # A link fails if the name is taken: nothing is replaced
+            os.link(source, config.CUSTOM_COVER_DIR / game["cover"],
+                    follow_symlinks=False)
+            source.unlink()
         else:
             game.pop("cover", None)
     else:
@@ -163,6 +220,67 @@ def restore_game(item_id, games):
     remove(item_id)
     log.info("Game %s put back from the bin", game["game"])
     return game
+
+
+class GameItem:
+    """A game in the bin as read_game() read it: item_id; game, a copy,
+    its "cover" left out unless its picture is in the bin; cover, the path
+    of that picture in the bin (to copy, it stays there), or None; seen,
+    config.file_seen() of the item's files when read, so that drop()
+    leaves them alone once they changed."""
+
+    def __init__(self, item_id, game, cover, seen):
+        self.item_id, self.game, self.cover, self.seen = item_id, game, cover, seen
+
+
+def read_game(item_id, games):
+    """The game of an item (a GameItem), nothing changed: to put it back,
+    the caller copies its picture (config.copy_game_cover()), saves the
+    games with it and only then drop()s the item. Raises Error (also if a
+    game with its id is in games already or the item changed while it was
+    read) or OSError."""
+    path = _folder() / f"{item_id}.json"
+    seen = {path: config.file_seen(path)}
+    data = _read(item_id)
+    if config.file_seen(path) != seen[path]:
+        raise Error("it changed while it was read")
+    game = _game_data(data, games)
+    cover = None
+    name = config._file_name(data.get("cover"))
+    if name and name.startswith(f"{item_id}.cover") \
+            and config._file_name(game.get("cover")):
+        source = _folder() / name
+        if source.is_file() and not source.is_symlink():
+            cover = source
+            seen[source] = config.file_seen(source)
+    if cover is None:
+        game.pop("cover", None)
+    return GameItem(item_id, game, cover, seen)
+
+
+def drop(item):
+    """Take an item read by read_game() out of the bin for good, once its
+    game is back: its picture first, then the item. Nothing is deleted if
+    one of them changed (or went) since it was read; whether all is gone,
+    why not is logged (what is left stays in the bin, and expires as
+    usual)."""
+    files = ([item.cover] if item.cover is not None else []) \
+        + [_folder() / f"{item.item_id}.json"]
+    for path in files:
+        if config.file_seen(path) != item.seen[path]:
+            log.warning("%s left in the bin: it changed since it was read",
+                        path.name)
+            return False
+    for path in files:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log.warning("Could not delete %s: %s", path, e)
+            return False
+    log.info("Game %s taken out of the bin", item.game["game"])
+    return True
 
 
 def remove(item_id):
