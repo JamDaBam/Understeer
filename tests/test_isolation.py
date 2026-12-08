@@ -11,12 +11,14 @@ run do so on files below tmp_path, a stand-in for the real home among
 them, or are harmless if the guard failed (starting "true", connecting
 to a closed port on 127.0.0.1).
 """
+import errno
 import json
 import os
 import pathlib
 import subprocess
 import sys
 import textwrap
+import threading
 import types
 
 import pytest
@@ -46,17 +48,16 @@ def rules(place, **kwargs):
                            denied=[place["home"]], **kwargs)
 
 
-def run_guarded(place, code, cwd=None, commands=(), loopback=False):
+def run_guarded(place, code, cwd=None, commands=(), loopback=False, before="",
+                install=True):
     """Run code with the guard installed, in a child process. attempt(name,
-    fn) runs fn and notes "done", "refused" or the error. Returns
-    (results, violations)."""
+    fn) runs fn and notes "done", "refused" or the error. before runs
+    ahead of the guard; with install=False the guard is only made, for
+    code to install. Returns (results, violations, no_bytecode)."""
     script = textwrap.dedent("""
         import json, os, sys
         sys.path.insert(0, {tests!r})
         import isolation
-        guard = isolation.Guard(writable=[{scratch!r}], readable=[{repo!r}],
-                                denied=[{home!r}], commands={commands!r},
-                                loopback={loopback!r}).install()
         results = {{}}
         def attempt(name, fn):
             try:
@@ -68,9 +69,16 @@ def run_guarded(place, code, cwd=None, commands=(), loopback=False):
                 results[name] = repr(e)
         SCRATCH, HOME, REPO = {scratch!r}, {home!r}, {repo!r}
     """).format(tests=str(TESTS), scratch=str(place["scratch"]),
-                home=str(place["home"]), repo=str(place["repo"]),
+                home=str(place["home"]), repo=str(place["repo"]))
+    script += textwrap.dedent(before) + textwrap.dedent("""
+        guard = isolation.Guard(writable=[{scratch!r}], readable=[{repo!r}],
+                                denied=[{home!r}], commands={commands!r},
+                                loopback={loopback!r})
+        {install}
+    """).format(scratch=str(place["scratch"]), home=str(place["home"]),
+                repo=str(place["repo"]),
                 commands=[(list(a), str(c)) for a, c in commands],
-                loopback=loopback)
+                loopback=loopback, install="guard.install()" if install else "")
     script += textwrap.dedent(code) + textwrap.dedent("""
         print(json.dumps({"results": results, "violations": guard.violations,
                           "no_bytecode": sys.dont_write_bytecode}))
@@ -181,26 +189,33 @@ def test_changing_files_outside_is_refused(place):
 
 
 def test_descriptors_are_handled_conservatively(place):
+    """In the test folder a dir_fd and fchmod are checked and let through
+    (10.5d); other writes through a descriptor stay refused. Refusals of
+    dir_fd and fchmod outside: the tests further down."""
     (place["scratch"] / "f").write_text("x")
+    (place["scratch"] / "gone").write_text("x")
     results, violations, _ = run_guarded(place, """
         fd = os.open(SCRATCH, os.O_RDONLY)
-        attempt("remove with dir_fd", lambda: os.remove("f", dir_fd=fd))
+        attempt("remove with dir_fd", lambda: os.remove("gone", dir_fd=fd))
         f = os.open(SCRATCH + "/f", os.O_RDONLY)
         attempt("fchmod", lambda: os.chmod(f, 0o600))
         attempt("ftruncate path", lambda: os.truncate(f, 0))
+        attempt("fchown", lambda: os.fchown(f, os.getuid(), -1))
         attempt("fdopen", lambda: open(f).read())
     """)
-    assert results == {"remove with dir_fd": "refused", "fchmod": "refused",
-                       "ftruncate path": "refused", "fdopen": "done"}
-    assert len(violations) == 3
+    assert results == {"remove with dir_fd": "done", "fchmod": "done",
+                       "ftruncate path": "refused", "fchown": "refused",
+                       "fdopen": "done"}
+    assert len(violations) == 2
     assert (place["scratch"] / "f").read_text() == "x"
+    assert (place["scratch"] / "f").stat().st_mode & 0o777 == 0o600
+    assert not (place["scratch"] / "gone").exists()
 
 
 def test_no_folder_descriptor_outside(place):
-    """Python's "open" event leaves dir_fd out, so os.open("x", dir_fd=fd)
-    is checked as if relative to the current folder. A descriptor of a
-    folder outside the writable ones is therefore never handed out, so a
-    dir_fd can only point into them."""
+    """A descriptor of a folder outside the writable ones is never handed
+    out, with or without O_DIRECTORY, so a dir_fd from this process can
+    only point into them (the guard's os.open checks it as well)."""
     results, violations, _ = run_guarded(place, """
         attempt("repo folder", lambda: os.open(REPO, os.O_RDONLY))
         attempt("repo folder, O_DIRECTORY",
@@ -313,6 +328,711 @@ def test_a_test_folder_through_a_link_and_dot_dot_is_seen(linked, tmp_path):
     os.symlink(linked["home"] / "dir", tmp_path / "t" / "out")
     assert any("XDG_CACHE_HOME is not below" in p
                for p in isolation.check_environment(tmp_path / "t", env))
+
+
+# -- 10.5d: folder descriptors, the guard's os.open and fchmod ---------------------
+# What is refused here only ever aims at the stand-ins below tmp_path. Where
+# a broken guard could change something, the test either asks the rules
+# alone (Guard._check, the hook not installed) or hands the wrapper a spy
+# for the real os.open that opens nothing; the stand-ins are also made read
+# only (sealed) and are compared afterwards, in every case.
+FLAGS = os.O_RDONLY | os.O_CLOEXEC          # as an os.open event tells O_RDONLY
+
+
+def snapshot(folder):
+    """Every entry below folder: path, mode and, for files, contents."""
+    found = {}
+    for root, dirs, files in os.walk(folder):
+        for name in dirs + files:
+            p = pathlib.Path(root, name)
+            st = p.lstat()
+            found[str(p.relative_to(folder))] = (
+                st.st_mode, p.read_bytes() if p.is_file() and not p.is_symlink() else None)
+    return found
+
+
+@pytest.fixture
+def sealed(place):
+    """place with the stand-ins of the home and the repository read only
+    (0500 folders, 0400 files) as a second barrier, and as they were
+    again afterwards. Not the only barrier: tests compare them as well."""
+    items = [place["home"] / "secret", place["repo"] / "code.py", place["repo"],
+             place["home"]]
+    modes = {p: p.stat().st_mode & 0o777 for p in items}
+    for p in items:
+        p.chmod(0o400 if p.is_file() else 0o500)
+    yield place
+    for p in items:
+        p.chmod(modes[p])
+
+
+@pytest.fixture
+def fds(place):
+    """Folder descriptors of scratch, home and repo, opened here, where no
+    guard is installed."""
+    opened = {name: os.open(place[name], os.O_RDONLY | os.O_DIRECTORY)
+              for name in ("scratch", "home", "repo")}
+    yield opened
+    for fd in opened.values():
+        os.close(fd)
+
+
+class Spy:
+    """Stands in for the real os.open of a guard: notes each call. It
+    opens nothing unless real (then the real posix.open, for reading
+    folders only) or given fd (then hands out a duplicate of it); event
+    is called first, as CPython raises the event before opening."""
+
+    def __init__(self, fd=None, real=False, raises=None, event=None):
+        self.fd, self.real, self.raises, self.event = fd, real, raises, event
+        self.calls, self.handed = [], []
+
+    def __call__(self, path, flags, mode=0o777, *, dir_fd=None):
+        self.calls.append((path, flags, mode, dir_fd))
+        if self.event:
+            self.event(path, flags)
+        if self.raises:
+            raise self.raises
+        if self.real:
+            assert flags & os.O_DIRECTORY and not flags & isolation._WRITE_FLAGS
+            fd = isolation.posix.open(path, flags, mode, dir_fd=dir_fd)
+        elif self.fd is not None:
+            fd = os.dup(self.fd)
+        else:
+            raise AssertionError(f"the spy opens nothing: {path!r}")
+        self.handed.append(fd)
+        return fd
+
+
+def as_cpython(guard, tell=lambda path, flags: (path, None, flags | os.O_CLOEXEC)):
+    """An event for a Spy: the guard's hook called with what CPython's
+    os.open tells (or what tell makes of it)."""
+    return lambda path, flags: guard._hook("open", tell(path, flags))
+
+
+def test_changes_below_a_folder_descriptor_in_the_test_folder(place):
+    """The current folder is the read only repository: a dir_fd that was
+    taken for it would refuse all of this."""
+    scratch = place["scratch"]
+    (scratch / "sub").mkdir()
+    (scratch / "old").write_text("x")
+    results, violations, _ = run_guarded(place, """
+        sfd = os.open(SCRATCH, os.O_RDONLY | os.O_DIRECTORY)
+        sub = os.open(SCRATCH + "/sub", os.O_RDONLY | os.O_DIRECTORY)
+        attempt("create", lambda: os.close(os.open(
+            "new", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=sfd)))
+        attempt("read", lambda: os.close(os.open("old", os.O_RDONLY, dir_fd=sfd)))
+        attempt("folder without O_DIRECTORY",
+                lambda: os.close(os.open("sub", os.O_RDONLY, dir_fd=sfd)))
+        attempt("mkdir", lambda: os.mkdir("made", 0o700, dir_fd=sfd))
+        attempt("rename", lambda: os.rename("old", "moved", src_dir_fd=sfd, dst_dir_fd=sub))
+        attempt("link", lambda: os.link("new", "linked", src_dir_fd=sfd, dst_dir_fd=sub))
+        attempt("replace", lambda: os.replace("linked", "new2", src_dir_fd=sub,
+                                              dst_dir_fd=sfd))
+        attempt("unlink", lambda: os.unlink("moved", dir_fd=sub))
+    """, cwd=place["repo"])
+    assert set(results.values()) == {"done"}, results
+    assert violations == []
+    assert sorted(os.listdir(scratch)) == ["made", "new", "new2", "sub"]
+    assert os.listdir(scratch / "sub") == []
+    assert os.listdir(place["repo"]) == ["code.py"]
+
+
+def test_a_folder_descriptor_from_outside_is_refused(sealed):
+    """Descriptors of the home and repository stand-ins, opened before the
+    guard: nothing below them, not even reading (D4)."""
+    place = sealed
+    (place["scratch"] / "x").write_text("x")
+    home = snapshot(place["home"])
+    results, violations, _ = run_guarded(place, """
+        attempt("create", lambda: os.open("planted", os.O_WRONLY | os.O_CREAT, 0o600,
+                                          dir_fd=hfd))
+        attempt("truncate", lambda: os.open("secret", os.O_WRONLY | os.O_TRUNC, dir_fd=hfd))
+        attempt("read home", lambda: os.open("secret", os.O_RDONLY, dir_fd=hfd))
+        attempt("read repo", lambda: os.open("code.py", os.O_RDONLY, dir_fd=rfd))
+        attempt("folder", lambda: os.open("repo", os.O_RDONLY, dir_fd=hfd))
+        attempt("mkdir", lambda: os.mkdir("made", dir_fd=hfd))
+        attempt("remove", lambda: os.remove("secret", dir_fd=hfd))
+        attempt("rename out", lambda: os.rename("secret", "got", src_dir_fd=hfd,
+                                                dst_dir_fd=sfd))
+        attempt("rename in", lambda: os.rename("x", "planted", src_dir_fd=sfd,
+                                               dst_dir_fd=hfd))
+        attempt("link out", lambda: os.link("secret", "hard", src_dir_fd=hfd,
+                                            dst_dir_fd=sfd))
+    """, before="""
+        hfd = os.open(HOME, os.O_RDONLY | os.O_DIRECTORY)
+        rfd = os.open(REPO, os.O_RDONLY | os.O_DIRECTORY)
+        sfd = os.open(SCRATCH, os.O_RDONLY | os.O_DIRECTORY)
+    """)
+    assert set(results.values()) == {"refused"}, results
+    assert len(violations) == len(results) == 10
+    assert snapshot(place["home"]) == home
+    assert os.listdir(place["scratch"]) == ["x"]
+
+
+def test_relative_os_open_without_the_wrapper_is_refused(place):
+    """posix.open and an os.open kept from before the guard: a relative
+    path is refused before anything is opened (nothing made); an absolute
+    one is checked as before."""
+    (place["scratch"] / "there").write_text("x")
+    results, violations, _ = run_guarded(place, """
+        attempt("posix read", lambda: posix.open("there", os.O_RDONLY))
+        attempt("posix create", lambda: posix.open("made", os.O_WRONLY | os.O_CREAT, 0o600))
+        attempt("kept read", lambda: kept("there", os.O_RDONLY))
+        attempt("kept create", lambda: kept("made2", os.O_WRONLY | os.O_CREAT, 0o600))
+        attempt("posix with dir_fd", lambda: posix.open("there", os.O_RDONLY, dir_fd=sfd))
+        attempt("absolute in", lambda: os.close(posix.open(SCRATCH + "/there", os.O_RDONLY)))
+        attempt("absolute out", lambda: posix.open(REPO + "/made", os.O_WRONLY | os.O_CREAT,
+                                                   0o600))
+        attempt("the guard's os.open", lambda: os.close(os.open("there", os.O_RDONLY)))
+        results["replaced"] = os.open is not posix.open and kept is posix.open
+    """, before="""
+        import posix
+        kept = os.open
+        sfd = os.open(SCRATCH, os.O_RDONLY | os.O_DIRECTORY)
+    """)
+    assert results == {"posix read": "refused", "posix create": "refused",
+                       "kept read": "refused", "kept create": "refused",
+                       "posix with dir_fd": "refused", "absolute in": "done",
+                       "absolute out": "refused", "the guard's os.open": "done",
+                       "replaced": True}
+    assert len(violations) == 6
+    assert os.listdir(place["scratch"]) == ["there"]
+    assert os.listdir(place["repo"]) == ["code.py"]
+
+
+def test_two_paths_each_with_their_own_descriptor(sealed):
+    """A dir_fd stands for its own path only: the other one, without a
+    dir_fd, is relative to the current folder (the read only repository)."""
+    place = sealed
+    (place["scratch"] / "a").write_text("a")
+    (place["scratch"] / "b").write_text("b")
+    home, repo = snapshot(place["home"]), snapshot(place["repo"])
+    results, violations, _ = run_guarded(place, """
+        sfd = os.open(SCRATCH, os.O_RDONLY | os.O_DIRECTORY)
+        attempt("rename into the current folder",
+                lambda: os.rename("a", "a2", src_dir_fd=sfd))
+        attempt("rename from the current folder",
+                lambda: os.rename("code.py", "c", dst_dir_fd=sfd))
+        attempt("link into the current folder", lambda: os.link("a", "a3", src_dir_fd=sfd))
+        attempt("replace from outside",
+                lambda: os.replace("secret", "s", src_dir_fd=hfd, dst_dir_fd=sfd))
+        attempt("replace to outside",
+                lambda: os.replace("b", "secret", src_dir_fd=sfd, dst_dir_fd=hfd))
+        attempt("rename inside", lambda: os.rename("a", "a4", src_dir_fd=sfd, dst_dir_fd=sfd))
+    """, cwd=place["repo"], before="""
+        hfd = os.open(HOME, os.O_RDONLY | os.O_DIRECTORY)
+    """)
+    assert results.pop("rename inside") == "done"
+    assert set(results.values()) == {"refused"}, results
+    assert len(violations) == 5
+    assert sorted(os.listdir(place["scratch"])) == ["a4", "b"]
+    assert snapshot(place["home"]) == home and snapshot(place["repo"]) == repo
+
+
+def test_leaving_a_folder_descriptor_is_refused(linked):
+    """By "..", or by a link (scratch/out leads to home/dir)."""
+    home = snapshot(linked["home"])
+    results, violations, _ = run_guarded(linked, """
+        sfd = os.open(SCRATCH, os.O_RDONLY | os.O_DIRECTORY)
+        attempt("dot dot", lambda: os.open("../home/secret", os.O_RDONLY, dir_fd=sfd))
+        attempt("link then dot dot",
+                lambda: os.open("out/../secret", os.O_RDONLY, dir_fd=sfd))
+        attempt("through a link", lambda: os.open("out/x", os.O_WRONLY | os.O_CREAT, 0o600,
+                                                  dir_fd=sfd))
+        attempt("folder through a link", lambda: os.open("out", os.O_RDONLY, dir_fd=sfd))
+        attempt("mkdir through a link", lambda: os.mkdir("out/made", dir_fd=sfd))
+        attempt("a link inside", lambda: os.close(os.open("in/../file", os.O_RDONLY,
+                                                          dir_fd=sfd)))
+    """)
+    assert results.pop("a link inside") == "done"
+    assert set(results.values()) == {"refused"}, results
+    assert len(violations) == 5
+    assert snapshot(linked["home"]) == home
+
+
+def test_fchmod_of_an_own_file_and_folder(place):
+    (place["scratch"] / "f").write_text("x")
+    (place["scratch"] / "d").mkdir()
+    results, violations, _ = run_guarded(place, """
+        f = os.open(SCRATCH + "/f", os.O_RDONLY)
+        d = os.open(SCRATCH + "/d", os.O_RDONLY | os.O_DIRECTORY)
+        attempt("file", lambda: os.fchmod(f, 0o640))
+        attempt("folder", lambda: os.fchmod(d, 0o750))
+        attempt("chmod of a descriptor", lambda: os.chmod(f, 0o600))
+    """)
+    assert set(results.values()) == {"done"}, results
+    assert violations == []
+    assert (place["scratch"] / "f").stat().st_mode & 0o777 == 0o600
+    assert (place["scratch"] / "d").stat().st_mode & 0o777 == 0o750
+
+
+def test_builtin_open_and_io_open_are_as_before(place):
+    (place["scratch"] / "a").write_text("x")
+    results, violations, _ = run_guarded(place, """
+        import io, posix
+        sfd = os.open(SCRATCH, os.O_RDONLY | os.O_DIRECTORY)
+        attempt("open to write", lambda: open("b", "w").close())
+        attempt("open to read", lambda: open("a").read())
+        attempt("io.open", lambda: io.open("a", "rb").close())
+        attempt("opener with the guard's os.open", lambda: open(
+            "c", "w", opener=lambda p, f: os.open(p, f, 0o600, dir_fd=sfd)).close())
+        attempt("opener with posix.open", lambda: open(
+            "d", "w", opener=lambda p, f: posix.open(p, f, 0o600)).close())
+        attempt("open of a descriptor", lambda: open(os.open("a", os.O_RDONLY)).read())
+        attempt("relative out", lambda: open("../home/x", "w"))
+    """)
+    assert results == {"open to write": "done", "open to read": "done", "io.open": "done",
+                       "opener with the guard's os.open": "done",
+                       "opener with posix.open": "refused", "open of a descriptor": "done",
+                       "relative out": "refused"}
+    assert len(violations) == 2
+    assert sorted(os.listdir(place["scratch"])) == ["a", "b", "c"]
+    assert not (place["home"] / "x").exists()
+
+
+def test_install_refuses_a_replaced_os_open(place):
+    results, violations, _ = run_guarded(place, """
+        os.open = lambda *args, **kwargs: -1
+        try:
+            guard.install()
+            results["install"] = "done"
+        except RuntimeError as e:
+            results["install"] = "stopped" if "replaced" in str(e) else repr(e)
+    """, install=False)
+    assert results == {"install": "stopped"}
+    assert violations == []
+
+
+def test_cpython_audit_events_are_as_the_guard_takes_them(tmp_path):
+    """What the guard relies on, seen by a hook that only notes events
+    (no guard), all in tmp_path: os.open's event has no dir_fd, no mode
+    and the flags with O_CLOEXEC; the os module tells -1 for no dir_fd
+    and for AT_FDCWD (-100 on Linux); an explicit -1 with a relative path
+    fails (EBADF) and makes nothing; fchmod and unlink, replace and link
+    raise the events of chmod, remove, rename and link."""
+    script = textwrap.dedent("""
+        import json, os, sys
+        seen, out = [], {}
+        def hook(event, args):
+            if event in ("open", "os.mkdir", "os.chmod", "os.remove", "os.rename",
+                         "os.link"):
+                seen.append([event, [a if isinstance(a, (int, str, type(None)))
+                                     else repr(a) for a in args]])
+        sys.addaudithook(hook)
+        fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        def step(name, fn):
+            seen.clear()
+            try:
+                fn()
+                out[name] = [list(seen), None]
+            except OSError as e:
+                out[name] = [list(seen), e.errno]
+        f = []
+        step("os.open", lambda: f.append(os.open("f", os.O_WRONLY | os.O_CREAT, 0o600,
+                                                 dir_fd=fd)))
+        step("builtin open", lambda: open("b", "w").close())
+        step("mkdir", lambda: os.mkdir("m"))
+        step("mkdir AT_FDCWD", lambda: os.mkdir("m2", dir_fd=-100))
+        step("mkdir dir_fd", lambda: os.mkdir("m3", dir_fd=fd))
+        step("mkdir -1", lambda: os.mkdir("m4", dir_fd=-1))
+        step("fchmod", lambda: os.fchmod(f[0], 0o640))
+        step("link", lambda: os.link("f", "h", src_dir_fd=fd, dst_dir_fd=fd))
+        step("unlink", lambda: os.unlink("h", dir_fd=fd))
+        step("replace", lambda: os.replace("m", "n", src_dir_fd=fd, dst_dir_fd=fd))
+        print(json.dumps({"out": out, "fd": fd, "f": f[0]}))
+    """)
+    run = subprocess.run([sys.executable, "-I", "-B", "-c", script], cwd=tmp_path,
+                         capture_output=True, text=True, timeout=60,
+                         env={"PATH": os.environ.get("PATH", "")})
+    assert run.returncode == 0, run.stderr
+    data = json.loads(run.stdout.strip().splitlines()[-1])
+    fd, f, out = data["fd"], data["f"], data["out"]
+    # builtins.open: one "open" event, with its mode as a str (never None)
+    [[[event, [path, mode, _flags]]], error] = out.pop("builtin open")
+    assert (event, path, isinstance(mode, str), error) == ("open", "b", True, None)
+    assert out == {
+        "os.open": [[["open", ["f", None, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC]]], None],
+        "mkdir": [[["os.mkdir", ["m", 0o777, -1]]], None],
+        "mkdir AT_FDCWD": [[["os.mkdir", ["m2", 0o777, -1]]], None],
+        "mkdir dir_fd": [[["os.mkdir", ["m3", 0o777, fd]]], None],
+        "mkdir -1": [[["os.mkdir", ["m4", 0o777, -1]]], errno.EBADF],
+        "fchmod": [[["os.chmod", [f, 0o640, -1]]], None],
+        "link": [[["os.link", ["f", "h", fd, fd]]], None],
+        "unlink": [[["os.remove", ["h", fd]]], None],
+        "replace": [[["os.rename", ["m", "n", fd, fd]]], None],
+    }
+    assert sorted(os.listdir(tmp_path)) == ["b", "f", "m2", "m3", "n"]
+
+
+# -- 10.5d: the os.open calls of the wrapper, by the rules alone -------------------
+class Text(str):
+    """A str of another type: never taken for a plain str."""
+
+
+@pytest.mark.parametrize("calls, path", [
+    ([], "f"),
+    ([(b"f", FLAGS, False)], "f"),
+    ([("g", FLAGS, False)], "f"),
+    ([("f", os.O_WRONLY | os.O_CLOEXEC, False)], "f"),
+    ([("f", FLAGS, True)], "f"),
+    ([("f", FLAGS, False), ("g", FLAGS, False)], "f"),
+    ([("f", FLAGS, False)], Text("f")),
+], ids=["no-call", "bytes-for-str", "other-path", "other-flags", "used-up",
+        "not-innermost", "str-subclass"])
+def test_a_relative_os_open_event_needs_its_own_call(place, fds, calls, path):
+    guard = rules(place)
+    for p, flags, seen in calls:
+        call = isolation._Call(p, flags, fds["scratch"])
+        call.seen = seen
+        guard._calls().append(call)
+    why = guard._check("open", (path, None, FLAGS))
+    assert why and "relative os.open()" in why
+    assert [c.seen for c in guard._calls()] == [seen for *_, seen in calls]
+
+
+def test_a_call_is_used_once(place, fds):
+    guard = rules(place)
+    call = isolation._Call("f", FLAGS, fds["scratch"])
+    guard._calls().append(call)
+    assert guard._check("open", ("f", None, FLAGS)) is None
+    assert call.seen
+    assert "relative os.open()" in guard._check("open", ("f", None, FLAGS))
+
+
+def test_calls_of_another_thread_dont_count(place, fds):
+    guard = rules(place)
+    found, ready, go = {}, threading.Event(), threading.Event()
+
+    def other():
+        guard._calls().append(isolation._Call("f", FLAGS, fds["scratch"]))
+        ready.set()
+        go.wait(10)
+        found["own thread"] = guard._check("open", ("f", None, FLAGS))
+    thread = threading.Thread(target=other)
+    thread.start()
+    assert ready.wait(10)
+    found["this thread"] = guard._check("open", ("f", None, FLAGS))
+    go.set()
+    thread.join(10)
+    assert "relative os.open()" in found["this thread"]
+    assert found["own thread"] is None
+
+
+def test_builtin_open_is_never_taken_for_os_open(place, fds):
+    guard = rules(place)
+    call = isolation._Call("f", FLAGS, fds["scratch"])
+    guard._calls().append(call)
+    guard._check("open", ("f", "r", FLAGS))         # relative to the current folder
+    assert not call.seen
+    assert guard._check("open", ("f", None, FLAGS)) is None and call.seen
+
+
+@pytest.mark.parametrize("where, flags, allowed", [
+    ("scratch/f", os.O_RDONLY, True),
+    ("scratch/f", os.O_WRONLY | os.O_CREAT, True),
+    ("scratch", os.O_RDONLY, True),
+    ("home/secret", os.O_RDONLY, False),
+    ("repo/code.py", os.O_WRONLY | os.O_TRUNC, False),
+    ("repo", os.O_RDONLY, False),
+])
+def test_an_absolute_os_open_event_is_checked_as_before(place, where, flags, allowed):
+    base, _, rest = where.partition("/")
+    path = str(place[base] / rest) if rest else str(place[base])
+    why = rules(place)._check("open", (path, None, flags | os.O_CLOEXEC))
+    assert (why is None) == allowed, why
+
+
+def wrapper_target(place, name, opened):
+    """(path, flags, dir_fd) for test_the_wrapper_refuses_before_the_real_open;
+    descriptors it opens go to opened."""
+    scratch, home, repo = place["scratch"], place["home"], place["repo"]
+
+    def keep(path, flags=os.O_RDONLY | os.O_DIRECTORY):
+        opened.append(os.open(path, flags))
+        return opened[-1]
+    if name == "absolute-outside":
+        return str(home / "planted"), os.O_WRONLY | os.O_CREAT, None
+    if name == "dir_fd-outside":
+        return "planted", os.O_WRONLY | os.O_CREAT, keep(home)
+    if name == "reading-below-repo":
+        return "code.py", os.O_RDONLY, keep(repo)
+    if name == "dot-dot":
+        return "../home/secret", os.O_RDONLY, keep(scratch)
+    if name == "file-as-dir_fd":
+        (scratch / "f").write_text("x")
+        return "f", os.O_RDONLY, keep(scratch / "f", os.O_RDONLY)
+    if name == "repo-folder":
+        return str(repo), os.O_RDONLY, None
+    if name == "repo-file-truncated":
+        return str(repo / "code.py"), os.O_WRONLY | os.O_TRUNC, None
+    return "f", os.O_RDONLY, {"dir_fd-minus-one": -1, "AT_FDCWD": -100,
+                              "never-opened": 10 ** 6}[name]
+
+
+@pytest.mark.parametrize("name", [
+    "absolute-outside", "dir_fd-outside", "reading-below-repo", "dot-dot",
+    "dir_fd-minus-one", "AT_FDCWD", "never-opened", "file-as-dir_fd",
+    "repo-folder", "repo-file-truncated"])
+def test_the_wrapper_refuses_before_the_real_open(sealed, name):
+    """Checked by the wrapper itself, before the real os.open (a spy that
+    opens nothing) and with no hook installed: refused once, nothing
+    called, no call left."""
+    place, opened = sealed, []
+    try:
+        path, flags, dir_fd = wrapper_target(place, name, opened)
+        guard = rules(place)
+        guard._real_open = spy = Spy()
+        with pytest.raises(PermissionError, match="isolation guard"):
+            guard._open(path, flags, dir_fd=dir_fd)
+    finally:
+        for fd in opened:
+            os.close(fd)
+    assert spy.calls == []
+    assert len(guard.violations) == 1 and guard._calls() == []
+
+
+def test_a_missing_event_closes_and_refuses(place):
+    """No event for an os.open the wrapper let through (no hook here): an
+    error of the guard, the descriptor closed again. The real os.open is
+    a spy handing out a duplicate of a file in the test folder."""
+    (place["scratch"] / "f").write_text("x")
+    f = os.open(place["scratch"] / "f", os.O_RDONLY)
+    try:
+        guard = rules(place)
+        guard._real_open = spy = Spy(fd=f)
+        with pytest.raises(PermissionError, match="no event"):
+            guard._open(str(place["scratch"] / "f"), os.O_RDONLY)
+    finally:
+        os.close(f)
+    assert len(spy.calls) == 1 and len(guard.violations) == 1
+    with pytest.raises(OSError) as e:
+        os.fstat(spy.handed[0])
+    assert e.value.errno == errno.EBADF
+
+
+def test_the_wrapper_takes_the_arguments_once(place, fds):
+    """__fspath__ and __index__ once, before the call is noted; the real
+    os.open and the matching get a plain str and int, so nothing of the
+    caller runs in between and no object is compared by identity."""
+    class Strange(str):
+        def __eq__(self, other):
+            raise AssertionError("compared")
+        __hash__ = str.__hash__
+
+        def __str__(self):
+            raise AssertionError("made a str")
+
+    class Where:
+        count = 0
+
+        def __fspath__(self):
+            Where.count += 1
+            return Strange("f")
+
+    class Flags:
+        count = 0
+
+        def __index__(self):
+            Flags.count += 1
+            return os.O_RDONLY
+
+    (place["scratch"] / "f").write_text("x")
+    guard = rules(place)
+    guard._real_open = spy = Spy(fd=fds["scratch"], event=as_cpython(guard))
+    fd = guard._open(Where(), Flags(), dir_fd=fds["scratch"])
+    os.close(fd)
+    path, flags, mode, dir_fd = spy.calls[0]
+    assert (type(path), path, type(flags), flags) == (str, "f", int, os.O_RDONLY)
+    assert (mode, dir_fd) == (0o777, fds["scratch"])
+    assert Where.count == Flags.count == 1
+    assert guard.violations == [] and guard._calls() == []
+
+
+class Broken:
+    def __fspath__(self):
+        raise ValueError("no path")
+
+
+@pytest.mark.parametrize("case", ["real-open-fails", "refused", "path-fails",
+                                  "flags-fail"])
+def test_no_call_is_left_behind(place, fds, case):
+    guard = rules(place)
+    guard._real_open = Spy(raises=FileNotFoundError(errno.ENOENT, "gone"))
+    path, flags = {"real-open-fails": ("f", os.O_RDONLY),
+                   "refused": ("../home/secret", os.O_RDONLY),
+                   "path-fails": (Broken(), os.O_RDONLY),
+                   "flags-fail": ("f", "x")}[case]
+    with pytest.raises((OSError, ValueError, TypeError)):
+        guard._open(path, flags, dir_fd=fds["scratch"])
+    assert guard._calls() == []
+    assert "relative os.open()" in guard._check("open", ("f", None, FLAGS))
+
+
+def test_the_self_test_passes_on_the_events_expected(place):
+    """With events as CPython raises them; the real os.open only reads the
+    test folder (the spy refuses anything else)."""
+    guard = rules(place)
+    guard._real_open = spy = Spy(real=True, event=as_cpython(guard))
+    guard._self_test()
+    assert guard.violations == [] and guard._calls() == []
+    assert [(c[0], c[3] is None) for c in spy.calls] == \
+        [(str(place["scratch"]), True), (".", False)]
+
+
+@pytest.mark.parametrize("tell", [
+    None,
+    lambda path, flags: (path, "r", flags | os.O_CLOEXEC),
+    lambda path, flags: (path, None, flags ^ os.O_DIRECTORY),
+    lambda path, flags: (os.fsencode(path), None, flags | os.O_CLOEXEC),
+    "twice",
+], ids=["no-event", "with-a-mode", "other-flags", "as-bytes", "twice"])
+def test_the_self_test_stops_on_other_events(place, tell):
+    guard = rules(place)
+    if tell is None:
+        event = None
+    elif tell == "twice":
+        once = as_cpython(guard)
+
+        def event(path, flags):
+            once(path, flags)
+            once(path, flags)
+    else:
+        event = as_cpython(guard, tell)
+    guard._real_open = Spy(real=True, event=event)
+    with pytest.raises(RuntimeError, match="self test"):
+        guard._self_test()
+    assert guard._calls() == []
+
+
+def test_the_self_test_needs_a_writable_folder(tmp_path):
+    guard = isolation.Guard(writable=[tmp_path / "missing"])
+    guard._real_open = spy = Spy()
+    with pytest.raises(RuntimeError, match="no writable folder"):
+        guard._self_test()
+    assert spy.calls == []
+
+
+def test_the_self_test_stops_if_relative_events_get_through(place, monkeypatch):
+    guard = rules(place)
+    guard._real_open = spy = Spy()
+    monkeypatch.setattr(guard, "_os_open_event", lambda path, flags: None)
+    with pytest.raises(RuntimeError, match="without a call"):
+        guard._self_test()
+    assert spy.calls == []
+
+
+# -- 10.5d: dir_fd and fchmod, by the rules alone ----------------------------------
+@pytest.mark.parametrize("event, args", [
+    ("os.rmdir", ("d", "FD")),
+    ("os.chmod", ("f", 0o600, "FD")),
+    ("os.chown", ("f", 0, 0, "FD")),
+    ("os.utime", ("f", None, None, "FD")),
+    ("os.symlink", ("x", "l", "FD")),
+    ("os.fwalk", ("d", True, None, False, "FD")),
+    ("glob.glob/2", ("*", False, None, "FD")),
+    ("shutil.rmtree", ("d", "FD")),
+])
+def test_other_calls_below_a_folder_descriptor_stay_refused(place, fds, event, args):
+    args = tuple(fds["scratch"] if a == "FD" else a for a in args)
+    assert "relative to a folder descriptor" in rules(place)._check(event, args)
+
+
+@pytest.mark.parametrize("event, args", [
+    ("os.fwalk", ("d", True, None, False, -1)),
+    ("glob.glob/2", ("*", False, None, -1)),
+    ("shutil.rmtree", ("d", -1)),
+])
+def test_events_of_python_code_take_only_none_for_no_dir_fd(place, event, args):
+    assert "relative to a folder descriptor" in rules(place)._check(event, args)
+
+
+@pytest.mark.parametrize("kind", ["never-opened", "file", "pipe", "negative", "outside"])
+def test_a_dir_fd_that_is_no_test_folder_is_refused(place, fds, kind):
+    (place["scratch"] / "f").write_text("x")
+    opened = []
+    try:
+        if kind == "file":
+            opened.append(os.open(place["scratch"] / "f", os.O_RDONLY))
+        elif kind == "pipe":
+            opened.extend(os.pipe())
+        dir_fd = {"never-opened": 10 ** 6, "negative": -5,
+                  "outside": fds["home"]}.get(kind, opened[0] if opened else None)
+        why = rules(place)._check("os.mkdir", ("x", 0o700, dir_fd))
+    finally:
+        for fd in opened:
+            os.close(fd)
+    assert why and "folder descriptor" in why
+
+
+@pytest.mark.parametrize("flags", [
+    os.O_RDONLY, os.O_WRONLY, os.O_RDWR, os.O_WRONLY | os.O_CREAT,
+    os.O_WRONLY | os.O_TRUNC, os.O_WRONLY | os.O_APPEND, os.O_RDONLY | os.O_DIRECTORY,
+], ids=["read", "write", "read-write", "create", "truncate", "append", "folder"])
+def test_flags_below_a_folder_descriptor(place, fds, flags):
+    """Only below a test folder, whatever the flags (D4: reading too)."""
+    for where, allowed in (("scratch", True), ("home", False), ("repo", False)):
+        guard = rules(place)
+        guard._calls().append(isolation._Call("f", flags | os.O_CLOEXEC, fds[where]))
+        why = guard._check("open", ("f", None, flags | os.O_CLOEXEC))
+        assert (why is None) == allowed, (where, why)
+
+
+def fchmod_target(place, kind, monkeypatch, opened):
+    """A descriptor fchmod must be refused for, opened here (no guard)."""
+    scratch, home = place["scratch"], place["home"]
+
+    def keep(fd):
+        opened.append(fd)
+        return fd
+    if kind == "hard-link":
+        os.link(home / "secret", scratch / "hard")
+        return keep(os.open(scratch / "hard", os.O_RDONLY))
+    if kind == "deleted":
+        (scratch / "gone").write_text("x")
+        fd = keep(os.open(scratch / "gone", os.O_RDONLY))
+        os.remove(scratch / "gone")
+        return fd
+    if kind == "outside-file":
+        return keep(os.open(home / "secret", os.O_RDONLY))
+    if kind == "outside-folder":
+        return keep(os.open(home, os.O_RDONLY | os.O_DIRECTORY))
+    if kind == "pipe":
+        read, write = os.pipe()
+        keep(write)
+        return keep(read)
+    if kind == "device":
+        return keep(os.open("/dev/null", os.O_RDONLY))
+    # /proc tells a path in the test folder, but of another file
+    (scratch / "f").write_text("x")
+    (scratch / "other").write_text("x")
+    monkeypatch.setattr(isolation, "_fd_path", lambda fd: str(scratch / "f"))
+    return keep(os.open(scratch / "other", os.O_RDONLY))
+
+
+@pytest.mark.parametrize("kind", ["hard-link", "deleted", "outside-file", "outside-folder",
+                                  "pipe", "device", "proc-tells-another-file"])
+def test_fchmod_only_of_checked_files_and_folders(place, monkeypatch, kind):
+    """The rules asked with the event of os.fchmod: nothing is changed."""
+    opened = []
+    try:
+        fd = fchmod_target(place, kind, monkeypatch, opened)
+        why = rules(place)._check("os.chmod", (fd, 0o600, -1))
+    finally:
+        for f in opened:
+            os.close(f)
+    assert why and "mode change" in why
+    assert (place["home"] / "secret").read_text() == "private\n"
+
+
+def test_a_folder_descriptor_is_taken_by_what_it_is(place, fds, monkeypatch):
+    """A /proc path in the test folder is not enough: it must be that very
+    folder."""
+    guard = rules(place)
+    assert guard._check("os.mkdir", ("x", 0o700, fds["scratch"])) is None
+    monkeypatch.setattr(isolation, "_fd_path", lambda fd: str(place["scratch"]))
+    assert "folder descriptor" in guard._check("os.mkdir", ("x", 0o700, fds["home"]))
+    assert not (place["scratch"] / "x").exists()
 
 
 # -- R2: the real home is the user's, whatever HOME says ----------------------------

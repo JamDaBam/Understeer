@@ -489,10 +489,15 @@ class PreferencesMixin:
             body=_("Presets: {presets} · Games: {games} · Pictures: "
                    "{covers}\n\nPresets and games with the same name are replaced, "
                    "everything else stays. Settings like the language and "
-                   "slot names are taken from the file.\n\nThe current "
-                   "state is saved first, as before-import.zip next to "
-                   "the log file."
-                   ).format(**counts))
+                   "slot names are taken from the file.\n\nBefore anything is "
+                   "changed, a safety copy of every file the import changes "
+                   "is made in {folder}. It is private: it holds your settings "
+                   "as they are, also those that stay on this computer, and "
+                   "your pictures, so don't share it. It is no export and "
+                   "can't be imported: the README.txt in it says how to put "
+                   "the files back by hand."
+                   ).format(folder=session_log.LOG_DIR / backup.SAFETY_FOLDER,
+                            **counts))
         dialog.add_response("cancel", _("Cancel"))
         dialog.add_response("import", _("Import"))
         dialog.set_response_appearance("import", Adw.ResponseAppearance.SUGGESTED)
@@ -501,13 +506,86 @@ class PreferencesMixin:
         dialog.present(self)
 
     def _import(self, found):
-        safety = session_log.LOG_DIR / "before-import.zip"
-        try:
-            backup.export(safety)
-            backup.import_(found)
-        except OSError as e:
-            self._error(_("Could not import"), str(e))
+        """Plan, make the safety copy, import: one message, told by the
+        kind of refusal (never by its text), a copy named as one to rely
+        on only once it was checked.
+
+        Begun only with no live change waiting to be written (its timer is
+        neither run nor stopped here) and the API key typed saved first
+        (KeyRow.save_for_import()): nothing of the window is written later
+        for what was there before. From here to the end of backup.import_()
+        nothing runs the main loop (no dialog waited for, no iteration),
+        so no live change can come up meanwhile: one that stopped partway
+        (_import_stopped()) is shown with none waiting."""
+        if self._live_timer:
+            log.warning("Import not begun: a change is still being written "
+                        "to the wheelbase")
+            self._error(_("Could not import"),
+                        _("Nothing was imported.\n\n{error}").format(
+                            error="a change was still being written to the "
+                                  "wheelbase: import again once it is written"))
             return
+        if not self.games_page.key_entry.save_for_import():
+            self._error(_("Could not import"),
+                        _("Nothing was imported.\n\n{error}").format(
+                            error="the SteamGridDB API key entered couldn't be "
+                                  "saved in app.json"))
+            return
+        try:
+            # Checked, then the safety copy of what it changes made: no
+            # import without it
+            copy = backup.safety_copy(backup.plan_import(found))
+        except backup.CopyFailed as e:  # nothing imported
+            if e.made is None:
+                body = _("No safety copy could be made, so nothing was "
+                         "imported.\n\n{error}").format(error=e)
+            else:
+                body = _("No safety copy could be made, so nothing was "
+                         "imported. A file was left at {path}, but it could "
+                         "not be checked: don't rely on it to put anything "
+                         "back.\n\n{error}").format(path=e.made, error=e)
+            self._error(_("Could not import"), body)
+            return
+        except OSError as e:            # refused before any copy was made
+            self._error(_("Could not import"),
+                        _("Nothing was imported.\n\n{error}").format(error=e))
+            return
+        try:
+            backup.import_(found, copy)
+        except backup.CopyUnusable as e:    # nothing written, no copy to rely on
+            if e.path is None:
+                body = _("Nothing was imported: there is no usable safety copy "
+                         "for it.\n\n{error}").format(error=e)
+            else:
+                body = _("Nothing was imported: the safety copy made for it "
+                         "can no longer be used (it is missing or was changed). "
+                         "Don't rely on {path} to put anything back."
+                         "\n\n{error}").format(path=e.path, error=e)
+            self._error(_("Could not import"), body)
+            return
+        except backup.Refused as e:     # nothing written
+            if e.verified is None:
+                body = _("Nothing was imported.\n\n{error}").format(error=e)
+            else:
+                body = _("Nothing was imported, nothing was changed. The "
+                         "safety copy made and checked before is {path}."
+                         "\n\n{error}").format(path=e.verified, error=e)
+            self._error(_("Could not import"), body)
+            return
+        except OSError as e:            # Incomplete: part may be written
+            verified = getattr(e, "verified", None)
+            if verified is None:
+                body = _("The import stopped partway: some of it may be "
+                         "imported already.\n\n{error}").format(error=e)
+            else:
+                body = _("The import stopped partway: some of it may be "
+                         "imported already. The safety copy made and checked "
+                         "before it is {path}: the README.txt in it says how "
+                         "to put back the state before by hand.\n\n{error}"
+                         ).format(path=verified, error=e)
+            self._import_stopped(body)
+            return
+        log.info("Safety copy made before the import: %s", copy.path)
         # Show what was imported: language, look, layout, the tray icon,
         # presets, games, names.
         i18n.set_language(config.get_text("language"))
@@ -524,9 +602,81 @@ class PreferencesMixin:
         def rebuild():
             self.relocalize()
             counts = backup.summary(found)
-            self._notify(_("Imported (presets: {presets}, games: {games})").format(
-                **counts))
+            # Two short lines, the copy by its whole name only: where it
+            # is, the question before told (and the log, with its path)
+            self._notify(_("Imported (presets: {presets}, games: {games})\n"
+                           "Copy: {name}").format(name=copy.path.name,
+                                                  **counts))
         GLib.idle_add(lambda: rebuild() and False)
+
+    def _import_stopped(self, body):
+        """An import stopped partway: what the window holds may be older
+        than what is stored now, and saving it would undo what was
+        imported. Right away, none of it is saved any more (the Games page
+        retired, the axis roles held as read from a file that couldn't be
+        used, cover downloads held back, the tray icon not known to be as
+        set, the buttons of the messages shown dropped); then it is read
+        again and shown (_read_again_after_import()), then the one message
+        body (the error, with the safety copy checked)."""
+        self.games_page.retire()
+        self.axes_loaded = config.UNUSABLE
+        self._covers_held = True
+        self._tray_unsure = True
+        self._drop_message_actions()
+        log.info("Import stopped partway: the window is read again, "
+                 "nothing of it saved before")
+        GLib.idle_add(lambda: self._read_again_after_import(body) and False)
+
+    def _read_again_after_import(self, body):
+        """Show what is stored after an import that stopped partway, as
+        after one that was made, with nothing written for it: no live
+        change (none waits, relocalize(flush=False)), no cover downloaded
+        (_covers_held), no setting saved. Each part on its own: one that
+        fails is logged and leaves the others; what it would have read
+        again stays as _import_stopped() left it (nothing saved from it).
+        Not tried again. Then the error body, once, whatever failed."""
+        def tray():
+            app = self.get_application()
+            tray = getattr(app, "tray", None)
+            if app is None or tray is None:
+                return
+            app.update_tray()
+            shown = app.runs_in_background()
+            if tray.running == shown:
+                self._tray_unsure = False
+            else:
+                log.warning("Tray icon not as set after the import (running "
+                            "in the background %s): closing the window quits",
+                            "on" if shown else "off")
+
+        def look():
+            i18n.set_language(config.get_text("language"))
+            theme.apply()
+            layout = config.get_text("layout")
+            self.layout = layout if layout in LAYOUTS else "full"
+            self._apply_layout()
+
+        def axes():
+            # Saved from again only once read: until then held as unusable
+            (self.axis_roles, self.roles_before_hidden,
+             self.axes_loaded) = config.read_axis_roles()
+
+        def window():
+            if self._live_timer:        # never: _import() began without one
+                log.error("Window not rebuilt after the import: a live "
+                          "change waits to be written")
+                return
+            self.relocalize(flush=False)
+        try:
+            for what, part in (("tray icon", tray), ("language and look", look),
+                               ("axis roles", axes), ("window", window)):
+                try:
+                    part()
+                except Exception:
+                    log.exception("Showing the state after the import: %s "
+                                  "failed", what)
+        finally:
+            self._error(_("Could not import"), body)
 
     def _open_log(self):
         """Open the session log in the default text editor."""

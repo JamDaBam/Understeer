@@ -1,3 +1,4 @@
+import errno
 import json
 import math
 import os
@@ -2725,6 +2726,116 @@ def test_logging_and_telling_are_remembered_apart(settings, monkeypatch, caplog)
     assert told[0][0] == config.AXES_FILE and told[0][1] is False
 
 
+# -- settings written as planned (an import, plan_settings()) ------------------
+
+def _merge_into(old, new):
+    return {**(old or {}), **new}
+
+
+def test_a_plan_of_a_missing_file_makes_it_and_notes_the_write(settings):
+    path = config.SLOT_NAMES_FILE
+    plan = config.plan_settings(path, {"m": {"1": "A"}}, _merge_into, sort_keys=True)
+    assert plan.state == config.MISSING and not path.exists()   # nothing written yet
+    config._logged[(path, False)] = config._told[(path, False)] = ("before", None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    config.write_planned(plan, config.import_target(path))
+    assert path.read_text() == json.dumps({"m": {"1": "A"}}, indent=2, sort_keys=True)
+    assert stat.S_IMODE(os.lstat(path).st_mode) == 0o600      # written as an import writes
+    assert (path, False) not in config._logged and (path, False) not in config._told
+    assert settings == []
+
+
+@pytest.mark.parametrize("raw", [b"{", b"", b"\xff", b"[]", b"[" * 65 + b"]" * 65],
+                         ids=["no-json", "empty", "no-utf8", "no-object", "too-deep"])
+def test_a_file_that_cant_be_used_is_never_planned_over(settings, raw):
+    """Not taken as missing; merge() not even asked; nobody told."""
+    path = config.APP_SETTINGS_FILE
+    path.write_bytes(raw)
+    asked = []
+    with pytest.raises(config.SettingsFileError) as refused:
+        config.plan_settings(path, {"a": 1}, lambda old, new: asked.append(old) or new)
+    assert str(refused.value).startswith("app.json ")
+    assert asked == [] and path.read_bytes() == raw and settings == []
+
+
+def test_what_is_planned_is_checked(settings):
+    """What comes in and what merge() makes: of the kind, JSON, not too deep."""
+    deep = {}
+    for _ in range(64):             # 65 objects in each other: small, built here
+        deep = {"a": deep}
+    for new, merge, why in (
+            ([1], _merge_into, "app.json to import holds no object"),
+            (deep, _merge_into, "app.json to import can't be written: nested too deeply"),
+            ({"a": 1}, lambda old, new: [new], "app.json holds no object once merged"),
+            ({"a": 1}, lambda old, new: deep, "app.json can't be written: nested too deeply"),
+            ({"a": 1}, lambda old, new: {"x": {1}}, "app.json can't be written: ")):
+        with pytest.raises(config.SettingsFileError) as refused:
+            config.plan_settings(config.APP_SETTINGS_FILE, new, merge)
+        assert str(refused.value).startswith(why)
+    with pytest.raises(TypeError):
+        config.plan_settings(config.APP_SETTINGS_FILE, {}, _merge_into, kind=str)
+    assert not config.APP_SETTINGS_FILE.exists() and settings == []
+
+
+def test_a_planned_write_is_refused_without_telling(settings):
+    """Unusable since it was planned, or there now though it was missing:
+    not written, and the listener not told (the caller tells)."""
+    path = config.APP_SETTINGS_FILE
+    path.write_text('{"layout": "compact"}')
+    plan = config.plan_settings(path, {"theme": "dark"}, _merge_into, sort_keys=True)
+    assert plan.state == config.OK
+    path.write_bytes(b"{damaged")
+
+    def write_planned(plan):
+        return config.write_planned(plan, config.import_target(plan.path))
+    for step in (config.check_planned, write_planned):
+        with pytest.raises(config.SettingsFileError):
+            step(plan)
+    assert path.read_bytes() == b"{damaged"
+    plan = config.plan_settings(config.AXES_FILE, {"P:1": "brake"}, _merge_into)
+    config.AXES_FILE.write_text("{}")
+    for step in (config.check_planned, write_planned):
+        with pytest.raises(config.SettingsFileError, match="axes.json"):
+            step(plan)
+    assert config.AXES_FILE.read_text() == "{}"
+    assert settings == []
+    with pytest.raises(TypeError):
+        config.check_planned(("not", "a", "plan"))
+
+
+@pytest.mark.parametrize("error,noted", [("WriteRefused", False), ("WriteUnfinished", True)])
+def test_a_planned_write_that_fails_raises_its_error(settings, monkeypatch, error, noted):
+    """Not a SettingsFileError; noted as written (_written()) only once
+    the file was replaced (WriteUnfinished: what followed failed)."""
+    path = config.AXES_FILE
+    plan = config.plan_settings(path, {"P:1": "brake"}, _merge_into)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    target = config.import_target(path)
+    given = []
+
+    def full(target, data, folder=None):     # writes nothing
+        given.append((target, data, folder))
+        raise getattr(config, error)(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(config, "write_import_file", full)
+    config._logged[(path, False)] = ("before", None)
+    with pytest.raises(getattr(config, error)) as failed:
+        config.write_planned(plan, target)
+    assert failed.value.errno == errno.ENOSPC
+    assert not isinstance(failed.value, config.SettingsFileError)
+    assert given == [(target, plan.text, None)]
+    assert ((path, False) not in config._logged) is noted
+    assert not path.exists() and settings == []
+
+
+def test_a_planned_write_takes_only_the_target_of_its_file(settings):
+    plan = config.plan_settings(config.AXES_FILE, {"P:1": "brake"}, _merge_into)
+    config.AXES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    for wrong in (None, config.AXES_FILE, config.import_target(config.APP_SETTINGS_FILE)):
+        with pytest.raises(TypeError):
+            config.write_planned(plan, wrong)
+    assert not config.AXES_FILE.exists() and settings == []
+
+
 # -- folders: kept in app.json --------------------------------------------------
 
 def _two_presets_in_wrc():
@@ -3059,3 +3170,861 @@ def test_a_picture_goes_only_when_nothing_has_it(covers, tmp_path, monkeypatch):
     assert config.delete_game_cover(path, [{"game": "steam:2"}]) is True
     assert not os.path.lexists(path)
     assert config.delete_game_cover(path) is True
+
+
+# -- 10.5c.2: the settings and preset parsers an import shares ---------------
+SETTINGS_BYTES = [b'{"a": 1}', b'{"a": NaN, "a": 2, "b": Infinity}', b"[1, [2]]",
+                  b"{not json", b"", b"\xff\xfe", b"5", b"[" * 64 + b"]" * 64,
+                  b"[" * 65 + b"]" * 65, b'"[[[[["']
+
+
+@pytest.mark.parametrize("kind", [dict, list])
+@pytest.mark.parametrize("raw", SETTINGS_BYTES)
+def test_settings_bytes_are_parsed_as_a_settings_file_is_read(tmp_path, raw, kind):
+    """parse_settings() reads bytes as _settings_read() reads a file of
+    them: the same data, or ValueError with its why."""
+    path = tmp_path / "x.json"
+    path.write_bytes(raw)
+    state, data, why = config._settings_read(path, kind)
+    if state == config.OK:
+        parsed = config.parse_settings(raw, kind, "x.json")
+        assert json.dumps(parsed) == json.dumps(data)      # NaN as NaN
+    else:
+        assert state == config.UNUSABLE
+        with pytest.raises(ValueError) as refused:
+            config.parse_settings(raw, kind, "x.json")
+        assert str(refused.value) == f"x.json {why}"
+
+
+PRESET_BYTES = [b'{"name": "A", "values": {"FF": 5}}', b'{"values": {}}', b"{}",
+                b'{"name": "A", "name": "B", "values": {"FF": NaN, "x": Infinity}}',
+                b"[]", b"5", b'{"values": []}', b'{"values": 5}', b"{not json",
+                b"", b"\xff\xfe",
+                b'{"values": {}, "x": ' + b"[" * 63 + b"]" * 63 + b"}",
+                b'{"values": {}, "x": ' + b"[" * 64 + b"]" * 64 + b"}"]
+
+
+@pytest.mark.parametrize("raw", PRESET_BYTES)
+def test_preset_bytes_are_checked_as_a_preset_file_is_read(tmp_path, raw):
+    """check_preset() takes what read_preset() takes, refuses what it
+    refuses (ValueError); parse_preset() stays as strict as it was."""
+    path = tmp_path / "x.json"
+    path.write_bytes(raw)
+    try:
+        name, values = config.read_preset(path)
+    except ValueError:
+        with pytest.raises(ValueError):
+            config.check_preset(raw, "x.json")
+    else:
+        data = config.check_preset(raw, "x.json")
+        assert json.dumps(data.get("values", {})) == json.dumps(values)
+        assert data.get("name", "x") == name
+
+
+@pytest.fixture
+def never_parsed(monkeypatch):
+    """json.loads() of config raises, parses nothing; each text noted."""
+    given = []
+
+    class Parser:
+        @staticmethod
+        def loads(text, **_kwargs):
+            given.append(text)
+            raise AssertionError("test: parsed")
+        dumps = staticmethod(json.dumps)
+    monkeypatch.setattr(config, "json", Parser)
+    return given
+
+
+def test_too_deep_is_refused_before_it_is_parsed(never_parsed):
+    with pytest.raises(ValueError, match="^x.json is nested too deeply$"):
+        config.parse_settings(b"[" * 65 + b"]" * 65, list, "x.json")
+    deep = b'{"values": {}, "x": ' + b"{" * 64 + b"}" * 64 + b"}"
+    with pytest.raises(ValueError, match="^x.json is nested too deeply to be a preset$"):
+        config.check_preset(deep, "x.json")
+    assert never_parsed == []
+
+
+def test_a_recursion_error_of_the_parser_is_a_value_error(monkeypatch):
+    class Parser:
+        @staticmethod
+        def loads(text, **_kwargs):     # parses nothing
+            raise RecursionError("test: maximum recursion depth exceeded")
+        dumps = staticmethod(json.dumps)
+    monkeypatch.setattr(config, "json", Parser)
+    with pytest.raises(ValueError, match="^x.json is nested too deeply$"):
+        config.parse_settings(b"{}", dict, "x.json")
+    with pytest.raises(ValueError, match="^x.json is nested too deeply to be a preset$"):
+        config.check_preset(b'{"values": {}}', "x.json")
+
+
+# -- 10.5d.2a: the import's own way of writing ----------------------------------
+@pytest.fixture
+def importing(home):
+    """CONFIG_DIR/settings there; its path."""
+    folder = config.CONFIG_DIR / "settings"
+    folder.mkdir(parents=True)
+    return folder
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """os.open() watched (every call noted): only a folder (O_DIRECTORY)
+    or a new file (O_CREAT, O_EXCL, O_NOFOLLOW: never one there, so never
+    a FIFO that could block) is opened; anything else raises
+    AssertionError and opens nothing."""
+    calls = []
+    real = os.open
+
+    def spy(path, flags, mode=0o777, *, dir_fd=None):
+        calls.append((str(path), flags))
+        new = (flags & os.O_CREAT and flags & os.O_EXCL and flags & os.O_NOFOLLOW)
+        if not (flags & os.O_DIRECTORY or new):
+            raise AssertionError(f"test: {path} opened as it is (flags {flags:#o})")
+        return real(path, flags, mode, dir_fd=dir_fd)
+    monkeypatch.setattr(os, "open", spy)
+    return calls
+
+
+@pytest.fixture
+def umask():
+    """Set the umask for the test (umask(mask)), the old one back after."""
+    old = os.umask(0o022)
+    yield os.umask
+    os.umask(old)
+
+
+def _listing(folder):
+    """{name: (type, inode, bytes of a regular file)} of what is in folder,
+    nothing followed or opened but regular files."""
+    found = {}
+    for name in os.listdir(folder):
+        st = os.lstat(folder / name)
+        data = (folder / name).read_bytes() if stat.S_ISREG(st.st_mode) else None
+        found[name] = (stat.S_IFMT(st.st_mode), st.st_ino, data)
+    return found
+
+
+@pytest.mark.parametrize("mask", [0o000, 0o022, 0o077])
+def test_a_new_file_is_written_with_0600(importing, opened, umask, mask):
+    umask(mask)
+    path = importing / "axes.json"
+    target = config.import_target(path)
+    assert target.folder is not None and target.seen is None and target.mode is None
+    config.write_import_file(target, '{"a": 1}')
+    assert path.read_bytes() == b'{"a": 1}'
+    assert stat.S_IMODE(os.lstat(path).st_mode) == 0o600
+    assert os.listdir(importing) == ["axes.json"]          # no temporary file left
+
+
+@pytest.mark.parametrize("before,after", [(0o644, 0o644), (0o640, 0o640), (0o600, 0o600),
+                                          (0o4755, 0o755), (0o2750, 0o750)],
+                         ids=["644", "640", "600", "setuid", "setgid"])
+def test_a_file_there_keeps_its_permission_bits_without_special_ones(
+        importing, opened, before, after):
+    path = importing / "axes.json"
+    path.write_bytes(b"{}")
+    os.chmod(path, before)
+    assert stat.S_IMODE(os.lstat(path).st_mode) == before     # the fixture
+    old = os.lstat(path).st_ino
+    config.write_import_file(config.import_target(path), b'{"b": 2}')
+    assert path.read_bytes() == b'{"b": 2}'
+    assert stat.S_IMODE(os.lstat(path).st_mode) == after
+    assert os.lstat(path).st_ino != old                       # replaced, not written into
+    assert os.listdir(importing) == ["axes.json"]
+
+
+def _foreign(folder, name, kind, outside):
+    path = folder / name
+    if kind == "regular":
+        path.write_bytes(b"someone else's")
+    elif kind == "symlink":
+        path.symlink_to(outside)
+    elif kind == "hardlink":
+        os.link(outside, path)
+    else:
+        os.mkfifo(path)
+    return path
+
+
+@pytest.mark.parametrize("kind", ["regular", "symlink", "hardlink", "fifo"])
+@pytest.mark.parametrize("name", ["axes.json.part", ".understeer-import-foreign.part"])
+def test_a_temporary_file_there_already_is_left_alone(
+        importing, opened, tmp_path, kind, name):
+    """Neither opened (opened: no FIFO can block) nor changed nor deleted."""
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    path = importing / "axes.json"
+    path.write_bytes(b"{}")
+    _foreign(importing, name, kind, outside)
+    before = _listing(importing)
+    config.write_import_file(config.import_target(path), b'{"c": 3}')
+    after = _listing(importing)
+    assert after.pop("axes.json")[2] == b'{"c": 3}'
+    before.pop("axes.json")
+    assert after == before
+    assert outside.read_bytes() == b"outside"
+    assert all(not p.endswith(name) for p, _flags in opened)
+
+
+def test_a_name_taken_for_the_temporary_file_is_never_opened(
+        importing, opened, tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    _foreign(importing, "c1.part", "fifo", outside)
+    _foreign(importing, "c2.part", "symlink", outside)
+    _foreign(importing, "c3.part", "regular", outside)
+    names = iter(["c1.part", "c2.part", "c3.part", "free.part"])
+    monkeypatch.setattr(config, "_import_temp_name", lambda: next(names))
+    path = importing / "axes.json"
+    before = _listing(importing)
+    config.write_import_file(config.import_target(path), b"{}")
+    after = _listing(importing)
+    assert after.pop("axes.json")[2] == b"{}"
+    assert after == before                                  # free.part was renamed
+    assert outside.read_bytes() == b"outside"
+    tried = [p for p, flags in opened if flags & os.O_EXCL]
+    assert tried == ["c1.part", "c2.part", "c3.part", "free.part"]
+
+
+def test_no_free_name_for_the_temporary_file_refuses(importing, opened, tmp_path,
+                                                     monkeypatch):
+    _foreign(importing, "c1.part", "fifo", tmp_path)
+    monkeypatch.setattr(config, "IMPORT_TEMP_TRIES", 3)
+    monkeypatch.setattr(config, "_import_temp_name", lambda: "c1.part")
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    before = _listing(importing)
+    with pytest.raises(config.WriteRefused):
+        config.write_import_file(config.import_target(path), b"new")
+    assert _listing(importing) == before
+    assert [p for p, flags in opened if flags & os.O_EXCL] == ["c1.part"] * 3
+
+
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "folder", "broken-symlink"])
+def test_a_target_that_isnt_a_regular_file_is_refused(importing, opened, tmp_path, kind):
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    path = importing / "axes.json"
+    if kind == "symlink":
+        path.symlink_to(outside)
+    elif kind == "broken-symlink":
+        path.symlink_to(tmp_path / "nowhere")
+    elif kind == "fifo":
+        os.mkfifo(path)
+    else:
+        path.mkdir()
+    before = _listing(importing)
+    with pytest.raises(OSError):
+        config.import_target(path)
+    assert _listing(importing) == before
+    assert outside.read_bytes() == b"outside" and not (tmp_path / "nowhere").exists()
+
+
+def test_a_target_that_became_a_symlink_is_refused(importing, opened, tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    path = importing / "axes.json"
+    target = config.import_target(path)
+    path.symlink_to(outside)
+    with pytest.raises(config.WriteRefused):
+        config.write_import_file(target, b"new")
+    assert path.is_symlink() and outside.read_bytes() == b"outside"
+    assert os.listdir(importing) == ["axes.json"]
+
+
+@pytest.mark.parametrize("kind", ["settings-symlink", "settings-file",
+                                  "config-symlink", "outside"])
+def test_a_folder_that_isnt_one_of_ours_is_refused(home, opened, tmp_path, kind):
+    """F2: CONFIG_DIR itself a symlink too."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    cfg = config.CONFIG_DIR
+    if kind == "config-symlink":
+        cfg.parent.mkdir(parents=True)
+        cfg.symlink_to(elsewhere)
+        (elsewhere / "settings").mkdir()
+        path = cfg / "settings" / "axes.json"
+    elif kind == "outside":
+        path = elsewhere / "axes.json"
+    else:
+        cfg.mkdir(parents=True)
+        if kind == "settings-symlink":
+            (cfg / "settings").symlink_to(elsewhere)
+        else:
+            (cfg / "settings").write_bytes(b"a file")
+        path = cfg / "settings" / "axes.json"
+    with pytest.raises(OSError):
+        config.import_target(path)
+    if kind != "outside":
+        with pytest.raises(OSError):
+            config.import_folder(path.parent)
+    assert sorted(p.name for p in elsewhere.rglob("*")) == (
+        ["settings"] if kind == "config-symlink" else [])
+
+
+@pytest.mark.parametrize("mask", [0o000, 0o022])
+def test_missing_folders_are_made_with_0700(home, opened, umask, mask):
+    """CONFIG_DIR and settings/ missing: each made in turn, then the file."""
+    umask(mask)
+    cfg = config.CONFIG_DIR
+    cfg.parent.mkdir(parents=True)
+    path = cfg / "settings" / "axes.json"
+    target = config.import_target(path)
+    assert target == config.ImportTarget(path, None, None, None)
+    with pytest.raises(config.WriteRefused):
+        config.write_import_file(target, b"{}")         # its folder isn't there
+    assert not cfg.exists()
+    top, settings = config.import_folder(cfg), config.import_folder(cfg / "settings")
+    assert top.parent is not None and top.seen is None
+    assert settings == config.FolderTarget(cfg / "settings", None, None)
+    with pytest.raises(config.WriteRefused):
+        config.make_import_folder(settings)             # the folder above is missing
+    made = config.make_import_folder(settings, config.make_import_folder(top))
+    config.write_import_file(target, b"{}", made)
+    assert path.read_bytes() == b"{}"
+    for folder in (cfg, cfg / "settings"):
+        assert stat.S_IMODE(os.lstat(folder).st_mode) == 0o700
+    assert stat.S_IMODE(os.lstat(path).st_mode) == 0o600
+
+
+def test_a_folder_there_now_is_not_made_again(importing, opened):
+    target = config.import_folder(config.CONFIG_DIR / "covers")
+    (config.CONFIG_DIR / "covers").mkdir()
+    os.chmod(config.CONFIG_DIR / "covers", 0o755)         # whatever the umask is
+    with pytest.raises(config.WriteRefused):
+        config.make_import_folder(target)
+    assert stat.S_IMODE(os.lstat(config.CONFIG_DIR / "covers").st_mode) == 0o755
+    with pytest.raises(config.WriteRefused):
+        config.make_import_folder(config.import_folder(config.CONFIG_DIR / "covers"))
+
+
+@pytest.mark.parametrize("change", ["file-changed", "file-appeared", "file-gone",
+                                    "folder-replaced"])
+def test_a_target_changed_since_it_was_checked_is_not_written(
+        importing, opened, change):
+    path = importing / "axes.json"
+    if change != "file-appeared":
+        path.write_bytes(b"old")
+    target = config.import_target(path)
+    if change == "file-changed":
+        path.write_bytes(b"someone else's")
+    elif change == "file-appeared":
+        path.write_bytes(b"someone else's")
+    elif change == "file-gone":
+        path.unlink()
+    else:
+        importing.rename(importing.with_name("settings.old"))
+        importing.mkdir()
+        path.write_bytes(b"old")
+    before = _listing(importing)
+    with pytest.raises(config.WriteRefused):
+        config.write_import_file(target, b"new")
+    assert _listing(importing) == before
+
+
+def test_a_change_right_before_the_replace_is_not_written_over(
+        importing, opened, monkeypatch):
+    """Checked again after the temporary file is written (here changed
+    while it is made durable): not replaced, our temporary file gone."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    real_fsync, replaced = os.fsync, []
+
+    def fsync(fd):
+        if not path.read_bytes().startswith(b"someone"):
+            path.write_bytes(b"someone else's, longer")
+        return real_fsync(fd)
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", lambda *a, **k: replaced.append(a))
+    with pytest.raises(config.WriteRefused):
+        config.write_import_file(target, b"new")
+    assert replaced == []
+    assert path.read_bytes() == b"someone else's, longer"
+    assert os.listdir(importing) == ["axes.json"]
+
+
+def _fails(*_args, **_kwargs):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize("call", ["write", "fchmod", "fsync", "replace"])
+def test_a_failure_before_the_replace_changes_nothing(importing, opened, monkeypatch,
+                                                      call):
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    before = _listing(importing)
+    monkeypatch.setattr(os, call, _fails)
+    with pytest.raises(config.WriteRefused) as refused:
+        config.write_import_file(target, b"new")
+    assert refused.value.errno == errno.ENOSPC
+    assert not isinstance(refused.value, config.WriteUnfinished)
+    monkeypatch.undo()
+    assert _listing(importing) == before                  # our temporary file gone
+
+
+def test_a_failure_after_the_replace_is_told_apart(importing, opened, monkeypatch):
+    """The folder's fsync() fails: the file holds the new data."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    real_fsync, calls = os.fsync, []
+
+    def fsync(fd):
+        calls.append(fd)
+        if len(calls) == 2:                         # the folder, after the replace
+            _fails()
+        return real_fsync(fd)
+    monkeypatch.setattr(os, "fsync", fsync)
+    with pytest.raises(config.WriteUnfinished) as unfinished:
+        config.write_import_file(target, b"new")
+    assert unfinished.value.errno == errno.ENOSPC
+    assert not isinstance(unfinished.value, config.WriteRefused)
+    assert path.read_bytes() == b"new"
+    assert os.listdir(importing) == ["axes.json"]
+
+
+def test_only_our_own_temporary_file_is_deleted(importing, opened, monkeypatch, caplog):
+    """Ours replaced by someone else's under its name before the replace
+    fails: that one stays."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    real_open = os.open
+
+    def replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        os.unlink(src, dir_fd=src_dir_fd)
+        fd = real_open(src, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                       0o600, dir_fd=src_dir_fd)
+        os.write(fd, b"someone else's")
+        os.close(fd)
+        _fails()
+    monkeypatch.setattr(os, "replace", replace)
+    with caplog.at_level("WARNING", logger="understeer.config"):
+        with pytest.raises(config.WriteRefused):
+            config.write_import_file(target, b"new")
+    others = [n for n in os.listdir(importing) if n != "axes.json"]
+    assert len(others) == 1 and others[0].startswith(".understeer-import-")
+    assert (importing / others[0]).read_bytes() == b"someone else's"
+    assert path.read_bytes() == b"old"
+    assert any(m.startswith("Not deleted") for m in caplog.messages)
+
+
+def test_what_isnt_a_target_or_data_is_refused_before_anything(importing, opened):
+    path = importing / "axes.json"
+    with pytest.raises(TypeError):
+        config.write_import_file(path, b"{}")
+    with pytest.raises(TypeError):
+        config.write_import_file(config.import_target(path), {"a": 1})
+    with pytest.raises(TypeError):
+        config.make_import_folder(importing)
+    assert os.listdir(importing) == []
+    assert not [p for p, flags in opened if flags & os.O_CREAT]
+    assert issubclass(config.WriteRefused, OSError)
+    assert issubclass(config.WriteUnfinished, OSError)
+    assert not issubclass(config.WriteRefused, config.WriteUnfinished)
+    assert not issubclass(config.WriteUnfinished, config.WriteRefused)
+
+
+# -- 10.5d.2b: reading what is copied; the temporary file checked again ---------
+def test_a_target_is_read_within_its_limit(importing):
+    path = importing / "axes.json"
+    path.write_bytes(b"0123456789")
+    target = config.import_target(path)
+    assert config.read_import_target(target, 10) == b"0123456789"     # at the limit
+    with pytest.raises(OSError) as refused:
+        config.read_import_target(target, 9)
+    assert refused.value.errno == errno.EFBIG
+    with pytest.raises(TypeError):
+        config.read_import_target(config.import_target(importing / "app.json"), 10)
+
+
+def test_the_limit_holds_for_what_is_read_not_what_stat_said(importing, monkeypatch):
+    """The file gives more than its size said: refused once one byte more
+    than the limit is read (os.read() here gives bytes of its own, never
+    the file's)."""
+    path = importing / "axes.json"
+    path.write_bytes(b"0123456789")
+    target = config.import_target(path)
+    asked = []
+
+    def more(fd, n):
+        asked.append(n)
+        return b"x" * n
+    monkeypatch.setattr(os, "read", more)
+    with pytest.raises(OSError) as refused:
+        config.read_import_target(target, 10)
+    assert refused.value.errno == errno.EFBIG
+    assert asked == [11]
+
+
+@pytest.mark.parametrize("change", ["while-read", "before", "symlink", "folder"])
+def test_a_target_changed_isnt_read_as_it_was(importing, tmp_path, monkeypatch, change):
+    path = importing / "axes.json"
+    path.write_bytes(b"{}")
+    target = config.import_target(path)
+    if change == "before":
+        path.write_bytes(b'{"a": 1}')
+    elif change == "symlink":
+        (tmp_path / "outside").write_bytes(b"outside")
+        path.unlink()
+        path.symlink_to(tmp_path / "outside")
+    elif change == "folder":
+        importing.rename(importing.with_name("settings.old"))
+        importing.mkdir()
+        path.write_bytes(b"{}")
+    else:
+        real = os.read
+
+        def growing(fd, n):
+            if path.read_bytes() == b"{}":
+                path.write_bytes(b'{"grown": true}')
+            return real(fd, n)
+        monkeypatch.setattr(os, "read", growing)
+    with pytest.raises(OSError):
+        config.read_import_target(target, 1000)
+
+
+def test_a_temporary_file_no_longer_ours_isnt_put_in_place(importing, opened, monkeypatch):
+    """Ours replaced by someone else's under its name after it was written:
+    not replaced with it, that one left, the target as it was."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    real_fsync, replaced = os.fsync, []
+
+    def fsync(fd):
+        for name in os.listdir(importing):
+            if name.startswith(".understeer-import-"):
+                (importing / name).unlink()
+                (importing / name).write_bytes(b"someone else's")
+        return real_fsync(fd)
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", lambda *a, **k: replaced.append(a))
+    with pytest.raises(config.WriteRefused, match="temporary file was replaced"):
+        config.write_import_file(target, b"new")
+    assert replaced == []
+    assert path.read_bytes() == b"old"
+    others = [n for n in os.listdir(importing) if n != "axes.json"]
+    assert len(others) == 1 and (importing / others[0]).read_bytes() == b"someone else's"
+
+
+# -- 10.5i.2: our temporary file told by its descriptor, open until the end -----
+class _OwnTemp:
+    """The temporary file of our own (made by os.open() with O_CREAT, its
+    name starting with prefix) watched through os.open(), os.close(),
+    os.stat(), os.replace(), os.link() and os.unlink(), each wrapping
+    what is there when made. events: (what, open) for each os.stat()
+    ("stat"), os.replace() ("replace"), os.link() ("link") and
+    os.unlink() ("unlink") of its name and each os.close() ("close") of
+    its descriptor; open: whether that was still open then (not closed,
+    fstat() of it the file made). lives: each descriptor os.open()
+    gave, one entry for each time its number is given ({"fd", "path",
+    "made": (device, inode) as opened, "closed": times closed}); live:
+    {number: entry} of those still open; problems: what doesn't fit
+    (_closing())."""
+
+    def __init__(self, monkeypatch, prefix):
+        self.prefix, self.events = prefix, []
+        self.lives, self.live, self.problems = [], {}, []
+        self.name = self.fd = self.made = None
+        self.closed = False
+        self._real = {n: getattr(os, n) for n in
+                      ("open", "close", "stat", "replace", "link", "unlink", "fstat")}
+        for n in ("open", "close", "stat", "replace", "link", "unlink"):
+            monkeypatch.setattr(os, n, getattr(self, "_" + n))
+
+    def is_open(self):
+        if self.fd is None or self.closed:
+            return False
+        try:
+            st = self._real["fstat"](self.fd)
+        except OSError:
+            return False
+        return (st.st_dev, st.st_ino) == self.made
+
+    def closed_once(self):
+        """At least one descriptor opened, none still open, each closed
+        exactly once, no problem seen."""
+        return (bool(self.lives) and not self.live and not self.problems
+                and all(life["closed"] == 1 for life in self.lives))
+
+    def _identity(self, fd):
+        st = self._real["fstat"](fd)
+        return st.st_dev, st.st_ino
+
+    def _note(self, what, name):
+        if self.name is not None and str(name) == self.name:
+            self.events.append((what, self.is_open()))
+
+    def _open(self, path, flags, mode=0o777, *, dir_fd=None):
+        fd = self._real["open"](path, flags, mode, dir_fd=dir_fd)
+        try:                            # the descriptor is given back in any case
+            self._opened(fd, path, flags)
+        except BaseException as e:
+            self.problems.append(("not watched when opened", fd, str(path), repr(e)))
+        return fd
+
+    def _opened(self, fd, path, flags):
+        try:
+            made = self._identity(fd)
+        except OSError as e:
+            made = None
+            self.problems.append(("no identity when opened", fd, str(path), repr(e)))
+        if fd in self.live:             # closed some other way, its number given again
+            self.problems.append(("opened while still open", fd, str(path)))
+        life = {"fd": fd, "path": str(path), "made": made, "closed": 0}
+        self.lives.append(life)
+        self.live[fd] = life
+        if fd == self.fd:
+            self.fd = None              # its number given again: no longer ours
+        if flags & os.O_CREAT and os.path.basename(str(path)).startswith(self.prefix):
+            self.name, self.fd, self.made = str(path), fd, made
+            self.closed = False
+
+    def _close(self, fd):
+        try:                            # closed in any case, as asked
+            self._closing(fd)
+        except BaseException as e:
+            self.problems.append(("not watched when closed", fd, repr(e)))
+        return self._real["close"](fd)
+
+    def _closing(self, fd):
+        """Book the close of fd, right before it is closed: to the one
+        opened under its number and still open if it is that file (device
+        and inode as opened), else a problem. A descriptor of something
+        not opened here (e.g. a pipe of subprocess) is no one's: not
+        booked. A number not open at all: closed twice (or never opened),
+        a problem. Not told apart: closed twice once the number was given
+        to something not opened here."""
+        if fd == self.fd:
+            self.events.append(("close", self.is_open()))
+            self.closed = True
+        try:
+            now = self._identity(fd)
+        except OSError:
+            now = None
+        life = self.live.pop(fd, None)
+        if life is None:
+            if now is None:
+                self.problems.append(("closed, not open", fd))
+            return
+        life["closed"] += 1
+        if now is None or now != life["made"]:
+            self.problems.append(("closed, not the file opened", fd, life["path"]))
+
+    def _stat(self, path, *args, **kwargs):
+        self._note("stat", path)
+        return self._real["stat"](path, *args, **kwargs)
+
+    def _replace(self, src, dst, **kwargs):
+        self._note("replace", src)
+        return self._real["replace"](src, dst, **kwargs)
+
+    def _link(self, src, dst, **kwargs):
+        self._note("link", src)
+        return self._real["link"](src, dst, **kwargs)
+
+    def _unlink(self, path, **kwargs):
+        self._note("unlink", path)
+        return self._real["unlink"](path, **kwargs)
+
+
+def _put_theirs(folder, prefix, real_open, real_unlink, real_close):
+    """Someone else's file put in place of ours (name starting with
+    prefix) in folder: ours deleted, a new one made under its name (as a
+    file number freed may be given again at once)."""
+    for name in os.listdir(folder):
+        if name.startswith(prefix):
+            real_unlink(folder / name)
+            fd = real_open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                           0o600)
+            os.write(fd, b"someone else's")
+            real_close(fd)
+
+
+def test_our_temporary_file_stays_open_until_it_is_put_in_place(importing, opened,
+                                                                 monkeypatch):
+    """Its descriptor open while its name is checked as ours and while it
+    is put in place, closed once after that; every descriptor once."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    temp = _OwnTemp(monkeypatch, ".understeer-import-")
+    config.write_import_file(target, b"new")
+    assert temp.events == [("stat", True), ("replace", True), ("close", True)]
+    assert temp.closed_once()
+    assert path.read_bytes() == b"new" and os.listdir(importing) == ["axes.json"]
+
+
+@pytest.mark.parametrize("call", ["write", "fchmod", "fsync", "replace"])
+def test_our_temporary_file_stays_open_until_it_is_deleted(importing, opened, monkeypatch,
+                                                           call):
+    """A failure before the replace: deleted, told as ours by its
+    descriptor still open; that closed once after, every one once."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    before = _listing(importing)
+    monkeypatch.setattr(os, call, _fails)
+    temp = _OwnTemp(monkeypatch, ".understeer-import-")
+    with pytest.raises(config.WriteRefused) as refused:
+        config.write_import_file(target, b"new")
+    assert refused.value.errno == errno.ENOSPC
+    checked = [("stat", True), ("replace", True)] if call == "replace" else []
+    assert temp.events == checked + [("stat", True), ("unlink", True), ("close", True)]
+    assert temp.closed_once()
+    monkeypatch.undo()
+    assert _listing(importing) == before
+
+
+@pytest.mark.parametrize("when", ["before-the-check", "at-the-replace"])
+def test_a_file_put_in_place_of_ours_is_neither_put_in_place_nor_deleted(
+        importing, opened, monkeypatch, caplog, when):
+    """Someone else's under the name of ours (right before the last check,
+    or right before the replace fails): not put in place, not deleted;
+    ours told by its descriptor, open all along."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    real = (os.open, os.unlink, os.close)
+    real_fsync, replaced = os.fsync, []
+
+    def fsync(fd):
+        if when == "before-the-check" and not replaced:
+            replaced.append(fd)
+            _put_theirs(importing, ".understeer-import-", *real)
+        return real_fsync(fd)
+
+    def replace(*_args, **_kwargs):
+        _put_theirs(importing, ".understeer-import-", *real)
+        _fails()
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace if when == "at-the-replace" else _fails)
+    temp = _OwnTemp(monkeypatch, ".understeer-import-")
+    with caplog.at_level("WARNING", logger="understeer.config"):
+        with pytest.raises(config.WriteRefused) as refused:
+            config.write_import_file(target, b"new")
+    if when == "before-the-check":
+        assert "temporary file was replaced" in str(refused.value)
+        assert temp.events == [("stat", True), ("stat", True), ("close", True)]
+    else:
+        assert temp.events == [("stat", True), ("replace", True), ("stat", True),
+                               ("close", True)]
+    assert temp.closed_once()
+    others = [n for n in os.listdir(importing) if n != "axes.json"]
+    assert len(others) == 1 and others[0].startswith(".understeer-import-")
+    assert (importing / others[0]).read_bytes() == b"someone else's"
+    assert path.read_bytes() == b"old"
+    assert any(m.startswith("Not deleted") for m in caplog.messages)
+
+
+@pytest.mark.parametrize("case", ["fstat-fails", "symlink", "gone"])
+def test_without_proof_of_our_own_nothing_is_deleted(importing, opened, tmp_path,
+                                                     monkeypatch, caplog, case):
+    """The replace fails, then ours can't be told (its descriptor's
+    fstat() fails), a symlink is there instead or nothing: nothing
+    deleted, why logged."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    real_fstat, failed = os.fstat, []
+
+    def replace(src, _dst, *, src_dir_fd=None, dst_dir_fd=None):
+        failed.append(src)
+        if case != "fstat-fails":
+            os.unlink(src, dir_fd=src_dir_fd)
+        if case == "symlink":
+            os.symlink(outside, src, dir_fd=src_dir_fd)
+        _fails()
+
+    def fstat(fd):
+        if failed and case == "fstat-fails":
+            raise OSError(errno.EIO, "test: can't be told")
+        return real_fstat(fd)
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "fstat", fstat)
+    with caplog.at_level("WARNING", logger="understeer.config"):
+        with pytest.raises(config.WriteRefused) as refused:
+            config.write_import_file(target, b"new")
+    assert refused.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert path.read_bytes() == b"old" and outside.read_bytes() == b"outside"
+    others = [n for n in os.listdir(importing) if n != "axes.json"]
+    if case == "gone":
+        assert others == [] and caplog.messages == []
+        return
+    [name] = others
+    assert name.startswith(".understeer-import-") and name == failed[0]
+    if case == "fstat-fails":
+        assert (importing / name).read_bytes() == b"new"        # ours, not told: left
+        assert any(m.startswith("Could not delete") for m in caplog.messages)
+    else:
+        assert os.readlink(importing / name) == str(outside)
+        assert any(m.startswith("Not deleted") for m in caplog.messages)
+
+
+@pytest.mark.parametrize("which", ["temporary", "folder"])
+def test_a_close_failing_after_the_replace_is_unfinished(importing, opened, monkeypatch,
+                                                         which):
+    """Closing the temporary file or the folder fails (closed even so) once
+    the file was put in place: WriteUnfinished, no WriteRefused; closing
+    never tried again."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    temp = _OwnTemp(monkeypatch, ".understeer-import-")
+    real_close, failed = os.close, []
+
+    def close(fd):
+        real_close(fd)
+        if (not failed and ("replace", True) in temp.events
+                and (fd == temp.fd) == (which == "temporary")):
+            failed.append(fd)
+            raise OSError(errno.EIO, "test: closing failed")
+    monkeypatch.setattr(os, "close", close)
+    with pytest.raises(config.WriteUnfinished) as unfinished:
+        config.write_import_file(target, b"new")
+    assert unfinished.value.errno == errno.EIO
+    assert not isinstance(unfinished.value, config.WriteRefused)
+    assert len(failed) == 1 and temp.closed_once()
+    assert temp.events == [("stat", True), ("replace", True), ("close", True)]
+    assert path.read_bytes() == b"new" and os.listdir(importing) == ["axes.json"]
+
+
+def test_a_close_failing_after_an_error_doesnt_hide_it(importing, opened, monkeypatch,
+                                                       caplog):
+    """The replace fails, then closing the temporary file and the folder
+    too (closed even so): WriteRefused of the replace, each closing
+    error logged, never tried again; ours deleted."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    before = _listing(importing)
+    failed = []
+
+    def replace(*_args, **_kwargs):
+        failed.append("replace")
+        _fails()
+    monkeypatch.setattr(os, "replace", replace)
+    temp = _OwnTemp(monkeypatch, ".understeer-import-")
+    real_close = os.close
+
+    def close(fd):
+        real_close(fd)
+        if failed:
+            failed.append(fd)
+            raise OSError(errno.EIO, "test: closing failed")
+    monkeypatch.setattr(os, "close", close)
+    with caplog.at_level("WARNING", logger="understeer.config"):
+        with pytest.raises(config.WriteRefused) as refused:
+            config.write_import_file(target, b"new")
+    assert refused.value.errno == errno.ENOSPC
+    assert len(failed) == 3 and temp.closed_once()              # temporary file, folder
+    assert sum(m.startswith("Could not close") for m in caplog.messages) == 2
+    monkeypatch.undo()
+    assert _listing(importing) == before
