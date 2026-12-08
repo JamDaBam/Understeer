@@ -256,7 +256,7 @@ msgid "Paddle Mode"
 msgstr ""
 
 #: understeer/settings.py:135
-msgid "Independent (CbP)"
+msgid "Clutch Bite Point (CbP)"
 msgstr ""
 
 #: understeer/settings.py:136

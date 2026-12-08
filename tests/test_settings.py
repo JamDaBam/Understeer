@@ -1,3 +1,5 @@
+import pathlib
+
 import pytest
 
 from understeer import i18n, settings
@@ -58,6 +60,41 @@ def test_format_value(english, attr_id, value, text):
 def test_format_value_translated(monkeypatch):
     monkeypatch.setattr(i18n, "_CATALOG", {"Peak": "Spitze"})
     assert format_value(SETTINGS_BY_ID["FFS"], 1) == "Spitze"
+
+
+# The paddle modes as hid-fanatecff numbers them and Fanatec names them
+# (CSL DD manual, 5.6.14): mode 1 is the clutch bite point, where both
+# paddles work in parallel, not independently.
+ACP_CHOICES = [(1, "Clutch Bite Point (CbP)"),
+               (2, "Clutch / Handbrake (CH)"),
+               (3, "Brake / Throttle (Bt)"),
+               (4, "Analogue Axes (AnA)")]
+
+
+def test_acp_choices():
+    """The values written stay 1 to 4, each with its mode."""
+    assert SETTINGS_BY_ID["ACP"]["choices"] == ACP_CHOICES
+
+
+@pytest.mark.parametrize("value, text", ACP_CHOICES)
+def test_format_value_acp(english, value, text):
+    assert format_value(SETTINGS_BY_ID["ACP"], value) == text
+
+
+def test_acp_mode_1_translations():
+    locale = pathlib.Path(__file__).resolve().parent.parent / "locale"
+    de = i18n.parse_po((locale / "de.po").read_text(encoding="utf-8"))
+    en = i18n.parse_po((locale / "en.po").read_text(encoding="utf-8"))
+    assert de["Clutch Bite Point (CbP)"] == "Kupplungsschleifpunkt (CbP)"
+    assert en["Clutch Bite Point (CbP)"] == "Clutch Bite Point (CbP)"
+    assert "Independent (CbP)" not in de and "Independent (CbP)" not in en
+
+
+def test_format_value_acp_german(monkeypatch):
+    locale = pathlib.Path(__file__).resolve().parent.parent / "locale"
+    monkeypatch.setattr(i18n, "_CATALOG", i18n.parse_po(
+        (locale / "de.po").read_text(encoding="utf-8")))
+    assert format_value(SETTINGS_BY_ID["ACP"], 1) == "Kupplungsschleifpunkt (CbP)"
 
 
 def test_advanced_groups_exist():
