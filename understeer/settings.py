@@ -132,7 +132,7 @@ SETTINGS = [
     dict(id="ACP", icon="view-dual-symbolic",
          page="pedals", group=N_("Analogue Paddles"),
          label=N_("Paddle Mode"), kind="choice",
-         choices=[(1, N_("Independent (CbP)")),
+         choices=[(1, N_("Clutch Bite Point (CbP)")),
                   (2, N_("Clutch / Handbrake (CH)")),
                   (3, N_("Brake / Throttle (Bt)")),
                   (4, N_("Analogue Axes (AnA)"))],
