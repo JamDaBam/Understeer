@@ -153,6 +153,13 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._toast_timer = 0
         self._toast_action = None   # what its button does
         self._live_timer = 0
+        # After an import that stopped partway (preferences.py): covers are
+        # downloaded by themselves only once the user asks for covers again
+        # (GamesPage.search_covers()), or after a restart
+        self._covers_held = False
+        # ... and the tray icon isn't known to be as set: closing the
+        # window then quits, never runs on hidden without it (_on_close())
+        self._tray_unsure = False
 
         self.model = None           # wheelbase model, e.g. "0EB7:0020"
         self.slot_names = {}        # slot number -> name chosen by the user
@@ -283,7 +290,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             GLib.source_remove(self._live_timer)
             self._flush_live()
 
-    def relocalize(self):
+    def relocalize(self, flush=True):
         """Show all text in the language chosen now, in the same window.
 
         Text is set when widgets are made, so the window content is built
@@ -292,8 +299,13 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         waiting for Apply, the shown values (without a wheelbase there is
         nothing to read them from again), the shown view and tab, the
         preferences window with its page, and the shown message.
+
+        flush False: a live change still waiting isn't written first (after
+        an import that stopped partway, which begins only with none
+        waiting: nothing is written for showing it).
         """
-        self.flush_live()
+        if flush:
+            self.flush_live()
         values = {a: r.get() for a, r in self.rows.items()}
         baselines = {a: r.baseline for a, r in self.rows.items()}
         pending = dict(self.pending)
@@ -342,7 +354,10 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
 
     def _on_close(self, window):
         app = self.get_application()
-        if not self._shut_down and app is not None and app.runs_in_background():
+        # Not with the tray icon not known to be shown (_tray_unsure): then
+        # closing quits, as without running in the background
+        if not self._shut_down and app is not None and not self._tray_unsure \
+                and app.runs_in_background():
             self.go_to_background()
             return True                     # keep running, without window
         if not self._shut_down and app is not None and self._unsaved_preset_changes():
@@ -1457,6 +1472,16 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if toast is self._toast and self._toast_action:
             self._toast_action()
 
+    def _drop_message_actions(self):
+        """The messages shown keep their text, without their buttons: what
+        those did belongs to what was shown before (e.g. the Undo of a
+        Games page made again)."""
+        self._toast_action = None
+        if self._toast is not None:
+            self._toast.set_button_label(None)
+        if self._prefs_toast is not None:
+            self._prefs_toast.set_button_label(None)
+
     def _on_toast_dismissed(self, toast):
         if self._toast is toast:
             self._toast = None
@@ -1905,7 +1930,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
     def _build_games_page(self):
         old = getattr(self, "games_page", None)
         if old is not None:
-            old.replaced = True     # its cover downloads end without saving
+            old.retire()            # nothing changes from it any more
         self.games_page = GamesPage(self)
         return self.games_page.widget
 

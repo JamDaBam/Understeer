@@ -14,8 +14,10 @@ import math
 import os
 import pathlib
 import re
+import secrets
 import stat
 import tempfile
+import typing
 
 from .names import one_line
 
@@ -108,22 +110,45 @@ def _settings_read(path, kind=dict):
         return UNUSABLE, None, "can't be read: it leads nowhere"   # e.g. a broken symlink
     except OSError as e:            # also not a regular file
         return UNUSABLE, None, f"can't be read: {e}"
+    data, why = _settings_parse(raw, kind)
+    if why is not None:
+        return UNUSABLE, None, why
+    return OK, data, None
+
+
+def _settings_parse(raw, kind=dict):
+    """(data, None): the data of kind (dict or list) the bytes of a
+    settings file hold; (None, why) if they can't be used: not UTF-8,
+    nested deeper than MAX_SETTINGS_DEPTH (refused before json.loads()
+    reads them), damaged (e.g. empty), or not of kind. Read leniently,
+    as ever (NaN, keys twice)."""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as e:
-        return UNUSABLE, None, f"can't be read: {e}"
+        return None, f"can't be read: {e}"
     # Not in the try below: refused before json.loads() is given the text
     if _nested_deeper(text, MAX_SETTINGS_DEPTH):
-        return UNUSABLE, None, "is nested too deeply"
+        return None, "is nested too deeply"
     try:
         data = json.loads(text)
     except RecursionError:
-        return UNUSABLE, None, "is nested too deeply"
+        return None, "is nested too deeply"
     except ValueError as e:         # also JSONDecodeError, e.g. an empty file
-        return UNUSABLE, None, f"is damaged: {e}"
+        return None, f"is damaged: {e}"
     if not isinstance(data, kind):
-        return UNUSABLE, None, "holds no list" if kind is list else "holds no object"
-    return OK, data, None
+        return None, "holds no list" if kind is list else "holds no object"
+    return data, None
+
+
+def parse_settings(raw, kind=dict, what="the settings file"):
+    """The data of kind (dict or list) in the bytes raw of a settings file
+    (e.g. one in an export), read as this computer's settings files are
+    read (_settings_parse()). Raises ValueError, with what (e.g. the
+    file's name) and why in its message."""
+    data, why = _settings_parse(raw, kind)
+    if why is not None:
+        raise ValueError(f"{what} {why}")
+    return data
 
 
 def _read_json(path):
@@ -262,15 +287,7 @@ def _write_settings(path, data, kind=dict, sort_keys=False, loaded=None,
     path = pathlib.Path(path)
     why = _refusal(path, kind, loaded)
     if why is None:
-        try:
-            text = json.dumps(data, indent=2, sort_keys=sort_keys)
-        except RecursionError:
-            why = "can't be written: nested too deeply"
-        except (ValueError, TypeError) as e:
-            why = f"can't be written: {e}"
-        else:
-            if _nested_deeper(text, MAX_SETTINGS_DEPTH):
-                why = "can't be written: nested too deeply"
+        text, why = _settings_text(data, sort_keys)
     error = None
     if why is None:
         try:
@@ -282,6 +299,453 @@ def _write_settings(path, data, kind=dict, sort_keys=False, loaded=None,
         return why
     _written(path)
     return None
+
+
+def _settings_text(data, sort_keys=False):
+    """(text, None): data as a settings file holds it; (None, why) if it
+    can't be written as JSON or would be nested deeper than
+    MAX_SETTINGS_DEPTH."""
+    try:
+        text = json.dumps(data, indent=2, sort_keys=sort_keys)
+    except RecursionError:
+        return None, "can't be written: nested too deeply"
+    except (ValueError, TypeError) as e:
+        return None, f"can't be written: {e}"
+    if _nested_deeper(text, MAX_SETTINGS_DEPTH):
+        return None, "can't be written: nested too deeply"
+    return text, None
+
+
+# -- settings written as planned (an import) ------------------------------------
+class SettingsPlan(typing.NamedTuple):
+    """What plan_settings() checked to be written to a settings file."""
+    path: pathlib.Path
+    kind: type          # dict or list
+    state: str          # MISSING or OK: as the file was read
+    seen: tuple         # _file_seen() of the file then
+    text: str           # what is to be written, checked
+
+
+def _holds_no(kind):
+    return "holds no list" if kind is list else "holds no object"
+
+
+def plan_settings(path, new, merge, kind=dict, sort_keys=False):
+    """Plan writing new (of kind, dict or list) into the settings file at
+    path, for a change of several files that is checked before anything
+    is written (an import): what merge(old, new) gives, old being what
+    the file holds now, None if it is missing. Checked: new is of kind
+    and could be written as a settings file (_settings_text()); the file
+    can be used or is missing (_settings_read(): one that can't be used is
+    never taken as missing) and stayed the same file (_file_seen()) while
+    it was read; what merge() gives is of kind and could be written.
+    Returns a SettingsPlan, else raises SettingsFileError. Writes nothing
+    and tells nobody (no refusal listener: the caller tells)."""
+    if kind not in (dict, list):
+        raise TypeError(f"kind: dict or list, not {kind!r}")
+    path = pathlib.Path(path)
+    name = path.name
+    if not isinstance(new, kind):
+        raise SettingsFileError(f"{name} to import {_holds_no(kind)}")
+    _text, why = _settings_text(new, sort_keys)
+    if why is not None:
+        raise SettingsFileError(f"{name} to import {why}")
+    seen = _file_seen(path)
+    state, old, why = _settings_read(path, kind)
+    if state == UNUSABLE:
+        raise SettingsFileError(f"{name} {why}, so it was left as it is")
+    if _file_seen(path) != seen:
+        raise SettingsFileError(
+            f"{name} changed while it was read, so it was left as it is")
+    merged = merge(old, new)
+    if not isinstance(merged, kind):
+        raise SettingsFileError(f"{name} {_holds_no(kind)} once merged")
+    text, why = _settings_text(merged, sort_keys)
+    if why is not None:
+        raise SettingsFileError(f"{name} {why}")
+    return SettingsPlan(path, kind, state, seen, text)
+
+
+def check_planned(plan):
+    """Raise SettingsFileError if plan (plan_settings()) can't be written
+    as the file is now: it isn't the file that was read (_file_seen()),
+    or writing it is refused with the state it was read in (_refusal(),
+    which reads it again: its identity is checked after that too). Writes
+    nothing and tells nobody. Guarantees nothing about later: no
+    compare-and-swap, the file can still change before it is written."""
+    if not isinstance(plan, SettingsPlan):
+        raise TypeError(f"plan: a SettingsPlan, not {plan!r}")
+    name = plan.path.name
+    changed = f"{name} changed since it was checked, so it was left as it is"
+    if _file_seen(plan.path) != plan.seen:
+        raise SettingsFileError(changed)
+    why = _refusal(plan.path, plan.kind, plan.state)
+    if why is not None:
+        raise SettingsFileError(f"{name} {why}")
+    if _file_seen(plan.path) != plan.seen:
+        raise SettingsFileError(changed)
+
+
+def write_planned(plan, target, folder=None):
+    """Write plan (plan_settings()) once check_planned() let it, through
+    write_import_file() to target (import_target() of plan.path; folder:
+    as there), and note it as written (_written()), also if it was
+    replaced but what followed failed. Raises SettingsFileError if
+    refused, WriteRefused if not written (nothing was changed either
+    way), WriteUnfinished if written but not made durable. Tells nobody:
+    the caller does. Not a transaction: the file can change between the
+    check and the write."""
+    if not isinstance(target, ImportTarget) or target.path != pathlib.Path(plan.path):
+        raise TypeError(f"no ImportTarget of {plan.path}: {target!r}")
+    check_planned(plan)
+    try:
+        write_import_file(target, plan.text, folder)
+    except WriteUnfinished:
+        _written(plan.path)
+        raise
+    _written(plan.path)
+
+
+# -- the import's own way of writing (backup.import_()) -------------------------
+# Only below CONFIG_DIR, each folder opened from it without following a
+# symlink (CONFIG_DIR itself none either; the folders above it are not
+# checked). A file is written to a temporary file of its own in the same
+# folder (O_EXCL: never one there already, so another *.part file is
+# neither opened nor changed nor deleted), made durable (fsync), then
+# put in place of the target, which must still be as it was checked:
+# missing or the same regular file, never a symlink or another kind of
+# file. Not a transaction and not safe from a race: a file changed right
+# between the last check and the replace isn't noticed, a change that
+# keeps all of the identity neither.
+IMPORT_TEMP_TRIES = 100     # names tried for a temporary file of its own
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_TEMP_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+class WriteRefused(OSError):
+    """Nothing was changed: the target (and its folder) is as it was; a
+    temporary file of its own is removed (or, if that fails, logged)."""
+
+
+class WriteUnfinished(OSError):
+    """The target was changed (replaced or the folder made), but what had
+    to follow failed (e.g. making it durable): it may hold the new data."""
+
+
+class ImportTarget(typing.NamedTuple):
+    """A file the import writes, as import_target() found it: path, the
+    identity of its folder ((device, inode); None if the folder is
+    missing) and of the file (_target_identity(); None if missing), and
+    the permission bits it has (None if missing)."""
+    path: pathlib.Path
+    folder: typing.Any
+    seen: typing.Any
+    mode: typing.Any
+
+
+class FolderTarget(typing.NamedTuple):
+    """A folder the import may make: path, the identity of the folder it
+    is in (None if that is missing) and of itself (None if missing)."""
+    path: pathlib.Path
+    parent: typing.Any
+    seen: typing.Any
+
+
+def _dir_identity(st):
+    return (st.st_dev, st.st_ino)
+
+
+def _target_identity(st):
+    """What identifies a regular file: (device, inode, size, change and
+    modification time)."""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _import_parts(folder):
+    """The names of folder below CONFIG_DIR (() for CONFIG_DIR itself).
+    Raises OSError for a folder not in it."""
+    root, folder = pathlib.Path(CONFIG_DIR), pathlib.Path(folder)
+    if folder == root:
+        return ()
+    if root not in folder.parents:
+        raise OSError(errno.EINVAL, "not in the Understeer folder", str(folder))
+    parts = folder.relative_to(root).parts
+    if any(part in (".", "..") for part in parts):
+        raise OSError(errno.EINVAL, "not a plain folder name", str(folder))
+    return parts
+
+
+def _open_import_folder(folder):
+    """A file descriptor of folder (CONFIG_DIR or below it), opened from
+    CONFIG_DIR one name after another, none through a symlink (OSError,
+    e.g. ELOOP or ENOTDIR); FileNotFoundError if one is missing."""
+    parts = _import_parts(folder)
+    fd = os.open(CONFIG_DIR, _DIR_FLAGS)
+    try:
+        for part in parts:
+            inner = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = inner
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _regular_or_missing(fd, name, path):
+    """os.stat() of name in the folder fd (not through a symlink); None
+    if nothing is there. Raises OSError for anything but a regular file
+    (a symlink, a folder, a FIFO, ...): such a target is never written."""
+    try:
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        raise OSError(errno.ELOOP, "a symbolic link, not written through", str(path))
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(errno.EINVAL, "not a regular file", str(path))
+    return st
+
+
+def import_target(path):
+    """The ImportTarget of the file at path (below CONFIG_DIR) as it is
+    now, for write_import_file(). Its folder or the file may be missing.
+    Raises OSError if it can't be written so: a symlink (also on the way
+    from CONFIG_DIR) or no regular file, a folder that can't be opened,
+    or a path not below CONFIG_DIR. Changes nothing."""
+    path = pathlib.Path(path)
+    try:
+        fd = _open_import_folder(path.parent)
+    except FileNotFoundError:
+        return ImportTarget(path, None, None, None)
+    try:
+        folder = _dir_identity(os.fstat(fd))
+        st = _regular_or_missing(fd, path.name, path)
+    finally:
+        os.close(fd)
+    if st is None:
+        return ImportTarget(path, folder, None, None)
+    return ImportTarget(path, folder, _target_identity(st), stat.S_IMODE(st.st_mode))
+
+
+def _open_parent(path):
+    """A file descriptor of the folder path is in: for CONFIG_DIR the
+    folder above it (opened as it is: those above aren't checked)."""
+    path = pathlib.Path(path)
+    if path == pathlib.Path(CONFIG_DIR):
+        return os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    return _open_import_folder(path.parent)
+
+
+def import_folder(path):
+    """The FolderTarget of the folder at path (CONFIG_DIR or below it) as
+    it is now, for make_import_folder(). Raises OSError as
+    import_target() does, also for something there that is no folder."""
+    path = pathlib.Path(path)
+    _import_parts(path)
+    try:
+        fd = _open_parent(path)
+    except FileNotFoundError:
+        return FolderTarget(path, None, None)
+    try:
+        parent = _dir_identity(os.fstat(fd))
+        try:
+            st = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return FolderTarget(path, parent, None)
+    finally:
+        os.close(fd)
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(errno.ENOTDIR, "not a folder (or a symbolic link)", str(path))
+    return FolderTarget(path, parent, _dir_identity(st))
+
+
+def make_import_folder(target, parent=None):
+    """Make the folder of target (import_folder(), found missing) with
+    0700, in the folder it was found in (or, if that was missing too, the
+    one of identity parent, as make_import_folder() returned it). Returns
+    its identity. Raises WriteRefused if nothing was made (the folder
+    above changed, or the folder is there now), WriteUnfinished if it was
+    made but making it durable or 0700 failed."""
+    if not isinstance(target, FolderTarget):
+        raise TypeError(f"no FolderTarget: {target!r}")
+    if target.seen is not None:
+        raise WriteRefused(errno.EEXIST, "is there already", str(target.path))
+    expected = target.parent if target.parent is not None else parent
+    if expected is None:
+        raise WriteRefused(errno.ENOENT, "the folder it is in is missing", str(target.path))
+    try:
+        fd = _open_parent(target.path)
+    except OSError as e:
+        raise WriteRefused(e.errno, f"can't be made: {e}", str(target.path)) from e
+    try:
+        if _dir_identity(os.fstat(fd)) != expected:
+            raise WriteRefused(errno.ESTALE, "the folder it is in changed",
+                               str(target.path))
+        try:
+            os.mkdir(target.path.name, 0o700, dir_fd=fd)
+        except OSError as e:
+            raise WriteRefused(e.errno, f"can't be made: {e}", str(target.path)) from e
+        try:
+            made = os.open(target.path.name, _DIR_FLAGS, dir_fd=fd)
+            try:
+                os.fchmod(made, 0o700)      # whatever the umask took away
+                identity = _dir_identity(os.fstat(made))
+                os.fsync(made)
+            finally:
+                os.close(made)
+            os.fsync(fd)
+        except OSError as e:
+            raise WriteUnfinished(e.errno, f"made, but then: {e}", str(target.path)) from e
+    finally:
+        os.close(fd)
+    return identity
+
+
+def _import_temp_name():
+    return f".understeer-import-{secrets.token_hex(8)}.part"
+
+
+def _own_temp(fd, path):
+    """(name, file descriptor, os.fstat()) of a new temporary file of our
+    own (0600) in the folder fd: O_EXCL, so a name taken (by anything,
+    also a symlink or FIFO) is never opened, only another one tried."""
+    for _ in range(IMPORT_TEMP_TRIES):
+        name = _import_temp_name()
+        try:
+            temp = os.open(name, _TEMP_FLAGS, 0o600, dir_fd=fd)
+        except FileExistsError:
+            continue
+        try:
+            return name, temp, os.fstat(temp)
+        except BaseException:
+            os.close(temp)
+            _remove_own(fd, name, None)
+            raise
+    raise OSError(errno.EEXIST, "no free name for a temporary file", str(path.parent))
+
+
+def _remove_own(fd, name, own):
+    """Delete the temporary file name in the folder fd if it is still our
+    own (own: its os.fstat()); anything else there is left. Never raises:
+    one that can't be deleted is logged."""
+    try:
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if own is None or (st.st_dev, st.st_ino) != (own.st_dev, own.st_ino):
+            log.warning("Not deleted (not the file made here): %s", name)
+            return
+        os.unlink(name, dir_fd=fd)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log.warning("Could not delete %s: %s", name, e)
+
+
+def _write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def write_import_file(target, data, folder=None):
+    """Write data (bytes or text) to the file of target (import_target()),
+    for an import: only if its folder and the file are still as target
+    found them (folder: the identity make_import_folder() returned, for a
+    folder that was missing), checked again right before the replace.
+    Written whole to a temporary file of its own, with the permission
+    bits the file had (no setuid, setgid or sticky bit) or 0600 for a new
+    one, fsync()ed, put in place, then the folder fsync()ed.
+
+    Raises WriteRefused if the file wasn't changed, WriteUnfinished if it
+    was replaced but making that durable failed (both OSError). Nothing
+    is undone; no other file is opened, changed or deleted."""
+    if not isinstance(target, ImportTarget):
+        raise TypeError(f"no ImportTarget: {target!r}")
+    path = target.path
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    if not isinstance(data, (bytes, bytearray)):
+        raise TypeError(f"neither bytes nor text: {type(data).__name__}")
+    expected = target.folder if target.folder is not None else folder
+    if expected is None:
+        raise WriteRefused(errno.ENOENT, "its folder is missing", str(path))
+    try:
+        fd = _open_import_folder(path.parent)
+    except OSError as e:
+        raise WriteRefused(e.errno, f"not written: {e}", str(path)) from e
+    try:
+        try:
+            if _dir_identity(os.fstat(fd)) != expected:
+                raise OSError(errno.ESTALE, "its folder changed since it was checked")
+            st = _regular_or_missing(fd, path.name, path)
+            if (None if st is None else _target_identity(st)) != target.seen:
+                raise OSError(errno.ESTALE, "changed since it was checked")
+            name, temp, own = _own_temp(fd, path)
+        except OSError as e:
+            raise WriteRefused(e.errno, f"not written: {e}", str(path)) from e
+        try:
+            try:
+                _write_all(temp, data)
+                os.fchmod(temp, 0o600 if target.mode is None
+                          else target.mode & 0o777)
+                os.fsync(temp)
+            finally:
+                os.close(temp)
+            # Once more right before the replace, and that the temporary
+            # file is still our own
+            st = _regular_or_missing(fd, path.name, path)
+            if (None if st is None else _target_identity(st)) != target.seen:
+                raise OSError(errno.ESTALE, "changed since it was checked")
+            mine = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if (mine.st_dev, mine.st_ino) != (own.st_dev, own.st_ino):
+                raise OSError(errno.ESTALE, "its temporary file was replaced")
+            os.replace(name, path.name, src_dir_fd=fd, dst_dir_fd=fd)
+        except OSError as e:
+            _remove_own(fd, name, own)
+            raise WriteRefused(e.errno, f"not written: {e}", str(path)) from e
+        try:
+            os.fsync(fd)
+        except OSError as e:
+            raise WriteUnfinished(e.errno, f"written, but then: {e}", str(path)) from e
+    finally:
+        os.close(fd)
+
+
+def read_import_target(target, limit):
+    """The bytes of the file of target (import_target(), there), read
+    through its folder without following a symlink and without blocking,
+    at most limit bytes: one more raises OSError (EFBIG), as does a file
+    or folder no longer as target found them, also once read. Changes
+    nothing."""
+    if not isinstance(target, ImportTarget) or target.seen is None:
+        raise TypeError(f"no ImportTarget of a file there: {target!r}")
+    path = target.path
+    fd = _open_import_folder(path.parent)
+    try:
+        if _dir_identity(os.fstat(fd)) != target.folder:
+            raise OSError(errno.ESTALE, "its folder changed since it was checked", str(path))
+        f = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                    dir_fd=fd)
+    finally:
+        os.close(fd)
+    try:
+        st = os.fstat(f)
+        if not stat.S_ISREG(st.st_mode) or _target_identity(st) != target.seen:
+            raise OSError(errno.ESTALE, "changed since it was checked", str(path))
+        chunks, size = [], 0
+        while True:
+            chunk = os.read(f, min(1 << 16, limit + 1 - size))
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > limit:
+                raise OSError(errno.EFBIG, "too large to make a safety copy of", str(path))
+            chunks.append(chunk)
+        if _target_identity(os.fstat(f)) != target.seen:
+            raise OSError(errno.ESTALE, "changed while it was read", str(path))
+        return b"".join(chunks)
+    finally:
+        os.close(f)
 
 
 def migrate_config():
@@ -722,18 +1186,39 @@ def read_preset(path):
     before json.loads() reads it, the same on every Python. Otherwise
     read as leniently as ever, not as parse_preset() reads."""
     path = pathlib.Path(path)
-    text = path.read_text(encoding="utf-8")
+    data = _lenient_preset(path.read_text(encoding="utf-8"), path.name)
+    name = data.get("name")
+    return (name if isinstance(name, str) else path.stem), data.get("values", {})
+
+
+def _lenient_preset(text, what):
+    """The dict of a preset from its text, read as read_preset() reads it:
+    leniently (NaN, keys twice), but nested no deeper than
+    MAX_PRESET_DEPTH (refused before json.loads() reads it) and an object
+    whose "values", if there, is an object. Raises ValueError (also
+    json.loads()' own), with what in the message of its own."""
     # Not in the try below: refused before json.loads() is given the text
     if _nested_deeper(text, MAX_PRESET_DEPTH):
-        raise ValueError(f"{path.name} is nested too deeply to be a preset")
+        raise ValueError(f"{what} is nested too deeply to be a preset")
     try:
         data = json.loads(text)
     except RecursionError:
-        raise ValueError(f"{path.name} is nested too deeply to be a preset") from None
+        raise ValueError(f"{what} is nested too deeply to be a preset") from None
     if not isinstance(data, dict) or not isinstance(data.get("values", {}), dict):
-        raise ValueError(f"{path.name} holds no preset")
-    name = data.get("name")
-    return (name if isinstance(name, str) else path.stem), data.get("values", {})
+        raise ValueError(f"{what} holds no preset")
+    return data
+
+
+def check_preset(raw, what="the preset file"):
+    """The dict of a preset from its bytes (e.g. one in an export), read
+    as read_preset() reads a preset file (_lenient_preset()), not as
+    strictly as parse_preset(). Raises ValueError: not UTF-8, damaged,
+    nested too deeply, or no preset."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{what} can't be read as a preset: {e}") from None
+    return _lenient_preset(text, what)
 
 
 def write_preset(path, name, values, folder=KEEP):

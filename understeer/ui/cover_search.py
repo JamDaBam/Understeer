@@ -1,6 +1,8 @@
 """Choosing a game's cover from SteamGridDB: game first, then the picture."""
 import logging
+import os
 import pathlib
+import stat
 import threading
 
 from gi.repository import Adw, Gdk, GLib, Gtk
@@ -48,37 +50,119 @@ def open_key_page(parent):
     Gtk.UriLauncher.new(steamgriddb.KEY_URL).launch(parent, None, None)
 
 
+def own_file(path):
+    """(path, what identifies it) of the file a download just made, in
+    the thread that made it: (device, inode) of the regular file there
+    now, None if none is seen. remove_own() takes away only that file."""
+    path = pathlib.Path(path)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return path, None
+    return path, (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
+
+
+def remove_own(path, made):
+    """Take away the file a download made (made: what own_file() saw of
+    it), only if it is still that very file; any other file there under
+    its name (e.g. one of another download) is kept, and why is logged,
+    by its name only. Not safe from a race: a file put there right
+    between the check and the removal isn't noticed."""
+    path = pathlib.Path(path)
+    if made is None:
+        log.warning("Downloaded file %s kept: it wasn't seen as made", path.name)
+        return
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        log.warning("Downloaded file %s kept: %s", path.name, e.strerror)
+        return
+    if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != made:
+        log.warning("Downloaded file %s kept: it isn't the one this download "
+                    "made", path.name)
+        return
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log.warning("Downloaded file %s kept: %s", path.name, e.strerror)
+
+
+# What KeyRow._save() did with what was typed
+NOTHING = "nothing"     # nothing typed to save, or that very key is saved already
+SAVED = "saved"
+FAILED = "failed"       # not written (told by config), or refused before as typed
+CONFLICT = "conflict"   # the saved key changed elsewhere: kept, shown again
+
+
 class KeyRow:
     """Entry row for the SteamGridDB API key, without an apply button.
 
-    What is entered counts at once: it is saved shortly after typing
+    What the user types counts at once: it is saved shortly after typing
     stops, on Enter, and when flush() is called (e.g. as its dialog
     closes). Then SteamGridDB is asked whether it takes the key; a refused
     key stays saved, but the row turns red and notify() says why.
+
+    Only what the user typed is ever saved (_save()): a row showing the
+    key as it was read (show_saved(), also typed back to it) saves
+    nothing, even if the saved key changed since. Typed while the saved
+    key changed elsewhere, nothing is saved over it: it is shown again
+    and told (a conflict). A key that couldn't be saved isn't tried again
+    by itself, only once typed again. A row that is replaced (settle())
+    or whose owner no longer counts (live) saves nothing more, asks
+    SteamGridDB nothing and tells nothing. No key is logged.
     """
     DELAY_MS = 800
 
-    def __init__(self, notify, accepted=None):
+    def __init__(self, notify, accepted=None, live=None):
         """notify(text) shows a message; accepted() runs after SteamGridDB
-        took a newly saved key."""
+        took a newly saved key; live(), if given, whether the row still
+        counts (e.g. not once the Games page of its dialog was replaced)."""
         self.notify = notify
         self.accepted = accepted
+        self.live = live
         self.row = Adw.PasswordEntryRow(title=_("SteamGridDB API Key"))
         self._timer = 0
         self._check_id = 0          # ignores answers about an older key
         self._loading = False
+        self._shown = ""            # the saved key as shown, what typing starts from
+        self._edited = False        # the user typed something else than _shown
         self._unsaved = None        # a key that couldn't be saved, as typed
+        self._retired = False       # replaced (settle()): nothing more of it
         self.show_saved()
         self.row.connect("changed", self._changed)
         self.row.connect("entry-activated", lambda r: self.flush())
 
     def show_saved(self):
-        """Show the saved key, e.g. after the other key row saved one."""
+        """Show the saved key, read now, as what typing starts from: what
+        was typed is dropped (its timer stopped, a refusal of it
+        forgotten). Shown so, not typed: nothing is saved for it."""
         self._stop_timer()
         self._loading = True
-        self.row.set_text(saved_key())
+        self._shown = saved_key()
+        self.row.set_text(self._shown)
         self._loading = False
+        self._edited = False
+        self._unsaved = None
         self.row.remove_css_class("error")
+
+    def saved_elsewhere(self):
+        """The saved key changed elsewhere (e.g. the cover search saved
+        one): shown, unless something typed here waits or wasn't saved;
+        that stays, and saving it finds the change (a conflict)."""
+        if not self._edited:
+            self.show_saved()
+
+    def _dead(self, what):
+        """Whether the row no longer counts (settle(), or live() false):
+        then what was asked isn't done, only logged."""
+        dead = self._retired or (self.live is not None and not self.live())
+        if dead:
+            log.info("Not done from a SteamGridDB API key row replaced: %s", what)
+        return dead
 
     def _stop_timer(self):
         if self._timer:
@@ -86,36 +170,77 @@ class KeyRow:
             self._timer = 0
 
     def _changed(self, _row):
-        if self._loading:
+        if self._loading or self._retired:
             return
         self._unsaved = None
         self.row.remove_css_class("error")
         self._stop_timer()
-        self._timer = GLib.timeout_add(self.DELAY_MS, self._timeout)
+        # Typed back to what is shown: nothing to save (whatever is saved now)
+        self._edited = self.row.get_text().strip() != self._shown
+        if self._edited:
+            self._timer = GLib.timeout_add(self.DELAY_MS, self._timeout)
 
     def _timeout(self):
         self._timer = 0
         self.flush()
         return False
 
-    def flush(self):
-        """Save the entered key now, if it differs from the saved one. If
-        it can't be saved (told by config.set_setting()), the row is
-        marked and nothing is checked or said to be saved; typing again
-        tries again."""
-        self._stop_timer()
+    def _save(self, automatic, tell):
+        """Save what the user typed, if anything (_edited); one of
+        NOTHING, SAVED, FAILED, CONFLICT. Checked in this order: app.json
+        that can't be used (config.settings_writable(), told by config as
+        any refusal of such a write) is FAILED, never taken for a saved
+        empty key; the very key saved already is NOTHING; a saved key
+        other than the one shown when typing began is CONFLICT: nothing
+        written, the saved key shown again (show_saved()), told if tell.
+        Not written: FAILED, the row marked. A key refused before as typed
+        is FAILED without trying again. No compare-and-swap: a change of
+        app.json right between the check and the write isn't seen."""
+        if not self._edited:
+            return NOTHING
         key = self.row.get_text().strip()
-        if key == saved_key():
-            self.row.remove_css_class("error")
-            return
         if key == self._unsaved:
-            return              # refused as typed: not tried again by itself
-        self._check_id += 1
-        if not config.set_setting(KEY_SETTING, key or None):
-            self.row.add_css_class("error")
-            self._unsaved = key
+            return FAILED           # refused as typed: not tried again by itself
+        self._check_id += 1         # an answer about a key before is ignored
+        if not config.settings_writable(automatic):
+            return self._not_saved(key)
+        saved = saved_key()
+        if saved == key:
+            self._saved(key)
+            return NOTHING
+        if saved != self._shown:
+            log.warning("SteamGridDB API key not saved: %s changed meanwhile",
+                        config.APP_SETTINGS_FILE.name)
+            self.show_saved()
+            if tell:
+                self.notify(_("Not saved: {file} changed meanwhile and was read "
+                              "again. Please make the change again.").format(
+                                  file=config.APP_SETTINGS_FILE.name))
+            return CONFLICT
+        if not config.set_setting(KEY_SETTING, key or None, automatic=automatic):
+            return self._not_saved(key)
+        self._saved(key)
+        return SAVED
+
+    def _saved(self, key):
+        self._shown, self._edited, self._unsaved = key, False, None
+        self.row.remove_css_class("error")
+
+    def _not_saved(self, key):
+        self.row.add_css_class("error")
+        self._unsaved = key
+        return FAILED
+
+    def flush(self):
+        """Save what was typed now (_save()), then ask SteamGridDB whether
+        it takes it. Not saved (FAILED, CONFLICT) or nothing typed:
+        nothing is checked or said to be saved; typing again tries again."""
+        self._stop_timer()
+        if self._dead("save the key"):
             return
-        self._unsaved = None
+        if self._save(automatic=False, tell=True) != SAVED:
+            return
+        key = self._shown
         if not key:
             log.info("SteamGridDB API key removed")
             self.notify(_("SteamGridDB API key removed"))
@@ -126,6 +251,8 @@ class KeyRow:
         def done(error):
             if check_id != self._check_id:
                 return                  # changed again in the meantime
+            if self._dead("tell what SteamGridDB answered about the key"):
+                return
             if error is None:
                 self.notify(_("SteamGridDB API key saved"))
                 if self.accepted:
@@ -136,6 +263,43 @@ class KeyRow:
                 self.row.add_css_class("error")
             self.notify(error_text(error))
         check_key(key, done)
+
+    def settle(self):
+        """For a row that is replaced (its page made again): what was
+        typed and still waits for its timer is saved now (_save(), with a
+        refusal told by config and a conflict told as by flush()), but
+        SteamGridDB isn't asked, accepted() isn't called and a saved key
+        isn't told. Then the row no longer counts: nothing more of it
+        (_dead()), also no answer about a key asked before. Nothing saved
+        if no timer waits (e.g. it was stopped by save_for_import())."""
+        if self._retired:
+            return
+        if self._timer:
+            self._stop_timer()
+            if self._save(automatic=False, tell=True) == SAVED:
+                log.info("SteamGridDB API key %s as its row was replaced",
+                         "saved" if self._shown else "removed")
+        self._retired = True
+
+    def save_for_import(self):
+        """Before an import that must not begin without it: save what was
+        typed and not saved yet, once (_save()), whether nothing typed is
+        left unsaved. True if nothing was typed (the row is left as it
+        is, also if the saved key changed since) or it is saved now. False,
+        and the import isn't begun: a key that couldn't be saved before
+        and is still as typed (not tried again), app.json that can't be
+        used, writing failed, or a conflict (the saved key changed since,
+        shown again). Unlike flush(), SteamGridDB isn't asked, accepted()
+        isn't called and nothing is told: a refusal is only logged (as an
+        automatic write: the import tells it)."""
+        self._stop_timer()
+        if self._dead("save the key before an import"):
+            return True
+        result = self._save(automatic=True, tell=False)
+        if result == SAVED:
+            log.info("SteamGridDB API key %s before an import",
+                     "saved" if self._shown else "removed")
+        return result in (NOTHING, SAVED)
 
 
 class CoverSearch:
@@ -229,7 +393,9 @@ class CoverSearch:
                 self.key_row = None
                 self.nav.replace([self._search_page()])
 
-        self.key_row = KeyRow(notify, accepted)
+        # Not once its Games page was replaced: nothing saved, checked or
+        # told from the row of a dialog left open
+        self.key_row = KeyRow(notify, accepted, live=lambda: not self.page.retired)
         self.key_row.row.connect("changed", lambda r: problem.set_visible(False))
         group = Adw.PreferencesGroup()
         group.add(self.key_row.row)
@@ -376,6 +542,11 @@ class CoverSearch:
         return button
 
     def _choose(self, cover, stack, found):
+        if self.page.retired:   # no download for a Games page replaced
+            log.info("Cover not downloaded: the Games page of the cover "
+                     "search was replaced")
+            self.dialog.close()
+            return
         stack.set_visible_child_name("busy")
         suffix = pathlib.PurePosixPath(cover["url"]).suffix.lower() or ".img"
         tmp = config.COVER_DIR / f"steamgriddb-download{suffix}"
@@ -391,11 +562,9 @@ class CoverSearch:
                 self.page.window._notify(error_text(error))
                 return
             # With its id it finds it again by itself; kept only if saved
+            path, made = path
             ok = self.page.set_cover(game, str(path), steamgriddb=found["id"])
-            try:
-                path.unlink()
-            except OSError:
-                pass
+            remove_own(path, made)
             if ok:
                 log.info("SteamGridDB cover %s chosen for %s", cover["url"],
                          game["name"])
@@ -404,4 +573,4 @@ class CoverSearch:
             else:
                 stack.set_visible_child_name("covers")
 
-        in_thread(lambda: steamgriddb.download(cover["url"], tmp), done)
+        in_thread(lambda: own_file(steamgriddb.download(cover["url"], tmp)), done)

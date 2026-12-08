@@ -10,6 +10,7 @@ and the guard of isolation.py refuses and counts anything else. Every
 uncaught exception, every ERROR log line, every failed check and every
 guard violation counts as a failure; the exit code is their number.
 """
+import errno
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ import sys
 import threading
 import time
 import traceback
+import zipfile
 import zlib
 
 scratch = pathlib.Path(sys.argv[1])
@@ -43,6 +45,12 @@ if _not_isolated:
 _homes = isolation.protected_homes()
 guard = isolation.Guard(writable=[scratch], readable=[ROOT],
                         denied=_homes).install()
+# The error gate right after it, before anything of Understeer is imported
+# too: every ERROR record of the app counts, from the start on (see
+# smoke_errors.py and STEP_ERRORS below).
+import smoke_errors  # noqa: E402  (tests/, as isolation)
+
+error_gate = smoke_errors.ErrorGate().install()
 
 # A fake wheelbase: one sysfs folder with every setting as a plain file.
 dev = scratch / "sysfs" / "ftec_tuning" / "0003:0EB7:0020.0005"
@@ -155,6 +163,40 @@ from understeer.ui import window as window_module  # noqa: E402
 from understeer.ui.report_dialog import ReportDialog  # noqa: E402
 from understeer import report as report_module  # noqa: E402
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+from understeer.ui import tasks as _tasks  # noqa: E402
+
+# Work started for later stays with the scenario that started it (K3 of the
+# error gate): the threads of tasks.in_thread() (the only threads the app
+# starts) and what is put on the main loop (GLib.idle_add, timeout_add,
+# timeout_add_seconds), bound when started. An ERROR it logs after its
+# scenario ended counts as a failure, never for another. The fd watch of
+# inputs.py (GLib.unix_fd_add_full) isn't bound: it is never made here, as
+# find_input_devices() finds nothing (above).
+
+
+class _BoundThreading:
+    """threading for tasks.py: its threads' targets bound."""
+
+    @staticmethod
+    def Thread(*args, target=None, **kwargs):
+        if target is not None:
+            target = error_gate.bind(target)
+        return threading.Thread(*args, target=target, **kwargs)
+
+
+def _bound_schedule(real, at):
+    """real (a GLib function), its callback (argument at) bound."""
+    def schedule(*args, **kwargs):
+        args = list(args)
+        args[at] = error_gate.bind(args[at])
+        return real(*args, **kwargs)
+    return schedule
+
+
+_tasks.threading = _BoundThreading
+GLib.idle_add = _bound_schedule(GLib.idle_add, 0)
+GLib.timeout_add = _bound_schedule(GLib.timeout_add, 1)
+GLib.timeout_add_seconds = _bound_schedule(GLib.timeout_add_seconds, 1)
 
 
 # Without portals GIO would start a real browser or file manager, out of
@@ -175,65 +217,124 @@ failures, steps_done = [], []
 started = []            # set once the steps began
 finished = []           # set once every step ran
 STEP_MS = 300
+PROBE_STEP = "error gate probe"        # K5, see error_gate_probe()
 
 
-EXPECTED_ERRORS = {"Could not save: Disk full",    # shown on purpose below
-                   "Could not save preset: Disk full",
-                   "Could not load preset: Broken.json holds no preset",
-                   # JSON-3: presets nested too deeply, shown on purpose
-                   "Could not load preset: Deep Smoke.json is nested too deeply "
-                   "to be a preset",
-                   "Could not load preset: Deep Game.json is nested too deeply "
-                   "to be a preset",
-                   # R5-12b: saving stopped on purpose
-                   "Could not save preset: The settings or the preset file have "
-                   "changed since saving was started. Nothing was saved. Please "
-                   "review them and try again.",
-                   "Could not load preset: C3 Renamed.json holds no preset",
-                   "Could not delete preset: Disk full",
-                   # "rename preset" and R5-14: renaming stopped on purpose
-                   "Name Already Used: Another preset is already called "
-                   "“Rename Taken”.",
-                   "Could not rename preset: The preset file or the list of games "
-                   "changed while renaming. Please review them and try again.",
-                   "Could not rename preset: The preset could not be renamed "
-                   "completely: test: stopped\n\nThe preset file of “C3 U1 G” is "
-                   "kept unchanged.\n\nNo game assignments were changed by this "
-                   "operation.\n\nPlease review your presets and game assignments "
-                   "before trying again.",
-                   "Could not rename preset: The preset could not be renamed: "
-                   "test: stopped\n\nWhat was changed for it was undone.",
-                   "Could not rename preset: The preset could not be renamed "
-                   "completely. Some files or game assignments may have changed. "
-                   "Please review your presets and game assignments before trying "
-                   "again.\n\nThe preset file of “C3 U1 G” is kept unchanged.\n\nNo "
-                   "game assignments were changed by this operation.",
-                   "Could not rename preset: The list of games can't be read, so the "
-                   "games that use this preset can't be updated. Nothing was "
-                   "renamed.\n\ntest: unreadable",
-                   "Could not rename preset: The preset could not be renamed "
-                   "completely. Some files or game assignments may have changed. "
-                   "Please review your presets and game assignments before trying "
-                   "again.\n\nThe preset file of “C3 U1 G” is kept unchanged.",
-                   "Could not rename preset: The preset could not be renamed "
-                   "completely: test: stopped\n\nA preset file for “C3 U1 H2” was "
-                   "made and is kept.\n\nThe preset file of “C3 U1 H” is kept "
-                   "unchanged.\n\nGames that used “C3 U1 H” now use “C3 U1 H2”."
-                   "\n\nPlease review your presets and game assignments before "
-                   "trying again.",
-                   # "preset results" makes PresetApply fail on purpose
-                   "What became of the values of a preset can't be told"}
+# The ERROR records steps cause on purpose: per step (by its name), the
+# exact text and how many times; judged when the step ends (smoke_errors.py).
+# Those of a text that holds a path or an error made at run time are
+# expected in their step itself (expect_error()), made from what it knows.
+STEP_ERRORS = {
+    # JSON-3: presets nested too deeply, shown on purpose
+    "preset nested too deeply not applied": {
+        "Could not load preset: Deep Smoke.json is nested too deeply "
+        "to be a preset": 1},
+    "game preset nested too deeply": {
+        "Could not load preset: Deep Game.json is nested too deeply "
+        "to be a preset": 1},
+    "damaged presets": {"Could not load preset: Broken.json holds no preset": 1},
+    "preset results": {
+        # R5-12b: saving stopped on purpose
+        "Could not save preset: The settings or the preset file have "
+        "changed since saving was started. Nothing was saved. Please "
+        "review them and try again.": 3,
+        "Could not load preset: C3 Renamed.json holds no preset": 1,
+        # R5-14: renaming stopped on purpose
+        "Could not rename preset: The preset could not be renamed "
+        "completely: test: stopped\n\nThe preset file of “C3 U1 G” is "
+        "kept unchanged.\n\nNo game assignments were changed by this "
+        "operation.\n\nPlease review your presets and game assignments "
+        "before trying again.": 1,
+        "Could not rename preset: The preset could not be renamed: "
+        "test: stopped\n\nWhat was changed for it was undone.": 1,
+        "Could not rename preset: The preset could not be renamed "
+        "completely. Some files or game assignments may have changed. "
+        "Please review your presets and game assignments before trying "
+        "again.\n\nThe preset file of “C3 U1 G” is kept unchanged.\n\nNo "
+        "game assignments were changed by this operation.": 1,
+        "Could not rename preset: The list of games can't be read, so the "
+        "games that use this preset can't be updated. Nothing was "
+        "renamed.\n\ntest: unreadable": 1,
+        "Could not rename preset: The preset could not be renamed "
+        "completely. Some files or game assignments may have changed. "
+        "Please review your presets and game assignments before trying "
+        "again.\n\nThe preset file of “C3 U1 G” is kept unchanged.": 1,
+        "Could not rename preset: The preset could not be renamed "
+        "completely: test: stopped\n\nA preset file for “C3 U1 H2” was "
+        "made and is kept.\n\nThe preset file of “C3 U1 H” is kept "
+        "unchanged.\n\nGames that used “C3 U1 H” now use “C3 U1 H2”."
+        "\n\nPlease review your presets and game assignments before "
+        "trying again.": 1,
+        # PresetApply made to fail on purpose (untold(), 5 times)
+        "What became of the values of a preset can't be told": 5},
+    # PresetApply made to fail on purpose once each (no_model())
+    "pending preset context": {
+        "What became of the values of a preset can't be told": 1},
+    "slot return": {
+        "What became of the values of a preset can't be told": 1},
+    "folder deleted in part": {"Could not delete preset: Disk full": 1},
+    "rename preset": {
+        "Name Already Used: Another preset is already called "
+        "“Rename Taken”.": 1,
+        "Could not rename preset: The preset file or the list of games "
+        "changed while renaming. Please review them and try again.": 1},
+    "open dialogs": {"Could not save: Disk full": 1},      # shown on purpose
+    "library import other model, disk full": {"Could not save preset: Disk full": 1},
+    # 10.5e: showing the state after an import fails on purpose
+    "import stopped, showing it failed": {
+        "Showing the state after the import: tray icon failed": 1,
+        "Showing the state after the import: window failed": 1},
+    "import refused while a change is written": {
+        "Could not import: Nothing was imported.\n\na change was still being "
+        "written to the wheelbase: import again once it is written": 1},
+    "import saves the typed key first": {
+        "Could not import: Nothing was imported.\n\nsmoke: planned no further": 1,
+        "Could not import: Nothing was imported.\n\nthe SteamGridDB API key "
+        "entered couldn't be saved in app.json": 1},
+}
+step_errors_bound = {}      # step name -> how often its STEP_ERRORS were bound
 
 
-class Collect(logging.Handler):
-    def emit(self, record):
-        if record.levelno >= logging.ERROR and \
-                record.getMessage() not in EXPECTED_ERRORS:
-            failures.append(f"log: {record.getMessage()}")
+def step_errors(name):
+    """STEP_ERRORS of the step name, each step's once: a name that runs
+    again would leave it unclear which run they belong to."""
+    if name not in STEP_ERRORS:
+        return {}
+    step_errors_bound[name] = step_errors_bound.get(name, 0) + 1
+    if step_errors_bound[name] > 1:
+        failures.append(f"the step {name!r} ran again: its expected ERROR "
+                        "records belong to the first run only")
+        return {}
+    return STEP_ERRORS[name]
 
 
-sys.excepthook = lambda kind, value, tb: failures.append(
-    "exception: " + "".join(traceback.format_exception(kind, value, tb)))
+def expect_error(text, count=1):
+    """The step running now causes the ERROR record text (exact), count
+    times: made from what the step knows (paths, errors it caused), never
+    from what was logged or shown."""
+    error_gate.current().expect(text, count)
+
+
+def _uncaught(kind, value, tb):
+    """An uncaught exception is a failure, once: after session_log.setup()
+    its excepthook logs it first (an ERROR record the gate judges), then
+    calls this one with that very incident."""
+    if error_gate.claim_hook(value):
+        return
+    failures.append(
+        "exception: " + "".join(traceback.format_exception(kind, value, tb)))
+
+
+def _uncaught_in_thread(args):
+    """The same for a thread (session_log's threading.excepthook)."""
+    if error_gate.claim_hook(args.exc_value):
+        return
+    failures.append("exception in a thread: " + "".join(traceback.format_exception(
+        args.exc_type, args.exc_value, args.exc_traceback)))
+
+
+sys.excepthook = _uncaught
+threading.excepthook = _uncaught_in_thread
 
 
 def check(cond, what):
@@ -342,6 +443,23 @@ def r_suffix(row):
 def steps(win):
     """Each step runs on its own main loop turn, so the UI can settle."""
     yield "start", lambda: check(win.device_path is not None, "fake wheelbase found")
+
+    def error_gate_probe():
+        """K5: the gate works where the app logs: one ERROR record of a
+        text of its own (no other one has it), logged through an app
+        logger, comes once, to this step; nothing else changed by it.
+        Counted apart from the records of the scenarios."""
+        here = error_gate.current()
+        text = f"smoke: error gate probe {time.monotonic_ns()} {id(here)}"
+        before = (list(failures), list(error_gate.failures), here.seen[:])
+        here.expect(text)
+        logging.getLogger("understeer.window").error("%s", text)
+        check(here.probe and not here.closed and before[2] == []
+              and here.seen == [text],
+              f"error gate probe: received once, in its own step: {here.seen}")
+        check((failures, error_gate.failures) == before[:2],
+              "error gate probe: no failure added, none taken away")
+    yield PROBE_STEP, error_gate_probe
     yield "hardware functions", lambda: check(
         win.capabilities.can_write(capabilities.DISPLAY)
         and not win.capabilities.has(capabilities.ADVANCED_MODE),
@@ -7659,7 +7777,8 @@ def steps(win):
             check(win.slot_names == {1: "Race"} and win.slot_count == 5,
                   f"usable slot names kept, 5 slots: {win.slot_names} {win.slot_count}")
             check(win.games_page.key_row.get_text() == "", "a key that is no text is none")
-            check(old_page.replaced and not win.games_page.replaced,
+            check(old_page.replaced and old_page.retired
+                  and not win.games_page.replaced and not win.games_page.retired,
                   "the Games page before the rebuild no longer saves")
         finally:
             for f, content in kept.items():
@@ -8246,6 +8365,13 @@ def steps(win):
             d = win.get_visible_dialog()
             check(isinstance(d, Adw.AlertDialog)
                   and d.get_heading() == "Import from This File?", "export read")
+            body = d.get_body() if isinstance(d, Adw.AlertDialog) else ""
+            safety_folder = session_log.LOG_DIR / backup.SAFETY_FOLDER
+            check(f"a safety copy of every file the import changes is made in "
+                  f"{safety_folder}. It is private" in body
+                  and "It is no export and can't be imported" in body
+                  and "before-import.zip" not in body,
+                  f"10.5d: the question tells where the private safety copy goes: {body!r}")
             close_dialogs(win)
             page._add("dummy:cover", "Cover Test")
             game = [g for g in page.games if g["game"] == "dummy:cover"][0]
@@ -9862,6 +9988,44 @@ def steps(win):
     yield "background off", background_off
 
     # -- export, import, layout ---------------------------------------------
+    LEGACY = session_log.LOG_DIR / "before-import.zip"     # of an older Understeer
+    LEGACY_BYTES = b"before-import.zip of an older Understeer"
+
+    def safety_copies():
+        """The safety copies made (paths), oldest name first."""
+        folder = session_log.LOG_DIR / backup.SAFETY_FOLDER
+        return sorted(folder.glob("before-import-*.zip")) if folder.is_dir() else []
+
+    legacy_ours = []    # True once legacy_put() made the file itself
+
+    def legacy_put():
+        """A before-import.zip of an older Understeer next to the log, made
+        new: anything already there under that name (a file, a link, any
+        other kind) is neither written nor taken away, the step stops."""
+        legacy_ours.clear()
+        LEGACY.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(LEGACY, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                         | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        except FileExistsError:
+            raise AssertionError(f"10.5d: {LEGACY} there already, left as it is: "
+                                 "step stopped") from None
+        legacy_ours.append(True)
+        with os.fdopen(fd, "wb") as f:
+            f.write(LEGACY_BYTES)
+
+    def legacy_taken():
+        """Whether the file legacy_put() made is still as it was put there;
+        taken away. One it didn't make is never taken away (False)."""
+        if not legacy_ours:
+            return False
+        legacy_ours.clear()
+        kept = LEGACY.is_file() and not LEGACY.is_symlink() and \
+            LEGACY.read_bytes() == LEGACY_BYTES
+        if LEGACY.is_file() and not LEGACY.is_symlink():
+            LEGACY.unlink()
+        return kept
+
     def export_import():
         dest = scratch / "export.zip"
         config.set_setting("theme", "carbon")
@@ -9872,10 +10036,49 @@ def steps(win):
         theme.apply()
         application.update_tray()
         check(counts["presets"] == 1, f"export counts {counts}")
-        win._import(backup.read(dest))
-        check(Adw.StyleManager.get_default().get_color_scheme()
-              == Adw.ColorScheme.FORCE_DARK, "imported theme shown right away")
-        check(application.tray.running, "tray icon of the import shown right away")
+        copies_before, notes, real_notify = safety_copies(), [], win._notify
+        page_before = win.games_page
+        legacy_put()
+
+        def noted(text, *args, **kwargs):
+            notes.append(text)
+            return real_notify(text, *args, **kwargs)
+        win._notify = noted
+        try:
+            win._import(backup.read(dest))
+            check(Adw.StyleManager.get_default().get_color_scheme()
+                  == Adw.ColorScheme.FORCE_DARK, "imported theme shown right away")
+            check(application.tray.running, "tray icon of the import shown right away")
+            made = [c for c in safety_copies() if c not in copies_before]
+            check(len(made) == 1 and scratch in made[0].parents,
+                  f"10.5d: one safety copy made, in the test folder: {made}")
+            if made:
+                copy = made[0]
+                with zipfile.ZipFile(copy) as z:
+                    names = set(z.namelist())
+                check({"restore.json", "README.txt"} <= names,
+                      f"10.5d: the copy can be put back by hand: {sorted(names)}")
+                check(os.stat(copy).st_mode & 0o777 == 0o600
+                      and os.stat(copy.parent).st_mode & 0o777 == 0o700,
+                      "10.5d: the copy and its folder private")
+                told = lambda: [n for n in notes if n.startswith("Imported (")]  # noqa: E731
+                lines = told()[0].split("\n") if settle(told) and len(told()) == 1 else []
+                check(len(lines) == 2 and lines[0].startswith("Imported (presets: ")
+                      and ", games: " in lines[0] and lines[0].endswith(")")
+                      and lines[1] == f"Copy: {copy.name}"
+                      and copy.name.startswith("before-import-")
+                      and copy.name.endswith(".zip"),
+                      f"10.5d: success told once, on two lines, the second with the "
+                      f"whole name of the copy: {notes}")
+            check(j3_close_error() is None, "10.5d: no error after a good import")
+            check(page_before.retired and win.games_page is not page_before
+                  and not win.games_page.retired and not win._covers_held
+                  and not win._tray_unsure,
+                  "10.5e: the Games page before retired, the new one saves; nothing "
+                  "held back after a good import")
+        finally:
+            win.__dict__.pop("_notify", None)
+            check(legacy_taken(), "10.5d: before-import.zip of before left as it was")
         config.set_setting("theme", None)
         config.set_setting("background", None)
         theme.apply()
@@ -9883,6 +10086,1022 @@ def steps(win):
     yield "export/import", export_import
     yield "after import", lambda: check(config.preset_path("Renamed").is_file(),
                                         "preset still there after import")
+
+    # -- an import that can't be made says so (10.5b, 10.5d) ----------------
+    import_notes = []
+
+    def import_kept():
+        """What a failed import leaves as it was: presets, settings files,
+        pictures and every safety copy (bytes; None if not a file). The
+        before-import.zip of an older Understeer: legacy_taken()."""
+        files = sorted(config.CONFIG_DIR.glob("*.json"))
+        files += sorted((config.CONFIG_DIR / "settings").glob("*.json"))
+        if config.CUSTOM_COVER_DIR.is_dir():
+            files += sorted(config.CUSTOM_COVER_DIR.iterdir())
+        files += safety_copies()
+        return {f: f.read_bytes() if f.is_file() else None for f in files}
+
+    def import_failing(prepare):
+        """win._import() of the export above once prepare() ran, with a
+        before-import.zip of an older Understeer next to the log (taken
+        away after by the step: legacy_taken()); (error shown, then
+        closed; any other message shown after it closed)."""
+        found = backup.read(scratch / "export.zip")
+        legacy_put()
+        prepare()
+        win._notify = lambda *a, **k: import_notes.append(a)
+        win._import(found)
+        # One that stopped partway tells once the window shows it again
+        settle(lambda: isinstance(win.get_visible_dialog(), Adw.AlertDialog))
+        return j3_close_error(), j3_close_error()
+
+    def import_not_shown_again(page, axes_loaded):
+        """R7: a refused import, nothing changed: nothing of the window
+        retired, held back or read again."""
+        return (win.games_page is page and not page.retired
+                and win.axes_loaded == axes_loaded
+                and not win._covers_held and not win._tray_unsure)
+
+    def import_refused_before_the_copy():
+        """app.json here can't be used: refused before the safety copy is
+        made; one error saying nothing was imported, no copy promised, no
+        "Settings Not Saved"; every file as it was, no copy made."""
+        app = config.APP_SETTINGS_FILE
+        kept, before = app.read_bytes(), None
+
+        def damage():
+            nonlocal before
+            app.write_bytes(b"{damaged")
+            before = import_kept()
+        try:
+            json.loads("{damaged")
+        except ValueError as e:         # what config reads app.json with
+            expect_error("Could not import: Nothing was imported.\n\napp.json is "
+                         f"damaged: {e}, so it was left as it is")
+        page, axes_loaded = win.games_page, win.axes_loaded
+        try:
+            told, other = import_failing(damage)
+            check(told is not None and told[0] == "Could not import"
+                  and told[1].startswith("Nothing was imported.\n\napp.json is damaged")
+                  and "safety copy" not in told[1],
+                  f"10.5b: refused before the copy, said so: {told}")
+            check(other is None, f"10.5b: no other message: {other}")
+            check(import_kept() == before, "10.5b: every file as it was, no safety copy made")
+            check(import_not_shown_again(page, axes_loaded),
+                  "10.5e: refused before the copy: the window not read again")
+        finally:
+            win.__dict__.pop("_notify", None)
+            j3_close_error()                    # left only if a check failed
+            app.write_bytes(kept)
+            check(legacy_taken(), "10.5d: before-import.zip of before left as it was")
+    yield "import refused before the copy", import_refused_before_the_copy
+
+    def import_refused_after_the_copy():
+        """app.json changes once the copy is made: refused before the
+        first write, told apart from a refusal before the copy, the copy
+        checked named (it holds app.json as before); nothing written but
+        the copy."""
+        app, real_copy, made = config.APP_SETTINGS_FILE, backup.safety_copy, []
+        kept = app.read_bytes()
+        changed = json.dumps({**json.loads(kept), "smoke": "changed meanwhile"})
+        before = import_kept()
+
+        def copy_then_change(plan):
+            copy = real_copy(plan)
+            made.append(copy.path)
+            app.write_text(changed)
+            return copy
+        page, axes_loaded = win.games_page, win.axes_loaded
+        try:
+            told, other = import_failing(
+                lambda: setattr(backup, "safety_copy", copy_then_change))
+            check(len(made) == 1 and made == [c for c in safety_copies() if c not in before]
+                  and scratch in made[0].parents,
+                  f"10.5d: the copy made first, in the test folder: {made}")
+            path = made[0] if made else None
+            if path is not None:
+                expect_error("Could not import: Nothing was imported, nothing was "
+                             "changed. The safety copy made and checked before is "
+                             f"{path}.\n\n{app} changed since the safety copy was made")
+            check(told is not None and told[0] == "Could not import"
+                  and told[1].startswith(
+                      "Nothing was imported, nothing was changed. The safety copy made "
+                      f"and checked before is {path}.\n\n{app}")
+                  and told[1].endswith("app.json changed since the safety copy was made"),
+                  f"10.5d: refused after the copy, its path told: {told}")
+            check(other is None, f"10.5b: no other message: {other}")
+            if path is not None:
+                with zipfile.ZipFile(path) as z:
+                    check(z.read("files/settings/app.json") == kept,
+                          "10.5d: the copy holds app.json as it was")
+            check(app.read_text() == changed, "10.5b: app.json changed meanwhile left as it is")
+            mutable = (app, path)
+            check({f: b for f, b in import_kept().items() if f not in mutable}
+                  == {f: b for f, b in before.items() if f not in mutable},
+                  "10.5b: nothing else written")
+            check(import_not_shown_again(page, axes_loaded),
+                  "10.5e: refused after the copy: the window not read again")
+        finally:
+            backup.safety_copy = real_copy
+            win.__dict__.pop("_notify", None)
+            j3_close_error()                    # left only if a check failed
+            app.write_bytes(kept)
+            check(legacy_taken(), "10.5d: before-import.zip of before left as it was")
+    yield "import refused after the copy", import_refused_after_the_copy
+
+    def import_stopped_partway():
+        """Writing fails once it began (an error of no known kind: it may
+        have changed something): said that part may be imported, not that
+        nothing was, the copy checked named; no write went through."""
+        real_write = config.write_import_file
+        before = import_kept()
+        page = win.games_page
+
+        def full(target, data, folder=None):
+            raise OSError("No space left on device")
+        try:
+            told, other = import_failing(
+                lambda: setattr(config, "write_import_file", full))
+            made = [c for c in safety_copies() if c not in before]
+            check(len(made) == 1 and scratch in made[0].parents,
+                  f"10.5d: one safety copy made, in the test folder: {made}")
+            if len(made) == 1:
+                expect_error(
+                    "Could not import: The import stopped partway: some of it may be "
+                    f"imported already. The safety copy made and checked before it is "
+                    f"{made[0]}: the README.txt in it says how to put back the state "
+                    "before by hand.\n\nstopped after it began writing: "
+                    + str(OSError("No space left on device")))
+            check(told is not None and made and told[0] == "Could not import"
+                  and told[1] == (
+                      "The import stopped partway: some of it may be imported already. "
+                      f"The safety copy made and checked before it is {made[0]}: the "
+                      "README.txt in it says how to put back the state before by hand."
+                      "\n\nstopped after it began writing: No space left on device"),
+                  f"10.5b: stopped partway, said so: {told}")
+            check(other is None, f"10.5b: no other message: {other}")
+            now = import_kept()
+            check({f: b for f, b in now.items() if f not in made}
+                  == {f: b for f, b in before.items() if f not in made},
+                  "10.5b: no write went through")
+            check(page.retired and win.games_page is not page
+                  and not win.games_page.retired and win._covers_held
+                  and not win._tray_unsure and win.axes_loaded != config.UNUSABLE,
+                  "10.5e: stopped partway: shown again, the Games page before "
+                  "retired, covers held back, the axis roles read again")
+        finally:
+            config.write_import_file = real_write
+            win._covers_held = False            # as the next steps expect
+            win.__dict__.pop("_notify", None)
+            j3_close_error()                    # left only if a check failed
+            check(legacy_taken(), "10.5d: before-import.zip of before left as it was")
+    yield "import stopped partway", import_stopped_partway
+
+    def import_without_a_safety_copy():
+        """No copy could be made (none left; one left but not checked), or
+        the copy made can't be used when the import begins: each one error
+        saying nothing was imported, no copy promised to put things back
+        with, the one left named as not to be relied on; nothing
+        written, no copy changed by the import."""
+        real_archive, real_check, real_copy = (backup._safety_archive,
+                                               backup._check_published, backup.safety_copy)
+        cases = []
+
+        def no_room(*_args):
+            raise OSError(errno.ENOSPC, "smoke: no room")
+
+        def not_checked(*_args):
+            raise OSError(errno.EIO, "smoke: not as written")
+
+        def made_then_damaged(plan):
+            copy = real_copy(plan)
+            os.truncate(copy.path, 10)
+            return copy
+        for case, prepare in (
+                ("none made", lambda: setattr(backup, "_safety_archive", no_room)),
+                ("made, not checked", lambda: setattr(backup, "_check_published",
+                                                      not_checked)),
+                ("unusable", lambda: setattr(backup, "safety_copy", made_then_damaged))):
+            before = import_kept()
+            try:
+                told, other = import_failing(prepare)
+            finally:
+                backup._safety_archive, backup._check_published = real_archive, real_check
+                backup.safety_copy = real_copy
+                win.__dict__.pop("_notify", None)
+                j3_close_error()                # left only if a check failed
+                kept = legacy_taken()
+            made = [c for c in safety_copies() if c not in before]
+            cases.append((case, told, other, made, kept, before))
+            # The error each case raised on purpose, as backup tells it
+            if case == "none made":
+                expect_error("Could not import: No safety copy could be made, so "
+                             "nothing was imported.\n\nno safety copy could be made: "
+                             + str(OSError(errno.ENOSPC, "smoke: no room")))
+            elif len(made) == 1 and case == "made, not checked":
+                inner = OSError(errno.EIO, "smoke: not as written")
+                expect_error(
+                    "Could not import: No safety copy could be made, so nothing was "
+                    f"imported. A file was left at {made[0]}, but it could not be "
+                    "checked: don't rely on it to put anything back.\n\nno safety "
+                    "copy could be made: "
+                    + str(OSError(errno.EIO, f"{made[0]} was made, but then: {inner}")))
+            elif len(made) == 1:            # its size changed: not the file published
+                expect_error(
+                    "Could not import: Nothing was imported: the safety copy made for "
+                    "it can no longer be used (it is missing or was changed). Don't "
+                    f"rely on {made[0]} to put anything back.\n\nthe safety copy "
+                    f"{made[0]} can't be used: "
+                    + str(OSError(errno.ESTALE, "isn't the file published")))
+        for case, told, other, made, kept, before in cases:
+            body = told[1] if told is not None else ""
+            if case == "none made":
+                expected = made == [] and body.startswith(
+                    "No safety copy could be made, so nothing was imported.\n\n"
+                    "no safety copy could be made: ")
+            elif case == "made, not checked":
+                expected = len(made) == 1 and body.startswith(
+                    "No safety copy could be made, so nothing was imported. A file was "
+                    f"left at {made[0]}, but it could not be checked: don't rely on it "
+                    "to put anything back.\n\nno safety copy could be made: ")
+            else:
+                expected = len(made) == 1 and body.startswith(
+                    "Nothing was imported: the safety copy made for it can no longer be "
+                    f"used (it is missing or was changed). Don't rely on {made[0]} to "
+                    f"put anything back.\n\nthe safety copy {made[0]} can't be used: ")
+            check(told is not None and told[0] == "Could not import" and expected
+                  and "checked before" not in body and "Imported" not in body,
+                  f"10.5d: {case}: nothing imported, no copy promised: {told} {made}")
+            check(other is None, f"10.5d: {case}: no other message: {other}")
+            check(all(scratch in c.parents for c in made),
+                  f"10.5d: {case}: in the test folder: {made}")
+            check(kept, f"10.5d: {case}: before-import.zip of before left as it was")
+        now = import_kept()
+        check(all(now.get(f) == b for f, b in cases[0][5].items()),
+              "10.5d: no write went through, no copy changed but the one damaged")
+    yield "import without a safety copy", import_without_a_safety_copy
+
+    # -- 10.5e: an import that stopped after it wrote part of it ------------
+    # 10.5f.4: the picture, the preset, axes.json and games.json written for
+    # real, then app.json (written last) can't be: the window drops what it
+    # held before, reads what is stored now and shows it, then the one
+    # error; nothing written, downloaded or saved for showing it; whatever
+    # still holds the page before changes nothing.
+    E2_ZIP = scratch / "e2-export.zip"
+    E2_PRESET = backup._folders()[0] / "E2 Import.json"
+    E2_PRESET_BYTES = json.dumps({"name": "E2 Import", "values": {"FF": 5}}).encode()
+    E2_GAMES_HERE = [{"game": "steam:9105001", "name": "E2 A", "preset": None,
+                      "auto": True}]
+    E2_AXES_HERE = {"e2:axis": "throttle"}
+    E2_GAMES = [{"game": "steam:9105001", "name": "E2 A Imported", "preset": None,
+                 "auto": False},
+                {"game": "steam:9105002", "name": "E2 B", "preset": None,
+                 "auto": True, "cover": "e2-b.png"}]
+    E2_AXES = {"e2:axis": "brake"}
+    E2_KEY = cover_search.KEY_SETTING
+    E2_MARK = "smoke_e2_imported"       # only in the export's app.json
+    E2_PICTURE = tiny_png(b"e2-b")
+
+    def e2_dialog():
+        return isinstance(win.get_visible_dialog(), Adw.AlertDialog)
+
+    def e2_prepare():
+        """games.json and axes.json of this computer as E2_*_HERE, running
+        in the background and cover downloads off, the window showing
+        them; then both switched on in app.json, stored but not shown yet
+        (the import stops before it writes app.json: what is shown again
+        comes from what is stored); an export to import over them. (files
+        to put back, the picture of the export among them, whether the
+        folder of pictures was there, read() of the export)"""
+        kept = j3c_keep()
+        picture = config.CUSTOM_COVER_DIR / "e2-b.png"
+        kept[picture] = picture.read_bytes() if picture.is_file() else None
+        covers_there = config.CUSTOM_COVER_DIR.is_dir()
+        close_dialogs(win)
+        config.GAMES_FILE.write_text(json.dumps(E2_GAMES_HERE))
+        config.AXES_FILE.write_text(json.dumps(E2_AXES_HERE))
+        data = config.load_json(config.APP_SETTINGS_FILE, {})
+        data = data if isinstance(data, dict) else {}
+        for name in ("background", "download_covers"):
+            data.pop(name, None)
+        config.APP_SETTINGS_FILE.write_text(json.dumps(data))
+        application.update_tray()
+        win.relocalize()                        # a Games page of these games
+        win.axis_roles, win.roles_before_hidden, win.axes_loaded = \
+            config.read_axis_roles()
+        data.update({"background": True, "download_covers": True})
+        config.APP_SETTINGS_FILE.write_text(json.dumps(data))   # not shown yet
+        with zipfile.ZipFile(E2_ZIP, "w") as z:
+            z.writestr(backup.MANIFEST, json.dumps({"format": 1}))
+            z.writestr("presets/" + E2_PRESET.name, E2_PRESET_BYTES)
+            z.writestr("settings/app.json", json.dumps(
+                {"background": True, "download_covers": True, E2_MARK: True}))
+            z.writestr("settings/axes.json", json.dumps(E2_AXES))
+            z.writestr("settings/games.json", json.dumps(E2_GAMES))
+            z.writestr("covers/e2-b.png", E2_PICTURE)
+        return kept, covers_there, backup.read(E2_ZIP)
+
+    def e2_put_back(kept, covers_there):
+        """The files as before e2_prepare(), the window read again from
+        them, nothing held back."""
+        close_dialogs(win)
+        for f, content in kept.items():
+            if content is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.write_bytes(content)
+        E2_PRESET.unlink(missing_ok=True)
+        folder = config.CUSTOM_COVER_DIR
+        if not covers_there and folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()                      # made by the import, empty
+        win._covers_held = win._tray_unsure = False
+        theme.apply()
+        application.update_tray()
+        win.axis_roles, win.roles_before_hidden, win.axes_loaded = \
+            config.read_axis_roles()
+        win.relocalize()                        # a Games page read again
+
+    def e2_no_room(real_write):
+        def no_room_for_app_json(target, data, folder=None):
+            if target.path.name == config.APP_SETTINGS_FILE.name \
+                    and target.path.parent.name == "settings":
+                raise OSError("smoke: no room for app.json")
+            return real_write(target, data, folder)
+        return no_room_for_app_json
+
+    def e2_body(copy):
+        return ("The import stopped partway: some of it may be imported already. "
+                f"The safety copy made and checked before it is {copy}: the "
+                "README.txt in it says how to put back the state before by hand."
+                "\n\nstopped after it began writing: smoke: no room for app.json")
+
+    def e2_written():
+        """The picture, the preset, axes.json and games.json of the export
+        as written by the import, app.json not (as stored before: no mark
+        of the export, running in the background and cover downloads on)."""
+        app = config.load_json(config.APP_SETTINGS_FILE, {})
+        picture = config.CUSTOM_COVER_DIR / "e2-b.png"
+        return (config.load_json(config.GAMES_FILE) == E2_GAMES
+                and config.load_json(config.AXES_FILE) == E2_AXES
+                and isinstance(app, dict) and E2_MARK not in app
+                and app.get("background") is True and app.get("download_covers") is True
+                and E2_PRESET.is_file() and E2_PRESET.read_bytes() == E2_PRESET_BYTES
+                and picture.is_file() and picture.read_bytes() == E2_PICTURE)
+
+    class E2Spies:
+        """Writes, downloads and the bin, noted and not made: each spy
+        raises (or says not done) after noting its call."""
+        NAMES = (("config", "write_file"), ("config", "write_new_file"),
+                 ("config", "save_games"), ("config", "set_setting"),
+                 ("config", "copy_game_cover"), ("config", "delete_game_cover"),
+                 ("trash", "put_game"), ("trash", "read_game"), ("trash", "drop"),
+                 ("tasks", "in_thread"), ("cover_search", "CoverSearch"),
+                 ("window", "write_values"), ("display", "write"))
+
+        def __init__(self, skip=()):
+            from understeer.ui import tasks
+            self.modules = {"config": config, "trash": trash, "tasks": tasks,
+                            "cover_search": cover_search, "window": window_module,
+                            "display": window_module.display}
+            self.skip = set(skip)               # "module.name" made for real
+            self.real, self.calls = {}, []
+
+        def __enter__(self):
+            for module, name in self.NAMES:
+                if f"{module}.{name}" in self.skip:
+                    continue
+                where = self.modules[module]
+                self.real[(module, name)] = getattr(where, name)
+
+                def spy(*args, _what=f"{module}.{name}", **kwargs):
+                    self.calls.append((_what, args))
+                    if _what == "tasks.in_thread":
+                        return None             # not run: no thread, no network
+                    raise OSError(f"smoke: {_what} not made")
+                setattr(where, name, spy)
+            return self
+
+        def __exit__(self, *_exc):
+            for (module, name), real in self.real.items():
+                setattr(self.modules[module], name, real)
+
+        def made(self, *names):
+            return [what for what, _args in self.calls if not names or what in names]
+
+    def import_stopped_after_writing():
+        """R1, R2, R3, R5, R6: written for real, then stopped; shown again
+        and told once; nothing written, downloaded or saved for it; the
+        page before and its callbacks change nothing; covers held back
+        over a rebuild until asked for."""
+        kept, covers_there, found = e2_prepare()
+        old, real_write, real_notify = win.games_page, config.write_import_file, win._notify
+        copies_before, notes, undone, ran, flushed = safety_copies(), [], [], [], []
+        game_a = [g for g in old.games if g["game"] == "steam:9105001"]
+        picture = scratch / "e2.png"
+        picture.write_bytes(tiny_png())
+        own = config.COVER_DIR / "steamgriddb-e2.png"
+        try:
+            real_notify("10.5e: a message with Undo", "Undo", lambda: undone.append(1))
+            win._notify = lambda *a, **k: notes.append(a)
+            win.flush_live = lambda: flushed.append(1)
+            with E2Spies() as spies:
+                old._download(game_a[0])            # a download of the page before
+                started = [a for w, a in spies.calls if w == "tasks.in_thread"]
+                spies.calls.clear()
+                config.write_import_file = e2_no_room(real_write)
+                GLib.idle_add(lambda: ran.append(1) and False)
+                # 10.5e.2b1: a key typed and waiting is saved once, before the
+                # plan (only that write made), nothing more as the page retires
+                spied = {n: getattr(config, n) for n in ("set_setting", "write_file")}
+                key_writes = []
+
+                def key_written(name):
+                    def noted(*args, **kwargs):
+                        key_writes.append((name, args[0] if name == "set_setting"
+                                           else pathlib.Path(args[0]).name,
+                                           kwargs.get("automatic")))
+                        return spies.real[("config", name)](*args, **kwargs)
+                    return noted
+                for name in spied:
+                    setattr(config, name, key_written(name))
+                try:
+                    old.key_entry.row.set_text("smoke-e2-stopped")
+                    win._import(found)
+                finally:
+                    for name, spy in spied.items():
+                        setattr(config, name, spy)
+                config.write_import_file = real_write
+                check(ran == [], "10.5e: the main loop didn't run during the import")
+                check(key_writes == [("set_setting", E2_KEY, True),
+                                     ("write_file", config.APP_SETTINGS_FILE.name, None)]
+                      and config.get_setting(E2_KEY) == "smoke-e2-stopped"
+                      and old.key_entry._retired and not old.key_entry._timer,
+                      f"10.5e.2b1: the key typed saved once before the import, "
+                      f"nothing more as it stopped: {key_writes}")
+                made = [c for c in safety_copies() if c not in copies_before]
+                copy_bytes = made[0].read_bytes() if len(made) == 1 else None
+                if len(made) == 1:          # told once it is shown again
+                    expect_error("Could not import: " + e2_body(made[0]))
+                check(e2_written(), "10.5f.4: the picture, the preset, axes.json and "
+                      "games.json written, app.json not")
+                check(old.retired and old.loaded == config.UNUSABLE
+                      and win.axes_loaded == config.UNUSABLE and win._covers_held
+                      and win._tray_unsure and win._toast_action is None,
+                      "10.5e: right away nothing of before saved, message buttons gone")
+                win._on_toast_button(win._toast)
+                # Before it is shown again: what the window held can't be saved
+                old._set_auto(game_a[0], True)
+                listener = config._refusal_listener     # logged, no dialog here
+                config.set_refusal_listener(None)
+                try:
+                    stale = config.save_axis_roles({"e2:axis": "clutch"}, {},
+                                                   win.axes_loaded)
+                finally:
+                    config.set_refusal_listener(listener)
+                check(not stale and undone == [] and spies.made() == [],
+                      f"10.5e: stale games and axis roles not saved: {spies.made()}")
+                check(not e2_dialog(), "10.5e: told only once shown again")
+                settle(e2_dialog)
+                reload_calls = spies.made()
+                told, other = j3_close_error(), j3_close_error()
+                check(len(made) == 1 and scratch in made[0].parents
+                      and told == ("Could not import", e2_body(made[0])),
+                      f"10.5e: stopped partway, told once with the copy: {told} {made}")
+                check(other is None and not [n for n in notes if "Imported" in n[0]],
+                      f"10.5e: no other message, nothing told as imported: {other} {notes}")
+                check(reload_calls == [] and flushed == [],
+                      f"10.5e: nothing written, downloaded or saved for showing it: "
+                      f"{reload_calls} {flushed}")
+                check(made and made[0].read_bytes() == copy_bytes
+                      and os.stat(made[0]).st_mode & 0o777 == 0o600,
+                      "10.5e: the safety copy as made, private")
+                new = win.games_page
+                games_now, loaded_now = config.read_games()
+                check(new is not old and not new.retired and new.games == games_now
+                      and new.loaded == loaded_now == config.OK,
+                      "10.5e: the new Games page holds what is stored, saves again")
+                check(win.axis_roles == E2_AXES and win.axes_loaded == config.OK,
+                      f"10.5e: axis roles read again: {win.axis_roles}")
+                check(application.tray.running and not win._tray_unsure,
+                      "10.5e: tray icon as stored (switched on, not shown before)")
+                check(win.get_visible_dialog() is None
+                      and E2_PRESET.name in {pathlib.Path(p).name for p in win._preset_names},
+                      "10.5e: the imported preset shown")
+                # The page before and its callbacks: nothing changes
+                spies.calls.clear()
+                g = old.games[0]
+                old._set_auto(g, False)
+                old._set_preset(g, E2_PRESET.name)
+                old._rename(g, "E2 Stale")
+                old._add("steam:9105003", "E2 C")
+                old._remove_games([g])
+                old.restore("e2:item")
+                old.set_cover(g, str(picture))
+                old._remove_cover(g)
+                old._on_download_toggled(old.download_row, None)
+                old._on_key_accepted()
+                old.key_entry.row.set_text("smoke-e2-late")     # 10.5e.2b1
+                old.key_entry.flush()
+                old.key_entry.settle()
+                check(old.key_entry.save_for_import() and not old.key_entry._timer,
+                      "10.5e.2b1: the key row of the page before saves nothing")
+                old.search_covers()
+                old.choose_covers([g])
+                old.reload()
+                own.parent.mkdir(parents=True, exist_ok=True)
+                own.write_bytes(b"made by this download")
+                done = started[0][1] if started else (lambda *_a: None)
+                done(("steamgriddb", *cover_search.own_file(own)), None)
+                check(not own.exists(), "10.5e: the download's own file taken away")
+                own.write_bytes(b"made by this download")
+                made_now = cover_search.own_file(own)
+                foreign = own.with_name(own.name + ".other")
+                foreign.write_bytes(b"of another download")
+                os.replace(foreign, own)
+                done(("steamgriddb", *made_now), None)
+                check(own.is_file() and own.read_bytes() == b"of another download",
+                      "10.5e: a file of another download under its name kept")
+                check(len(started) == 1 and spies.made() == [] and old.retired
+                      and old.loaded == config.UNUSABLE and e2_written(),
+                      f"10.5e: nothing changes from the page before: {spies.made()}")
+                # Covers held back over a rebuild, until asked for
+                win.relocalize()
+                check(win._covers_held and spies.made() == [],
+                      f"10.5e: no download by itself after a rebuild: {spies.made()}")
+                # 10.5f.4: game A, without a cover (B's picture was imported)
+                a = [g for g in win.games_page.games if g["game"] == "steam:9105001"]
+                win.games_page.search_covers(a)
+                check(not win._covers_held and "tasks.in_thread" in spies.made()
+                      and set(spies.made()) == {"tasks.in_thread"},
+                      f"10.5e: asked for, covers downloaded again: {spies.made()}")
+                win.games_page._downloading.clear()     # never run: no answer
+                win.games_page._search = None
+        finally:
+            config.write_import_file = real_write
+            own.unlink(missing_ok=True)
+            win.__dict__.pop("_notify", None)
+            win.__dict__.pop("flush_live", None)
+            j3_close_error()                    # left only if a check failed
+            e2_put_back(kept, covers_there)
+    yield "import stopped after writing", import_stopped_after_writing
+
+    def import_stopped_showing_failed():
+        """R4: showing it again fails (the tray icon, the window): told
+        once all the same; the Games page before stays retired (saves
+        nothing, isn't read again), the axis roles saved again once read;
+        closing the window then quits, never runs on hidden without a
+        tray icon."""
+        kept, covers_there, found = e2_prepare()
+        old, real_write = win.games_page, config.write_import_file
+        copies_before, notes, tried, closing = safety_copies(), [], [], []
+
+        def no_tray():
+            raise RuntimeError("smoke: no tray icon")
+
+        def not_rebuilt(*_args, **_kwargs):
+            tried.append("relocalize")
+            raise RuntimeError("smoke: not rebuilt")
+        try:
+            config.write_import_file = e2_no_room(real_write)
+            application.update_tray = no_tray
+            win.relocalize = not_rebuilt
+            win._notify = lambda *a, **k: notes.append(a)
+            win._import(found)
+            config.write_import_file = real_write
+            settle(e2_dialog)
+            told, other = j3_close_error(), j3_close_error()
+            made = [c for c in safety_copies() if c not in copies_before]
+            if len(made) == 1:
+                expect_error("Could not import: " + e2_body(made[0]))
+            check(len(made) == 1 and told == ("Could not import", e2_body(made[0]))
+                  and other is None and not [n for n in notes if "Imported" in n[0]],
+                  f"10.5e: told once all the same: {told} {other} {notes}")
+            check(tried == ["relocalize"] and win.games_page is old and old.retired
+                  and old.loaded == config.UNUSABLE,
+                  "10.5e: not rebuilt: the Games page before stays retired")
+            with E2Spies() as spies:
+                old._set_auto(old.games[0], True)
+                old.reload()
+                check(spies.made() == [] and old.loaded == config.UNUSABLE
+                      and e2_written(),
+                      f"10.5e: nothing saved from it, not read again: {spies.made()}")
+            check(win.axis_roles == E2_AXES and win.axes_loaded == config.OK,
+                  "10.5e: the axis roles read again, saved from again")
+            check(win._tray_unsure and application.runs_in_background(),
+                  "10.5e: tray icon not known to be shown, background set")
+            win.go_to_background = lambda *a, **k: closing.append("background")
+            win.shut_down = lambda: closing.append("shut down")
+            application.quit_all = lambda *a, **k: closing.append("quit")
+            win._on_close(win)
+            check(closing in (["shut down"], ["quit"]),
+                  f"10.5e: closing quits, not hidden without a tray icon: {closing}")
+        finally:
+            config.write_import_file = real_write
+            for name in ("update_tray", "quit_all"):
+                application.__dict__.pop(name, None)
+            for name in ("relocalize", "go_to_background", "shut_down", "_notify"):
+                win.__dict__.pop(name, None)
+            j3_close_error()                    # left only if a check failed
+            e2_put_back(kept, covers_there)
+    yield "import stopped, showing it failed", import_stopped_showing_failed
+
+    def import_refused_while_written():
+        """R6a (L5): a live change waits to be written: not begun, before
+        the key typed is saved or anything planned; one error; the timer
+        neither run nor stopped."""
+        found = backup.read(scratch / "export.zip")
+        real_plan, timer = backup.plan_import, GLib.timeout_add(600000, lambda: False)
+        live_before, planned, notes = win._live_timer, [], []
+        key_before, before, copies = config.get_setting(E2_KEY), import_kept(), safety_copies()
+        page, axes_loaded = win.games_page, win.axes_loaded
+        try:
+            win._live_timer = timer
+            page.key_entry.row.set_text("smoke-e2-waiting")
+            backup.plan_import = lambda f: planned.append(f) or real_plan(f)
+            win._notify = lambda *a, **k: notes.append(a)
+            win._import(found)
+            told, other = j3_close_error(), j3_close_error()
+            check(told == ("Could not import", "Nothing was imported.\n\na change was "
+                           "still being written to the wheelbase: import again once it "
+                           "is written") and other is None and notes == [],
+                  f"10.5e: not begun with a live change waiting: {told} {other} {notes}")
+            check(win._live_timer == timer and planned == []
+                  and import_kept() == before and safety_copies() == copies,
+                  "10.5e: the timer as it was, nothing planned, written or copied")
+            check(config.get_setting(E2_KEY) == key_before and page.key_entry._timer,
+                  "10.5e: the key typed not saved by the import, still waiting")
+            check(import_not_shown_again(page, axes_loaded),
+                  "10.5e: the window not read again")
+        finally:
+            backup.plan_import = real_plan
+            GLib.source_remove(timer)
+            win._live_timer = live_before
+            page.key_entry.show_saved()         # its timer stopped, nothing saved
+            win.__dict__.pop("_notify", None)
+            j3_close_error()                    # left only if a check failed
+    yield "import refused while a change is written", import_refused_while_written
+
+    def import_saves_the_key_first():
+        """R6b: a key typed and waiting is saved before anything is
+        planned, without asking SteamGridDB or telling more; if it can't
+        be saved, nothing is begun, one error; no key in a message or the
+        log."""
+        found = backup.read(scratch / "export.zip")
+        real_plan, real_set = backup.plan_import, config.set_setting
+        app, kept_app = config.APP_SETTINGS_FILE, config.APP_SETTINGS_FILE.read_bytes()
+        key_before, page, axes_loaded = config.get_setting(E2_KEY), win.games_page, \
+            win.axes_loaded
+        order, notes = [], []
+
+        def set_noted(key, value, automatic=False):
+            order.append(("set", key, automatic))
+            return real_set(key, value, automatic)
+
+        def plan_stopped(f):
+            order.append(("plan", config.get_setting(E2_KEY) == "smoke-e2-key"))
+            raise backup.Refused("smoke: planned no further")
+        try:
+            with E2Spies(skip={"config.write_file", "config.set_setting"}) as spies:
+                config.set_setting = set_noted      # noted, made
+                backup.plan_import = plan_stopped
+                win._notify = lambda *a, **k: notes.append(a)
+                page.key_entry.row.set_text("smoke-e2-key")
+                win._import(found)
+                told, other = j3_close_error(), j3_close_error()
+                check(order == [("set", E2_KEY, True), ("plan", True)]
+                      and not page.key_entry._timer,
+                      f"10.5e: the key saved first, then planned: {order}")
+                check(told == ("Could not import",
+                               "Nothing was imported.\n\nsmoke: planned no further")
+                      and other is None and notes == [],
+                      f"10.5e: one message, none of the key: {told} {other} {notes}")
+                check(spies.made() == [], f"10.5e: SteamGridDB not asked: {spies.made()}")
+                # Can't be saved (app.json can't be used): nothing begun
+                order.clear()
+                page.key_entry.row.set_text("smoke-e2-key2")
+                app.write_bytes(b"{damaged")
+                before, copies = import_kept(), safety_copies()
+                win._import(found)
+                told, other = j3_close_error(), j3_close_error()
+                check(told == ("Could not import", "Nothing was imported.\n\nthe "
+                               "SteamGridDB API key entered couldn't be saved in app.json")
+                      and other is None and notes == [],
+                      f"10.5e: key not saved: one error, no other dialog: {told} {other}")
+                # 10.5e.2b1: app.json that can't be used is checked first, so
+                # writing isn't even tried (never taken for a saved empty key)
+                check(order == [] and import_kept() == before
+                      and safety_copies() == copies
+                      and page.key_entry.row.has_css_class("error"),
+                      f"10.5e: nothing planned, written or copied: {order}")
+                check(spies.made() == [], f"10.5e: nothing else made: {spies.made()}")
+            check(import_not_shown_again(page, axes_loaded),
+                  "10.5e: the window not read again")
+            logged = session_log.LOG_FILE.read_text() if session_log.LOG_FILE.is_file() else ""
+            check("smoke-e2-key" not in logged, "10.5e: no key in the log")
+        finally:
+            backup.plan_import, config.set_setting = real_plan, real_set
+            app.write_bytes(kept_app)
+            real_set(E2_KEY, key_before)
+            page.key_entry.show_saved()
+            win.__dict__.pop("_notify", None)
+            j3_close_error()                    # left only if a check failed
+    yield "import saves the typed key first", import_saves_the_key_first
+
+    # -- 10.5e.2b1: what a key row saves, and nothing once replaced ------
+    K_CONFLICT = ("Not saved: app.json changed meanwhile and was read again. "
+                  "Please make the change again.")
+
+    class KeyRows:
+        """For the key row steps: config.set_setting noted and made, each
+        refusal of a settings file noted instead of shown, the window's
+        messages noted; app.json put back after. Key rows made here
+        (row()) tell and accept into notes and accepted."""
+        def __init__(self):
+            self.sets, self.notes, self.accepted, self.refusals, self.rows = [], [], [], [], []
+            self.app = config.APP_SETTINGS_FILE
+
+        def __enter__(self):
+            self.kept = self.app.read_bytes() if self.app.exists() else None
+            self.real_set, self.listener = config.set_setting, config._refusal_listener
+
+            def set_noted(key, value, automatic=False):
+                self.sets.append((key, automatic))
+                return self.real_set(key, value, automatic)
+            config.set_setting = set_noted
+            config.set_refusal_listener(lambda path, automatic, why: self.refusals.append(
+                (pathlib.Path(path).name, automatic)))
+            win._notify = lambda *a, **k: self.notes.append(a[0])
+            return self
+
+        def __exit__(self, *_exc):
+            for r in self.rows:
+                r._stop_timer()
+            config.set_setting = self.real_set
+            config.set_refusal_listener(self.listener)
+            win.__dict__.pop("_notify", None)
+            if self.kept is None:
+                self.app.unlink(missing_ok=True)
+            else:
+                self.app.write_bytes(self.kept)
+            win.games_page.key_entry.show_saved()
+
+        def row(self):
+            r = cover_search.KeyRow(self.notes.append, lambda: self.accepted.append(1))
+            self.rows.append(r)
+            return r
+
+        def stored(self, value):
+            """Saved elsewhere (another row, an import): not noted."""
+            self.real_set(E2_KEY, value)
+
+        def unusable(self):
+            """app.json damaged; returns the bytes to put back."""
+            good = self.app.read_bytes()
+            self.app.write_bytes(b"{damaged")
+            return good
+
+    def key_row_saves_only_what_is_typed():
+        """B4: only what the user typed is saved: never a key shown as read
+        over one saved since (also an empty one, or one refused before),
+        nor one typed back to it; typed while the saved key changed: a
+        conflict, told, the saved key kept and shown; a key that couldn't
+        be saved isn't tried again by itself; app.json that can't be used
+        is no saved empty key; before an import (K2) a key typed and
+        waiting is saved once, silently. set_setting made and noted;
+        SteamGridDB, downloads and other writes only noted (E2Spies)."""
+        with E2Spies(skip={"config.write_file", "config.set_setting"}) as spies, \
+                KeyRows() as k:
+            def nothing_else():
+                return k.notes == [] and k.accepted == [] and spies.made() == []
+            # Shown as read: shown again, told the key changed elsewhere
+            k.stored("smoke-k-old")
+            shown = k.row()
+            shown.show_saved()
+            shown.saved_elsewhere()
+            k.stored("smoke-k-new")
+            shown.flush()
+            shown.row.emit("entry-activated")
+            check(k.sets == [] and config.get_setting(E2_KEY) == "smoke-k-new"
+                  and shown.save_for_import() and k.sets == [] and nothing_else(),
+                  f"10.5e.2b1: a row as shown saves nothing over a newer key: {k.sets}")
+            k.stored(None)
+            empty = k.row()
+            k.stored("smoke-k-new2")
+            empty.flush()
+            empty.settle()
+            check(k.sets == [] and config.get_setting(E2_KEY) == "smoke-k-new2"
+                  and nothing_else(),
+                  f"10.5e.2b1: an empty row removes no key saved since: {k.sets}")
+            k.stored("smoke-k-bad")
+            refused = k.row()
+            refused.row.add_css_class("error")      # as SteamGridDB refused it
+            k.stored("smoke-k-fixed")
+            refused.flush()
+            check(k.sets == [] and config.get_setting(E2_KEY) == "smoke-k-fixed"
+                  and nothing_else(),
+                  f"10.5e.2b1: a refused key shown saves nothing over one fixed: {k.sets}")
+            # Typed: saved, then SteamGridDB asked (not run here)
+            typed = k.row()
+            typed.row.set_text("smoke-k-typed")
+            waits = bool(typed._timer)
+            typed.flush()
+            check(waits and k.sets == [(E2_KEY, False)]
+                  and config.get_setting(E2_KEY) == "smoke-k-typed"
+                  and spies.made() == ["tasks.in_thread"] and not typed._timer,
+                  f"10.5e.2b1: a key typed is saved, then checked: {k.sets} {spies.made()}")
+            k.sets.clear()
+            spies.calls.clear()
+            # Typed back to what is shown: nothing to save
+            back = k.row()
+            back.row.set_text("smoke-k-typing")
+            back.row.set_text("smoke-k-typed")
+            k.stored("smoke-k-other")
+            back.flush()
+            check(k.sets == [] and not back._timer and back.save_for_import()
+                  and config.get_setting(E2_KEY) == "smoke-k-other" and nothing_else(),
+                  f"10.5e.2b1: typed back, nothing saved over a newer key: {k.sets}")
+            # Typed while the saved key changed: a conflict
+            mine = k.row()
+            mine.row.set_text("smoke-k-mine")
+            k.stored("smoke-k-theirs")
+            mine.flush()
+            check(k.sets == [] and config.get_setting(E2_KEY) == "smoke-k-theirs"
+                  and mine.row.get_text() == "smoke-k-theirs" and not mine._timer
+                  and k.notes == [K_CONFLICT] and k.accepted == [] and spies.made() == [],
+                  f"10.5e.2b1: a conflict told, the saved key kept: {k.sets} {k.notes}")
+            k.notes.clear()
+            mine.row.set_text("smoke-k-mine")
+            k.stored("smoke-k-theirs2")
+            check(not mine.save_for_import() and k.sets == []
+                  and config.get_setting(E2_KEY) == "smoke-k-theirs2"
+                  and mine.row.get_text() == "smoke-k-theirs2" and nothing_else(),
+                  f"10.5e.2b1: a conflict before an import: refused, untold: {k.sets}")
+            # Not saved (app.json can't be used): not tried again by itself
+            failed = k.row()
+            failed.row.set_text("smoke-k-fail")
+            good = k.unusable()
+            failed.flush()
+            k.app.write_bytes(good)
+            marked = failed.row.has_css_class("error")
+            failed.flush()
+            failed._timeout()
+            check(marked and k.sets == [] and k.refusals == [("app.json", False)]
+                  and not failed.save_for_import() and k.sets == []
+                  and config.get_setting(E2_KEY) == "smoke-k-theirs2" and nothing_else(),
+                  f"10.5e.2b1: a key not saved isn't tried again: {k.sets} {k.refusals}")
+            failed.row.set_text("smoke-k-again")
+            failed.flush()
+            check(k.sets == [(E2_KEY, False)] and spies.made() == ["tasks.in_thread"]
+                  and not failed.row.has_css_class("error"),
+                  f"10.5e.2b1: typed again, tried again: {k.sets}")
+            k.sets.clear()
+            spies.calls.clear()
+            k.refusals.clear()
+            # Removing that fails: the key stays, not removed before an import
+            gone = k.row()
+            gone.row.set_text("")
+            good = k.unusable()
+            gone.flush()
+            k.app.write_bytes(good)
+            check(gone.row.has_css_class("error") and not gone.save_for_import()
+                  and k.sets == [] and config.get_setting(E2_KEY) == "smoke-k-again"
+                  and nothing_else(),
+                  f"10.5e.2b1: a failed removal not taken as done: {k.sets}")
+            # Emptied, app.json can't be used: no saved empty key
+            cleared = k.row()
+            cleared.row.set_text("")
+            k.refusals.clear()
+            good = k.unusable()
+            result = cleared.save_for_import()
+            untouched = k.row()                 # nothing typed: nothing to save
+            untouched_result = untouched.save_for_import()
+            k.app.write_bytes(good)
+            check(not result and untouched_result and k.sets == []
+                  and k.refusals == [("app.json", True)]
+                  and cleared.row.has_css_class("error") and nothing_else(),
+                  f"10.5e.2b1: an emptied key and unusable app.json refuse the "
+                  f"import: {k.sets} {k.refusals}")
+            # K2: typed and waiting, saved once before an import, silently
+            k2 = k.row()
+            k2.row.set_text("smoke-k-k2")
+            check(k2.save_for_import() and k.sets == [(E2_KEY, True)]
+                  and config.get_setting(E2_KEY) == "smoke-k-k2" and not k2._timer
+                  and nothing_else() and k2.save_for_import()
+                  and k.sets == [(E2_KEY, True)],
+                  f"10.5e.2b1: saved once before an import, nothing asked or "
+                  f"told: {k.sets} {spies.made()}")
+        logged = session_log.LOG_FILE.read_text() if session_log.LOG_FILE.is_file() else ""
+        check("smoke-k-" not in logged, "10.5e.2b1: no key in the log")
+    yield "key rows save only what is typed", key_row_saves_only_what_is_typed
+
+    def key_rows_replaced_change_nothing():
+        """B1, B4: settle() saves a key typed and waiting, without asking
+        SteamGridDB, telling it saved or calling accepted() (a conflict
+        told as by flush()); then nothing more of the row, also no late
+        answer. A cover search: closing it saves no key shown as read over
+        one saved since; once its Games page was replaced, its key row
+        saves, checks and tells nothing, a late answer neither, and no
+        cover is downloaded."""
+        held = win._covers_held
+        with E2Spies(skip={"config.write_file", "config.set_setting",
+                           "cover_search.CoverSearch"}) as spies, KeyRows() as k:
+            try:
+                def nothing_else():
+                    return k.notes == [] and k.accepted == [] and spies.made() == []
+                # settle(): saved as typed, nothing asked, told or accepted
+                asked = k.row()
+                asked.row.set_text("smoke-k-asked")
+                asked.flush()
+                answer = [a for w, a in spies.calls if w == "tasks.in_thread"][-1][1]
+                k.sets.clear()
+                spies.calls.clear()
+                waiting = k.row()
+                waiting.row.set_text("smoke-k-settle")
+                waiting.settle()
+                asked.settle()
+                answer(None, None)                  # SteamGridDB took it, late
+                check(k.sets == [(E2_KEY, False)] and waiting._retired
+                      and config.get_setting(E2_KEY) == "smoke-k-settle"
+                      and not waiting._timer and nothing_else(),
+                      f"10.5e.2b1: settle() saves, asks and tells nothing: "
+                      f"{k.sets} {k.notes} {spies.made()}")
+                k.sets.clear()
+                waiting.row.set_text("smoke-k-later")
+                waiting.row.emit("entry-activated")
+                waiting.flush()
+                check(not waiting._timer and waiting.save_for_import()
+                      and k.sets == [] and nothing_else(),
+                      f"10.5e.2b1: a row replaced saves nothing more: {k.sets}")
+                still = k.row()
+                k.stored("smoke-k-still")
+                still.settle()
+                clash = k.row()
+                clash.row.set_text("smoke-k-clash")
+                k.stored("smoke-k-clash2")
+                clash.settle()
+                check(k.sets == [] and config.get_setting(E2_KEY) == "smoke-k-clash2"
+                      and k.notes == [K_CONFLICT] and k.accepted == []
+                      and spies.made() == [],
+                      f"10.5e.2b1: settle() with nothing waiting or a conflict: "
+                      f"nothing saved: {k.sets} {k.notes}")
+                k.notes.clear()
+                # A cover search closed: nothing saved over a key saved since
+                k.stored(None)
+                fresh = cover_search.CoverSearch(win.games_page, {"name": "Smoke K"})
+                k.stored("smoke-k-prefs")           # e.g. in the preferences
+                fresh._on_close(fresh.dialog)       # what closing it runs
+                fresh.dialog.force_close()
+                k.stored(None)
+                again = cover_search.CoverSearch(win.games_page, {"name": "Smoke K"})
+                k.stored("smoke-k-bad2")
+                again.nav.replace([again._key_page()])  # as after a refused key
+                k.stored("smoke-k-fixed2")
+                again._on_close(again.dialog)
+                again.dialog.force_close()
+                check(k.sets == [] and config.get_setting(E2_KEY) == "smoke-k-fixed2"
+                      and nothing_else(),
+                      f"10.5e.2b1: closing a cover search saves no key as shown: {k.sets}")
+                # Its Games page replaced: nothing of it any more
+                k.stored(None)
+                page = win.games_page
+                old = cover_search.CoverSearch(page, {"name": "Smoke K"})
+                old.key_row.row.set_text("good-k-early")
+                old.key_row.flush()
+                answer = [a for w, a in spies.calls if w == "tasks.in_thread"][-1][1]
+                check(k.sets == [(E2_KEY, False)]
+                      and config.get_setting(E2_KEY) == "good-k-early",
+                      f"10.5e.2b1: typed before, saved: {k.sets}")
+                k.sets.clear()
+                spies.calls.clear()
+                win._covers_held = True             # no download by the rebuild
+                win.flush_live = lambda: None       # no live change written
+                win.relocalize()
+                answer(None, None)                  # SteamGridDB took it, late
+                old.key_row.row.set_text("good-k-late")
+                old.key_row.row.emit("entry-activated")
+                old.key_row.flush()
+                old._choose({"url": "https://smoke.invalid/c.png"}, Gtk.Stack(),
+                            {"id": 1})
+                old._on_close(old.dialog)
+                check(page.retired and win.games_page is not page
+                      and k.sets == [] and nothing_else()
+                      and config.get_setting(E2_KEY) == "good-k-early"
+                      and old.nav.get_visible_page().get_tag() == "key"
+                      and not old.key_row._timer
+                      and win.games_page.key_entry.row.get_text() == "good-k-early",
+                      f"10.5e.2b1: the cover search of a page replaced changes "
+                      f"nothing: {k.sets} {k.notes} {spies.made()}")
+            finally:
+                win._covers_held = held
+                win.__dict__.pop("flush_live", None)
+                close_dialogs(win)
+        logged = session_log.LOG_FILE.read_text() if session_log.LOG_FILE.is_file() else ""
+        check("smoke-k-" not in logged and "good-k-" not in logged,
+              "10.5e.2b1: no key in the log")
+    yield "key rows replaced change nothing", key_rows_replaced_change_nothing
+    yield "no import told after it failed", lambda: check(
+        import_notes == [] and j3_close_error() is None,
+        f"10.5b: no success told for a failed import: {import_notes}")
 
     # -- tile grids of a page share their columns ------------------------
     shared_grids = {}
@@ -11091,7 +12310,16 @@ def trace_timing(event, since=None, **fields):
 
 def main():
     application = app.TunerApplication()
-    session_log.log.addHandler(Collect())
+
+    def gate_lost(where):
+        """Whether the error gate stopped working (decision 8): then a
+        failure, no further step, the app quit; never put back."""
+        problems = error_gate.problems()
+        for problem in problems:
+            failures.append(f"error gate not effective {where}: {problem}")
+        if problems:
+            application.quit()
+        return bool(problems)
 
     def run_steps():
         if started:     # activated again, e.g. by showing the window
@@ -11103,6 +12331,8 @@ def main():
         begun = []          # the names of the steps begun, in order
 
         def next_step():
+            if gate_lost("before the next step"):
+                return False
             try:
                 name, fn = next(it)
                 if os.environ.get("SMOKE_TRACE"):
@@ -11117,7 +12347,10 @@ def main():
             since = trace_timing("BEGIN", step=number, name=repr(name))
             ended = "aborted"       # left by an exception that isn't caught here
             try:
-                fn()
+                # Its ERROR records judged when it ends (smoke_errors.py)
+                with error_gate.scope(name, probe=name == PROBE_STEP) as scope:
+                    scope.expect_all(step_errors(name))
+                    fn()
                 ended = "returned"  # only that: its checks may have failed
                 steps_done.append(name)
             except Exception:
@@ -11126,7 +12359,7 @@ def main():
             finally:
                 if since is not None:
                     trace_timing("END", since, step=number, outcome=ended)
-            return True
+            return not gate_lost(f"after the step {name!r}")
         GLib.timeout_add(STEP_MS, next_step)
         return False
 
@@ -11139,12 +12372,24 @@ def main():
     GLib.timeout_add_seconds(150, lambda: (failures.append("timeout"),
                                            trace_timing("TIMEOUT"),
                                            application.quit()))
-    session_log.setup()
-    config.migrate_config()
-    application.run([])
+    # setup() takes every handler away: the gate put back right after,
+    # once; what it judged before is kept (K1)
+    if error_gate.after_setup(session_log.setup()):
+        config.migrate_config()
+        application.run([])
+    else:
+        failures.append("the error gate doesn't work after session_log.setup(): "
+                        "nothing run")
+    error_gate.finish()
+    if finished and error_gate.probe_accepted != 1:
+        failures.append(f"error gate probe: {error_gate.probe_accepted} records "
+                        "accepted, not 1")
+    failures.extend(f"log: {f}" for f in error_gate.failures)
     if not finished and "timeout" not in failures:
         failures.append("the app ended before all steps ran")
     print(f"steps done: {len(steps_done)}")
+    print(f"expected ERROR records: {error_gate.accepted}, "
+          f"probe: {error_gate.probe_accepted}")
     print(f"failures: {len(failures)}")
     for f in failures:
         print("  -", f)

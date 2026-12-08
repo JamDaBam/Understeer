@@ -34,6 +34,7 @@ class GamesPage:
         self.games, self.loaded = config.read_games()
         self.running = set()
         self.replaced = False       # the window made a new page (language, import)
+        self.retired = False        # ... and nothing changes from this one (retire())
         self._downloading = set()   # ids of games whose cover is being fetched
         self._failed = set()        # ... or that had no cover online
         self._search = None         # counts of a search the user started
@@ -100,8 +101,47 @@ class GamesPage:
             self.refresh()
 
     def reload(self):
-        """Read games.json again, e.g. once renaming a preset wrote it."""
+        """Read games.json again, e.g. once renaming a preset wrote it.
+        Never for a page retired (retire())."""
+        if self._retired("read again"):
+            return
         self.games, self.loaded = config.read_games()
+
+    def retire(self):
+        """The window made a new page (language, import): from this one
+        nothing changes any more, whatever still calls it (the Undo of a
+        message, a download finishing, a dialog left open, a callback
+        late): no games saved, nothing put in or taken from the bin, no
+        picture copied or deleted, no download started, no setting saved.
+        Its games may be older than what is stored now; read again, they
+        would be saved over what the new page holds: they never are, it
+        isn't undone. A key typed and still waiting for its timer is
+        saved now (KeyRow.settle(): a refusal or a conflict told, but
+        SteamGridDB not asked, the key not told as saved, no covers
+        searched with it); then nothing more of its key row, and the key
+        row of a cover search left open saves, checks and tells nothing
+        either, and downloads no cover. Once only."""
+        if self.retired:
+            return
+        self.retired = self.replaced = True
+        self.loaded = config.UNUSABLE
+        self._search = None
+        self.key_entry.settle()
+        log.info("Games page replaced: nothing changes from the one before")
+
+    def _retired(self, what):
+        """Whether this page is retired (retire()): then what was asked
+        isn't done, only logged."""
+        if self.retired:
+            log.info("Not done from a Games page replaced: %s", what)
+        return self.retired
+
+    def _write_games(self, automatic=False):
+        """config.save_games() of the games here; never from a page
+        retired (retire())."""
+        if self._retired("save the games"):
+            return False
+        return config.save_games(self.games, self.loaded, automatic)
 
     def _copy(self):
         """The games as they are, to go back to if saving a change fails
@@ -126,7 +166,10 @@ class GamesPage:
     def _can_save(self, automatic=False):
         """Whether games.json can be saved now: checked before anything
         changes (the games, the bin, pictures). If not, told
-        (_not_saved()), and nothing is to change."""
+        (_not_saved()), and nothing is to change. Never for a page retired
+        (retire()): nothing told, nothing read again."""
+        if self._retired("change the games"):
+            return False
         if config.games_writable(self.loaded, automatic):
             return True
         self._not_saved(automatic=automatic)
@@ -135,7 +178,7 @@ class GamesPage:
     def _save(self, before=None, automatic=False, partly=None):
         """Save the games, changed from before (_copy()); whether they
         were written. If not: _not_saved(before, automatic, partly)."""
-        if config.save_games(self.games, self.loaded, automatic):
+        if self._write_games(automatic):
             self.loaded = config.OK
             return True
         self._not_saved(before, automatic, partly)
@@ -151,7 +194,10 @@ class GamesPage:
         can't be used now is held as such: once repaired, the games are
         read again before any change is saved. The tiles are built again;
         told unless automatic. partly: what was done all the same, told
-        instead of the plain message; then nothing is read again now."""
+        instead of the plain message; then nothing is read again now.
+        Nothing for a page retired (retire()): it isn't read again."""
+        if self._retired("read again after not saving"):
+            return
         games, state = config.read_games()
         reread = self.loaded != config.OK \
             and state not in (config.UNUSABLE, self.loaded) and partly is None
@@ -177,7 +223,7 @@ class GamesPage:
 
     def _on_download_toggled(self, row, _param):
         active = row.get_active()
-        if prefs.restoring(row):
+        if prefs.restoring(row) or self._retired("save cover downloads"):
             return
         if not config.set_setting("download_covers", active or None):
             # Not saved: shown as it is stored, which is what counts
@@ -190,13 +236,16 @@ class GamesPage:
             self.search_covers()
 
     def _on_key_accepted(self):
+        if self._retired("search covers with the key"):
+            return
         self._failed.clear()                # may find more now
         if config.get_setting("download_covers", False):
             self.refresh()
 
     def key_changed(self):
-        """The cover search saved a key."""
-        self.key_entry.show_saved()
+        """The cover search saved a key: shown, unless a key typed here
+        waits (KeyRow.saved_elsewhere())."""
+        self.key_entry.saved_elsewhere()
 
     # -- tiles ---------------------------------------------------------------
     def refresh(self):
@@ -227,7 +276,10 @@ class GamesPage:
 
     def _cover(self, game):
         path = self._cover_file(game)
-        if path is None and config.get_setting("download_covers", False) \
+        # Not by itself while the window holds them back (after an import
+        # stopped partway, until the user asks for covers: search_covers())
+        if path is None and not self.window._covers_held \
+                and config.get_setting("download_covers", False) \
                 and self._can_download(game):
             self._download(game)
         if path is not None:
@@ -377,6 +429,8 @@ class GamesPage:
         happens if games.json can't be saved, as far as that is known
         before (_can_save()). Only games listed here, these very objects
         (_listed()): nothing of one held from before goes to the bin."""
+        if self._retired("delete games"):
+            return
         removed = [g for g in removed if self._listed(g)]
         if not removed or not self._can_save():
             return
@@ -402,7 +456,7 @@ class GamesPage:
         items = [item for _game, item, _cover, _seen, _made in put]
         gone = set(id(g) for g, _item, _cover, _seen, _made in put)
         self.games = [g for g in self.games if id(g) not in gone]
-        if config.save_games(self.games, self.loaded):
+        if self._write_games():
             self.loaded = config.OK
         else:
             self._not_deleted(before, put)
@@ -484,8 +538,9 @@ class GamesPage:
         picture leave the bin (trash.read_game(), trash.drop()). Not saved:
         the games as before, the copy gone again (kept and told if it can't
         be), the item untouched. Not taken out of the bin: the game is
-        back all the same, which is told."""
-        if not self._can_save():
+        back all the same, which is told. Never from a page retired
+        (retire()), e.g. by the Undo of a message shown before."""
+        if self._retired("restore a game") or not self._can_save():
             return False
         try:
             found = trash.read_game(item, self.games)
@@ -500,7 +555,7 @@ class GamesPage:
         before = self._copy()
         self.games.append(game)
         self.games.sort(key=lambda g: g["name"].lower())
-        if not config.save_games(self.games, self.loaded):
+        if not self._write_games():
             left = copy is not None and not config.delete_game_cover(
                 copy, [held for _g, held in before], seen)
             self._not_saved(before, partly=_(
@@ -573,7 +628,9 @@ class GamesPage:
         quiet: found by itself (a download), nothing told; also not that
         games.json can't be saved, which stops it before the picture is
         copied (_can_save()). steamgriddb: the game's SteamGridDB id,
-        kept with the picture."""
+        kept with the picture. Never from a page retired (retire())."""
+        if self._retired("set a picture"):
+            return False
         try:
             Gdk.Texture.new_from_filename(path)
         except GLib.Error as e:
@@ -606,7 +663,7 @@ class GamesPage:
         game["cover"] = new.name
         if steamgriddb is not None:
             game["steamgriddb"] = steamgriddb
-        if not config.save_games(self.games, self.loaded, quiet):
+        if not self._write_games(quiet):
             # The game as before, with its old picture; the copy made here
             # goes again if it is still the one made (else kept, and told)
             left = not config.delete_game_cover(
@@ -625,7 +682,8 @@ class GamesPage:
     def _remove_cover(self, game):
         """Forget the picture chosen for game. Its file goes only once
         games.json is saved without it; if not, both stay as they were."""
-        if not self._listed(game) or not self._can_save():
+        if self._retired("remove a picture") or not self._listed(game) \
+                or not self._can_save():
             return
         before = self._copy()
         old = config.game_cover_path(game)
@@ -649,7 +707,15 @@ class GamesPage:
 
         Started by the user (switch, refresh button or tile menu), so it
         always says what happens, also when there is nothing to search.
+        Asked for, so covers are downloaded by themselves again too, if
+        the window held them back (_covers_held). Never from a page
+        retired (retire()).
         """
+        if self._retired("search covers"):
+            return
+        if self.window._covers_held:
+            self.window._covers_held = False
+            log.info("Cover downloads asked for: they start by themselves again")
         which = self.games if which is None else which
         missing = [g for g in which if self._cover_file(g) is None]
         possible = [g for g in missing if self._can_download(g)]
@@ -673,7 +739,10 @@ class GamesPage:
         self.refresh()                          # shows the spinners
 
     def _download(self, game):
-        """Fetch a missing cover: Steam's own, else SteamGridDB's."""
+        """Fetch a missing cover: Steam's own, else SteamGridDB's. Never
+        from a page retired (retire())."""
+        if self._retired("download a cover"):
+            return
         game_id = game["game"]
         if game_id in self._downloading or game_id in self._failed:
             return
@@ -686,7 +755,7 @@ class GamesPage:
             if appid:
                 path = games.download_cover(appid, config.COVER_DIR)
                 if path is not None:
-                    return "steam", path
+                    return "steam", path, None
             if not key:
                 return None
             url = steamgriddb.find_cover(game["name"], key, steam_appid=appid,
@@ -695,10 +764,11 @@ class GamesPage:
                 return None
             suffix = pathlib.PurePosixPath(url).suffix.lower() or ".img"
             tmp = config.COVER_DIR / f"steamgriddb-{abs(hash(game_id))}{suffix}"
-            return "steamgriddb", steamgriddb.download(url, tmp)
+            return ("steamgriddb",
+                    *cover_search.own_file(steamgriddb.download(url, tmp)))
 
         def done(result, error):
-            source, path = result or (None, None)
+            source, path, made = result or (None, None, None)
             self._downloading.discard(game_id)
             if error is not None:
                 log.warning("SteamGridDB cover for %s: %s", game["name"], error)
@@ -713,10 +783,9 @@ class GamesPage:
                     stale = True
                 elif not self.replaced and self._cover_file(game) is None:
                     shown = self.set_cover(game, str(path), quiet=True)
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
+                # Only the file this download made: one of another (e.g.
+                # of the page made again) under the same name is kept
+                cover_search.remove_own(path, made)
             if self.replaced:
                 return
             found = not stale and source is not None \
@@ -773,7 +842,10 @@ class GamesPage:
         self.window._notify(text, button, action)
 
     def choose_covers(self, chosen):
-        """Pick covers on SteamGridDB for these games, one after another."""
+        """Pick covers on SteamGridDB for these games, one after another.
+        Never from a page retired (retire())."""
+        if self._retired("choose covers"):
+            return
         chosen = [g for g in chosen if self._listed(g)]
         if chosen:
             log.info("Choosing covers for %s", ", ".join(g["name"] for g in chosen))

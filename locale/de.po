@@ -1787,13 +1787,45 @@ msgstr "Diese Datei wurde nicht von Understeer exportiert oder ist beschädigt."
 msgid "Import from This File?"
 msgstr "Aus dieser Datei importieren?"
 
-#: understeer/ui/preferences.py:477
-msgid "Presets: {presets} · Games: {games} · Pictures: {covers}\n\nPresets and games with the same name are replaced, everything else stays. Settings like the language and slot names are taken from the file.\n\nThe current state is saved first, as before-import.zip next to the log file."
-msgstr "Presets: {presets} · Spiele: {games} · Bilder: {covers}\n\nGleichnamige Presets und Spiele werden ersetzt, alles andere bleibt. Einstellungen wie Sprache und Slot-Namen werden aus der Datei übernommen.\n\nDer aktuelle Stand wird vorher als before-import.zip neben der Logdatei gesichert."
+#: understeer/ui/preferences.py:489
+msgid "Presets: {presets} · Games: {games} · Pictures: {covers}\n\nPresets and games with the same name are replaced, everything else stays. Settings like the language and slot names are taken from the file.\n\nBefore anything is changed, a safety copy of every file the import changes is made in {folder}. It is private: it holds your settings as they are, also those that stay on this computer, and your pictures, so don't share it. It is no export and can't be imported: the README.txt in it says how to put the files back by hand."
+msgstr "Presets: {presets} · Spiele: {games} · Bilder: {covers}\n\nGleichnamige Presets und Spiele werden ersetzt, alles andere bleibt. Einstellungen wie Sprache und Slot-Namen werden aus der Datei übernommen.\n\nBevor etwas geändert wird, wird von jeder Datei, die der Import ändert, eine Sicherheitskopie in {folder} angelegt. Sie ist privat: Sie enthält deine Einstellungen, wie sie sind, auch die, die nur auf diesem Computer bleiben, und deine Bilder. Gib sie also nicht weiter. Sie ist kein Export und lässt sich nicht importieren: Die darin enthaltene README.txt beschreibt, wie du die Dateien von Hand zurückholst."
 
-#: understeer/ui/preferences.py:515
-msgid "Imported (presets: {presets}, games: {games})"
-msgstr "Importiert (Presets: {presets}, Spiele: {games})"
+#: understeer/ui/preferences.py:518
+msgid "No safety copy could be made, so nothing was imported.\n\n{error}"
+msgstr "Es konnte keine Sicherheitskopie angelegt werden, daher wurde nichts importiert.\n\n{error}"
+
+#: understeer/ui/preferences.py:521
+msgid "No safety copy could be made, so nothing was imported. A file was left at {path}, but it could not be checked: don't rely on it to put anything back.\n\n{error}"
+msgstr "Es konnte keine Sicherheitskopie angelegt werden, daher wurde nichts importiert. Unter {path} blieb eine Datei zurück, die aber nicht geprüft werden konnte: Verlass dich nicht darauf, um etwas zurückzuholen.\n\n{error}"
+
+#: understeer/ui/preferences.py:529
+msgid "Nothing was imported.\n\n{error}"
+msgstr "Es wurde nichts importiert.\n\n{error}"
+
+#: understeer/ui/preferences.py:535
+msgid "Nothing was imported: there is no usable safety copy for it.\n\n{error}"
+msgstr "Es wurde nichts importiert: Dafür gibt es keine verwendbare Sicherheitskopie.\n\n{error}"
+
+#: understeer/ui/preferences.py:538
+msgid "Nothing was imported: the safety copy made for it can no longer be used (it is missing or was changed). Don't rely on {path} to put anything back.\n\n{error}"
+msgstr "Es wurde nichts importiert: Die dafür angelegte Sicherheitskopie ist nicht mehr verwendbar (sie fehlt oder wurde verändert). Verlass dich nicht auf {path}, um etwas zurückzuholen.\n\n{error}"
+
+#: understeer/ui/preferences.py:548
+msgid "Nothing was imported, nothing was changed. The safety copy made and checked before is {path}.\n\n{error}"
+msgstr "Es wurde nichts importiert und nichts geändert. Die vorher angelegte und geprüfte Sicherheitskopie ist {path}.\n\n{error}"
+
+#: understeer/ui/preferences.py:556
+msgid "The import stopped partway: some of it may be imported already.\n\n{error}"
+msgstr "Der Import wurde unterbrochen: Ein Teil davon kann bereits übernommen sein.\n\n{error}"
+
+#: understeer/ui/preferences.py:559
+msgid "The import stopped partway: some of it may be imported already. The safety copy made and checked before it is {path}: the README.txt in it says how to put back the state before by hand.\n\n{error}"
+msgstr "Der Import wurde unterbrochen: Ein Teil davon kann bereits übernommen sein. Die vorher angelegte und geprüfte Sicherheitskopie ist {path}: Die darin enthaltene README.txt beschreibt, wie du den vorherigen Stand von Hand zurückholst.\n\n{error}"
+
+#: understeer/ui/preferences.py:585
+msgid "Imported (presets: {presets}, games: {games})\nCopy: {name}"
+msgstr "Importiert (Presets: {presets}, Spiele: {games})\nKopie: {name}"
 
 #: understeer/ui/presets.py:24
 msgid "Preset “{name}” applied."
