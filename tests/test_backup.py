@@ -2651,3 +2651,270 @@ def test_a_safety_copy_holds_pictures_written_over_and_notes_new_files(
     assert (cfg / "covers" / "new.png").read_bytes() == b"new"
     assert (cfg / "New.json").is_file()
     assert (cfg / "settings" / "app.json").read_bytes() == app_before
+
+
+# -- 10.5i.2: the temporary copy told by its descriptor, open until the end -----
+class _OwnTemp:
+    """The temporary file of our own (made by os.open() with O_CREAT, its
+    name starting with prefix) watched through os.open(), os.close(),
+    os.stat(), os.link() and os.unlink(), each wrapping what is there
+    when made. events: (what, open) for each os.stat() ("stat"),
+    os.link() ("link") and os.unlink() ("unlink") of its name and each
+    os.close() ("close") of its descriptor; open: whether that was still
+    open then (not closed, fstat() of it the file made). lives: each
+    descriptor os.open() gave, one entry for each time its number is
+    given ({"fd", "path", "made": (device, inode) as opened, "closed":
+    times closed}); live: {number: entry} of those still open; problems:
+    what doesn't fit (_closing())."""
+
+    def __init__(self, monkeypatch, prefix):
+        self.prefix, self.events = prefix, []
+        self.lives, self.live, self.problems = [], {}, []
+        self.name = self.fd = self.made = None
+        self.closed = False
+        self._real = {n: getattr(os, n) for n in ("open", "close", "stat", "link", "unlink",
+                                                  "fstat")}
+        for n in ("open", "close", "stat", "link", "unlink"):
+            monkeypatch.setattr(os, n, getattr(self, "_" + n))
+
+    def is_open(self):
+        if self.fd is None or self.closed:
+            return False
+        try:
+            st = self._real["fstat"](self.fd)
+        except OSError:
+            return False
+        return (st.st_dev, st.st_ino) == self.made
+
+    def closed_once(self):
+        """At least one descriptor opened, none still open, each closed
+        exactly once, no problem seen."""
+        return (bool(self.lives) and not self.live and not self.problems
+                and all(life["closed"] == 1 for life in self.lives))
+
+    def _identity(self, fd):
+        st = self._real["fstat"](fd)
+        return st.st_dev, st.st_ino
+
+    def _note(self, what, name):
+        if self.name is not None and str(name) == self.name:
+            self.events.append((what, self.is_open()))
+
+    def _open(self, path, flags, mode=0o777, *, dir_fd=None):
+        fd = self._real["open"](path, flags, mode, dir_fd=dir_fd)
+        try:                            # the descriptor is given back in any case
+            self._opened(fd, path, flags)
+        except BaseException as e:
+            self.problems.append(("not watched when opened", fd, str(path), repr(e)))
+        return fd
+
+    def _opened(self, fd, path, flags):
+        try:
+            made = self._identity(fd)
+        except OSError as e:
+            made = None
+            self.problems.append(("no identity when opened", fd, str(path), repr(e)))
+        if fd in self.live:             # closed some other way, its number given again
+            self.problems.append(("opened while still open", fd, str(path)))
+        life = {"fd": fd, "path": str(path), "made": made, "closed": 0}
+        self.lives.append(life)
+        self.live[fd] = life
+        if fd == self.fd:
+            self.fd = None              # its number given again: no longer ours
+        if flags & os.O_CREAT and os.path.basename(str(path)).startswith(self.prefix):
+            self.name, self.fd, self.made = str(path), fd, made
+            self.closed = False
+
+    def _close(self, fd):
+        try:                            # closed in any case, as asked
+            self._closing(fd)
+        except BaseException as e:
+            self.problems.append(("not watched when closed", fd, repr(e)))
+        return self._real["close"](fd)
+
+    def _closing(self, fd):
+        """Book the close of fd, right before it is closed: to the one
+        opened under its number and still open if it is that file (device
+        and inode as opened), else a problem. A descriptor of something
+        not opened here (e.g. a pipe of subprocess) is no one's: not
+        booked. A number not open at all: closed twice (or never opened),
+        a problem. Not told apart: closed twice once the number was given
+        to something not opened here."""
+        if fd == self.fd:
+            self.events.append(("close", self.is_open()))
+            self.closed = True
+        try:
+            now = self._identity(fd)
+        except OSError:
+            now = None
+        life = self.live.pop(fd, None)
+        if life is None:
+            if now is None:
+                self.problems.append(("closed, not open", fd))
+            return
+        life["closed"] += 1
+        if now is None or now != life["made"]:
+            self.problems.append(("closed, not the file opened", fd, life["path"]))
+
+    def _stat(self, path, *args, **kwargs):
+        self._note("stat", path)
+        return self._real["stat"](path, *args, **kwargs)
+
+    def _link(self, src, dst, **kwargs):
+        self._note("link", src)
+        return self._real["link"](src, dst, **kwargs)
+
+    def _unlink(self, path, **kwargs):
+        self._note("unlink", path)
+        return self._real["unlink"](path, **kwargs)
+
+
+def _safety_ready(tmp_path):
+    """(found, its plan, the folder for safety copies, made 0700)."""
+    found = full_backup(tmp_path / "in.zip")
+    this_computer()
+    folder = _safety_folder()
+    folder.mkdir(parents=True)
+    os.chmod(folder, 0o700)
+    return found, backup.plan_import(found), folder
+
+
+def test_the_temporary_copy_stays_open_until_the_copy_is_checked(home, tmp_path, watch,
+                                                                 monkeypatch):
+    """Its descriptor open while its name is checked as ours, linked to the
+    copy's name, deleted and the copy read back; closed once after that,
+    every descriptor once."""
+    found, plan, folder = _safety_ready(tmp_path)
+    real_check = backup._check_published
+    with monkeypatch.context() as m:
+        temp = _OwnTemp(m, ".understeer-safety-")
+
+        def check(*args):
+            temp.events.append(("check", temp.is_open()))
+            return real_check(*args)
+        m.setattr(backup, "_check_published", check)
+        copy = backup.safety_copy(plan)
+    assert temp.events == [("stat", True), ("link", True), ("stat", True), ("unlink", True),
+                           ("check", True), ("close", True)]
+    assert temp.closed_once()
+    assert os.listdir(folder) == [copy.path.name]
+    backup.import_(found, copy)                     # the copy as made is used
+
+
+@pytest.mark.parametrize("when", ["before-the-check", "at-the-link"])
+def test_a_file_put_in_place_of_the_temporary_copy_is_left_alone(home, tmp_path, watch,
+                                                                 monkeypatch, caplog, when):
+    """Someone else's under the name of our temporary file (right before
+    the last check, or right before linking it fails): not published,
+    not deleted; ours told by its descriptor, open all along; no import
+    begun."""
+    found, plan, folder = _safety_ready(tmp_path)
+    real_open, real_unlink, real_close = os.open, os.unlink, os.close
+    real_fsync, calls = os.fsync, []
+
+    def theirs():
+        for name in os.listdir(folder):
+            if name.startswith(".understeer-safety-"):
+                real_unlink(folder / name)
+                fd = real_open(folder / name,
+                               os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                os.write(fd, b"someone else's")
+                real_close(fd)
+
+    def fsync(fd):
+        calls.append(fd)
+        if when == "before-the-check" and len(calls) == 1:     # the temporary file
+            theirs()
+        return real_fsync(fd)
+
+    def link(*_args, **_kwargs):
+        theirs()
+        raise OSError(errno.EIO, "test: not linked")
+    here = tree(tmp_path / "a")
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", fsync)
+        if when == "at-the-link":
+            m.setattr(os, "link", link)
+        temp = _OwnTemp(m, ".understeer-safety-")
+        with caplog.at_level("WARNING", logger="understeer.config"):
+            with pytest.raises(backup.CopyFailed) as failed:
+                backup.safety_copy(plan)
+    if when == "before-the-check":
+        assert "temporary file was replaced" in str(failed.value)
+        assert temp.events == [("stat", True), ("stat", True), ("close", True)]
+    else:
+        assert temp.events == [("stat", True), ("link", True), ("stat", True),
+                               ("close", True)]
+    assert temp.closed_once()
+    assert failed.value.made is None and failed.value.verified is None
+    [name] = os.listdir(folder)
+    assert name.startswith(".understeer-safety-")
+    assert (folder / name).read_bytes() == b"someone else's"
+    assert any(m.startswith("Not deleted") for m in caplog.messages)
+    assert tree(tmp_path / "a") == here and watch.writes == []
+    with pytest.raises(backup.Refused, match="no safety copy made"):
+        backup.import_(found, None)
+    assert tree(tmp_path / "a") == here and watch.writes == []
+
+
+@pytest.mark.parametrize("which", ["temporary", "folder"])
+def test_a_close_failing_once_the_copy_is_checked_names_it(home, tmp_path, watch,
+                                                           monkeypatch, which):
+    """Closing the temporary file or the folder fails (closed even so) once
+    the copy was published and checked: CopyFailed naming the copy, which
+    stays; closing never tried again; nothing imported."""
+    _found, plan, folder = _safety_ready(tmp_path)
+    temp = _OwnTemp(monkeypatch, ".understeer-safety-")
+    real_close, failed = os.close, []
+
+    def close(fd):
+        real_close(fd)
+        if not failed and ((which == "temporary" and fd == temp.fd)
+                           or (which == "folder" and temp.closed and fd != temp.fd)):
+            failed.append(fd)
+            raise OSError(errno.EIO, "test: closing failed")
+    here = tree(tmp_path / "a")
+    monkeypatch.setattr(os, "close", close)
+    with pytest.raises(backup.CopyFailed) as failed_copy:
+        backup.safety_copy(plan)
+    assert len(failed) == 1 and temp.closed_once()
+    [name] = _copies_in(folder)
+    assert os.listdir(folder) == [name]
+    assert failed_copy.value.made == folder / name and failed_copy.value.verified is None
+    assert "test: closing failed" in str(failed_copy.value)
+    assert tree(tmp_path / "a") == here and watch.writes == []
+
+
+def test_a_close_failing_after_a_copy_failed_doesnt_hide_why(home, tmp_path, watch,
+                                                             monkeypatch, caplog):
+    """The temporary file's fsync() fails, then closing it and the folder
+    too (closed even so): CopyFailed telling that fsync(), each closing
+    error logged, never tried again; nothing published, ours deleted."""
+    _found, plan, folder = _safety_ready(tmp_path)
+    failed = []
+
+    def fsync(_fd):
+        failed.append("fsync")
+        raise OSError(errno.EIO, "test: not made durable")
+    here = tree(tmp_path / "a")
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", fsync)
+        temp = _OwnTemp(m, ".understeer-safety-")
+        real_close = os.close
+
+        def close(fd):
+            real_close(fd)
+            if failed:
+                failed.append(fd)
+                raise OSError(errno.EIO, "test: closing failed")
+        m.setattr(os, "close", close)
+        with caplog.at_level("WARNING", logger="understeer.config"):
+            with pytest.raises(backup.CopyFailed) as failed_copy:
+                backup.safety_copy(plan)
+    assert "test: not made durable" in str(failed_copy.value)
+    assert failed_copy.value.made is None
+    assert len(failed) == 3 and temp.closed_once()              # temporary file, folder
+    assert temp.events == [("stat", True), ("unlink", True), ("close", True)]
+    assert sum(m.startswith("Could not close") for m in caplog.messages) == 2
+    assert os.listdir(folder) == []
+    assert tree(tmp_path / "a") == here and watch.writes == []

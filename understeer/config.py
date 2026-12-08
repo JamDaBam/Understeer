@@ -607,31 +607,41 @@ def _import_temp_name():
 
 
 def _own_temp(fd, path):
-    """(name, file descriptor, os.fstat()) of a new temporary file of our
-    own (0600) in the folder fd: O_EXCL, so a name taken (by anything,
-    also a symlink or FIFO) is never opened, only another one tried."""
+    """(name, file descriptor) of a new temporary file of our own (0600)
+    in the folder fd: O_EXCL, so a name taken (by anything, also a
+    symlink or FIFO) is never opened, only another one tried. The
+    descriptor is kept open for as long as the file is used: it is what
+    tells the file as ours (_is_own_temp())."""
     for _ in range(IMPORT_TEMP_TRIES):
         name = _import_temp_name()
         try:
             temp = os.open(name, _TEMP_FLAGS, 0o600, dir_fd=fd)
         except FileExistsError:
             continue
-        try:
-            return name, temp, os.fstat(temp)
-        except BaseException:
-            os.close(temp)
-            _remove_own(fd, name, None)
-            raise
+        return name, temp
     raise OSError(errno.EEXIST, "no free name for a temporary file", str(path.parent))
 
 
-def _remove_own(fd, name, own):
+def _is_own_temp(fd, name, temp):
+    """Whether name in the folder fd is (not through a symlink) the
+    regular file of the file descriptor temp, which must still be open:
+    while it is, its file isn't freed, so no other file can have its
+    device and inode number (a number freed may be given again at once).
+    Raises OSError (FileNotFoundError if nothing is there)."""
+    own = os.fstat(temp)
+    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    return stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == (own.st_dev, own.st_ino)
+
+
+def _remove_own(fd, name, temp):
     """Delete the temporary file name in the folder fd if it is still our
-    own (own: its os.fstat()); anything else there is left. Never raises:
-    one that can't be deleted is logged."""
+    own: the file of the file descriptor temp, still open
+    (_is_own_temp()). Anything else there is left, also when that can't
+    be told. Never raises: one not deleted is logged. Not safe from a
+    race: a file put there right between the check and the deletion
+    isn't noticed."""
     try:
-        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if own is None or (st.st_dev, st.st_ino) != (own.st_dev, own.st_ino):
+        if not _is_own_temp(fd, name, temp):
             log.warning("Not deleted (not the file made here): %s", name)
             return
         os.unlink(name, dir_fd=fd)
@@ -639,6 +649,16 @@ def _remove_own(fd, name, own):
         pass
     except OSError as e:
         log.warning("Could not delete %s: %s", name, e)
+
+
+def _close_after_error(fd, what):
+    """Close the file descriptor fd while an error is on its way: an
+    error closing it is logged, not raised, so it doesn't hide that one
+    (and closing isn't tried again)."""
+    try:
+        os.close(fd)
+    except OSError as e:
+        log.warning("Could not close %s: %s", what, e)
 
 
 def _write_all(fd, data):
@@ -657,8 +677,10 @@ def write_import_file(target, data, folder=None):
     one, fsync()ed, put in place, then the folder fsync()ed.
 
     Raises WriteRefused if the file wasn't changed, WriteUnfinished if it
-    was replaced but making that durable failed (both OSError). Nothing
-    is undone; no other file is opened, changed or deleted."""
+    was replaced but what followed (closing the temporary file or the
+    folder, making it durable) failed (both OSError); an error closing
+    a file once another error is on its way is logged, not raised.
+    Nothing is undone; no other file is opened, changed or deleted."""
     if not isinstance(target, ImportTarget):
         raise TypeError(f"no ImportTarget: {target!r}")
     path = target.path
@@ -680,35 +702,42 @@ def write_import_file(target, data, folder=None):
             st = _regular_or_missing(fd, path.name, path)
             if (None if st is None else _target_identity(st)) != target.seen:
                 raise OSError(errno.ESTALE, "changed since it was checked")
-            name, temp, own = _own_temp(fd, path)
+            name, temp = _own_temp(fd, path)
         except OSError as e:
             raise WriteRefused(e.errno, f"not written: {e}", str(path)) from e
+        # temp stays open until the file is put in place or deleted
         try:
             try:
                 _write_all(temp, data)
                 os.fchmod(temp, 0o600 if target.mode is None
                           else target.mode & 0o777)
                 os.fsync(temp)
-            finally:
-                os.close(temp)
-            # Once more right before the replace, and that the temporary
-            # file is still our own
-            st = _regular_or_missing(fd, path.name, path)
-            if (None if st is None else _target_identity(st)) != target.seen:
-                raise OSError(errno.ESTALE, "changed since it was checked")
-            mine = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if (mine.st_dev, mine.st_ino) != (own.st_dev, own.st_ino):
-                raise OSError(errno.ESTALE, "its temporary file was replaced")
-            os.replace(name, path.name, src_dir_fd=fd, dst_dir_fd=fd)
-        except OSError as e:
-            _remove_own(fd, name, own)
-            raise WriteRefused(e.errno, f"not written: {e}", str(path)) from e
+                # Once more right before the replace, and that the
+                # temporary file is still our own
+                st = _regular_or_missing(fd, path.name, path)
+                if (None if st is None else _target_identity(st)) != target.seen:
+                    raise OSError(errno.ESTALE, "changed since it was checked")
+                if not _is_own_temp(fd, name, temp):
+                    raise OSError(errno.ESTALE, "its temporary file was replaced")
+                os.replace(name, path.name, src_dir_fd=fd, dst_dir_fd=fd)
+            except OSError as e:
+                _remove_own(fd, name, temp)
+                raise WriteRefused(e.errno, f"not written: {e}", str(path)) from e
+        except BaseException:
+            _close_after_error(temp, name)
+            raise
         try:
+            os.close(temp)
             os.fsync(fd)
         except OSError as e:
             raise WriteUnfinished(e.errno, f"written, but then: {e}", str(path)) from e
-    finally:
+    except BaseException:
+        _close_after_error(fd, path.parent)
+        raise
+    try:
         os.close(fd)
+    except OSError as e:
+        raise WriteUnfinished(e.errno, f"written, but then: {e}", str(path)) from e
 
 
 def read_import_target(target, limit):

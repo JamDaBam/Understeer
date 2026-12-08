@@ -763,46 +763,67 @@ class GamesPage:
             if url is None:
                 return None
             suffix = pathlib.PurePosixPath(url).suffix.lower() or ".img"
-            tmp = config.COVER_DIR / f"steamgriddb-{abs(hash(game_id))}{suffix}"
+            # A file of its own for each download (never one of another)
+            tmp = cover_search.download_path(suffix)
             return ("steamgriddb",
                     *cover_search.own_file(steamgriddb.download(url, tmp)))
 
         def done(result, error):
             source, path, made = result or (None, None, None)
             self._downloading.discard(game_id)
-            if error is not None:
-                log.warning("SteamGridDB cover for %s: %s", game["name"], error)
-            shown = stale = False
-            if source == "steamgriddb":
-                # Not from a page the window has replaced: its games are
-                # old, saving them would undo what changed since. Not for
-                # a game held from before the games were read again or
-                # deleted (the same object only, set_cover()): nothing
-                # changes then, and it isn't told as found
-                if not self.replaced and not self._listed(game):
-                    stale = True
-                elif not self.replaced and self._cover_file(game) is None:
-                    shown = self.set_cover(game, str(path), quiet=True)
-                # Only the file this download made: one of another (e.g.
-                # of the page made again) under the same name is kept
-                cover_search.remove_own(path, made)
-            if self.replaced:
-                return
-            found = not stale and source is not None \
-                and self._cover_file(game) is not None
-            if found:
-                log.info("Downloaded cover for %s from %s", game["name"], source)
-            elif stale:
-                log.info("Cover for %s not taken: the game changed meanwhile",
-                         game["name"])
-            else:
-                log.info("No cover online for %s", game["name"])
-                self._failed.add(game_id)
-            self._report_search(game_id, found, error)
-            if not shown:                       # set_cover() showed it already
-                self.refresh()
+            try:
+                self._downloaded(game, game_id, source, path, made, error)
+            finally:
+                # Only the file this download made, in any case (also on a
+                # page replaced): one of another under its name is kept
+                if source == "steamgriddb":
+                    cover_search.remove_own(path, made)
 
         tasks.in_thread(work, done, steamgriddb.Error)
+
+    def _downloaded(self, game, game_id, source, path, made, error):
+        """What a cover download (_download()) found for game: (source,
+        path, made) as its work gave them (made: what
+        cover_search.own_file() saw of a SteamGridDB file, which is used
+        only while it is still that file), or the error. Leaves the file
+        to its caller."""
+        if error is not None:
+            log.warning("SteamGridDB cover for %s: %s", game["name"], error)
+        shown = stale = changed = False
+        if source == "steamgriddb":
+            # Not from a page the window has replaced: its games are
+            # old, saving them would undo what changed since. Not for
+            # a game held from before the games were read again or
+            # deleted (the same object only, set_cover()): nothing
+            # changes then, and it isn't told as found
+            if not self.replaced and not self._listed(game):
+                stale = True
+            elif not self.replaced and self._cover_file(game) is None:
+                if cover_search.is_own(path, made):
+                    shown = self.set_cover(game, str(path), quiet=True)
+                else:
+                    changed = True
+                    log.warning("Downloaded file %s not used: it isn't the one "
+                                "this download made", path.name)
+        if self.replaced:
+            return
+        found = not stale and not changed and source is not None \
+            and self._cover_file(game) is not None
+        if found:
+            log.info("Downloaded cover for %s from %s", game["name"], source)
+        elif stale:
+            log.info("Cover for %s not taken: the game changed meanwhile",
+                     game["name"])
+        elif changed:
+            log.info("Cover for %s not taken: its downloaded file changed",
+                     game["name"])
+            self._failed.add(game_id)
+        else:
+            log.info("No cover online for %s", game["name"])
+            self._failed.add(game_id)
+        self._report_search(game_id, found, error)
+        if not shown:                       # set_cover() showed it already
+            self.refresh()
 
     def _report_search(self, game_id, found, error=None):
         search = self._search

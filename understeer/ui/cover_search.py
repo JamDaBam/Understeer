@@ -2,6 +2,7 @@
 import logging
 import os
 import pathlib
+import secrets
 import stat
 import threading
 
@@ -50,16 +51,62 @@ def open_key_page(parent):
     Gtk.UriLauncher.new(steamgriddb.KEY_URL).launch(parent, None, None)
 
 
+DOWNLOAD_TRIES = 10     # names tried for the file of one download
+
+
+def _free(path):
+    """Whether nothing is at path, not even a symlink (an error looking
+    counts as taken)."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def download_path(suffix):
+    """A path of its own in COVER_DIR for the file of one SteamGridDB
+    download (suffix kept): 128 random bits in its name, nothing there
+    yet under it, nor under its .part name (config.write_file()). Names
+    taken are never used; raises steamgriddb.Error ("save") if no free
+    one is found. Checked only: a file put there right after isn't
+    noticed."""
+    for _attempt in range(DOWNLOAD_TRIES):
+        path = config.COVER_DIR / f"steamgriddb-{secrets.token_hex(16)}{suffix}"
+        if _free(path) and _free(path.with_name(path.name + ".part")):
+            return path
+        log.warning("Name for a downloaded picture taken: %s", path.name)
+    raise steamgriddb.Error("save", "no free name for a downloaded picture")
+
+
 def own_file(path):
     """(path, what identifies it) of the file a download just made, in
-    the thread that made it: (device, inode) of the regular file there
-    now, None if none is seen. remove_own() takes away only that file."""
+    the thread that made it: config._target_identity() (device, inode,
+    size, mtime_ns, ctime_ns) of the regular file there now, not through
+    a symlink; None if none is seen. is_own() tells whether it is still
+    that file, remove_own() takes away only that one. Seen after the
+    download, it doesn't prove where the file came from."""
     path = pathlib.Path(path)
     try:
         st = os.lstat(path)
     except OSError:
         return path, None
-    return path, (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
+    return path, config._target_identity(st) if stat.S_ISREG(st.st_mode) else None
+
+
+def is_own(path, made):
+    """Whether path is still the regular file own_file() saw (made), all
+    of its identity alike, not through a symlink; False if made is None
+    or it can't be told. Looks only, never raises."""
+    if made is None:
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and config._target_identity(st) == made
 
 
 def remove_own(path, made):
@@ -79,7 +126,7 @@ def remove_own(path, made):
     except OSError as e:
         log.warning("Downloaded file %s kept: %s", path.name, e.strerror)
         return
-    if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != made:
+    if not stat.S_ISREG(st.st_mode) or config._target_identity(st) != made:
         log.warning("Downloaded file %s kept: it isn't the one this download "
                     "made", path.name)
         return
@@ -549,28 +596,39 @@ class CoverSearch:
             return
         stack.set_visible_child_name("busy")
         suffix = pathlib.PurePosixPath(cover["url"]).suffix.lower() or ".img"
-        tmp = config.COVER_DIR / f"steamgriddb-download{suffix}"
-
         game = self.game
 
-        def done(path, error):
-            if self._closed:
-                return
+        def done(result, error):
             if error is not None:
+                if self._closed:
+                    return
                 log.warning("Downloading %s failed: %s", cover["url"], error)
                 stack.set_visible_child_name("covers")
                 self.page.window._notify(error_text(error))
                 return
-            # With its id it finds it again by itself; kept only if saved
-            path, made = path
-            ok = self.page.set_cover(game, str(path), steamgriddb=found["id"])
-            remove_own(path, made)
-            if ok:
-                log.info("SteamGridDB cover %s chosen for %s", cover["url"],
-                         game["name"])
-                self.page.window._notify(_("Cover from SteamGridDB set"))
-                self._next()
-            else:
-                stack.set_visible_child_name("covers")
+            # With its id it finds it again by itself; kept only if saved.
+            # The file this download made goes in any case, also when the
+            # dialog was closed meanwhile (never another one: remove_own())
+            path, made = result
+            try:
+                if self._closed:
+                    return
+                if not is_own(path, made):
+                    log.warning("Downloaded file %s not used: it isn't the one "
+                                "this download made", path.name)
+                    stack.set_visible_child_name("covers")
+                    self.page.window._notify(_("Could not save the picture"))
+                    return
+                ok = self.page.set_cover(game, str(path), steamgriddb=found["id"])
+                if ok:
+                    log.info("SteamGridDB cover %s chosen for %s", cover["url"],
+                             game["name"])
+                    self.page.window._notify(_("Cover from SteamGridDB set"))
+                    self._next()
+                else:
+                    stack.set_visible_child_name("covers")
+            finally:
+                remove_own(path, made)
 
-        in_thread(lambda: own_file(steamgriddb.download(cover["url"], tmp)), done)
+        in_thread(lambda: own_file(steamgriddb.download(cover["url"],
+                                                        download_path(suffix))), done)

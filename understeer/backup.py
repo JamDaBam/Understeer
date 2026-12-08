@@ -831,16 +831,19 @@ def _publish(archive, manifest):
     """Publish archive in the folder for safety copies under a name of
     its own, never replacing one: written whole to a temporary file of
     its own, fsync()ed, linked to its name, the folder fsync()ed; then
-    read back and checked (_check_published()). Returns (path, identity,
-    SHA-256, folder identities (_safety_folder())). Raises OSError; once
-    published, naming the copy (also as its attribute made), which
-    stays."""
+    read back and checked (_check_published()). The temporary file's
+    descriptor stays open until then: it tells the file as ours
+    (config._is_own_temp()). Returns (path, identity, SHA-256, folder
+    identities (_safety_folder())). Raises OSError; once published,
+    naming the copy (also as its attribute made), which stays; an error
+    closing a file once another error is on its way is logged, not
+    raised."""
     digest = hashlib.sha256(archive).hexdigest()
     fd, folder, places = _safety_folder()
+    name = None
     try:
-        temp, own, temp_fd = _new_temp(fd, folder)
-        name = None
         try:
+            temp, temp_fd = _new_temp(fd, folder)
             try:
                 try:
                     view = memoryview(archive)
@@ -848,41 +851,40 @@ def _publish(archive, manifest):
                         view = view[os.write(temp_fd, view):]
                     os.fchmod(temp_fd, 0o600)
                     os.fsync(temp_fd)
+                    if not config._is_own_temp(fd, temp, temp_fd):
+                        raise OSError(errno.ESTALE, "its temporary file was replaced")
+                    name = _link_free(fd, temp, folder)
                 finally:
-                    os.close(temp_fd)
-                mine = os.stat(temp, dir_fd=fd, follow_symlinks=False)
-                if (mine.st_dev, mine.st_ino) != (own.st_dev, own.st_ino):
-                    raise OSError(errno.ESTALE, "its temporary file was replaced")
-                name = _link_free(fd, temp, folder)
-            finally:
-                config._remove_own(fd, temp, own)
-            os.fsync(fd)
-            identity = _check_published(fd, name, own, archive, digest, manifest)
-        except OSError as e:
-            if name is None:
+                    config._remove_own(fd, temp, temp_fd)
+                os.fsync(fd)
+                identity = _check_published(fd, name, temp_fd, archive, digest, manifest)
+            except BaseException:
+                config._close_after_error(temp_fd, temp)
                 raise
-            failed = OSError(e.errno, f"{folder / name} was made, but then: {e}")
-            failed.made = folder / name
-            raise failed from e
-    finally:
+            os.close(temp_fd)
+        except BaseException:
+            config._close_after_error(fd, folder)
+            raise
         os.close(fd)
+    except OSError as e:
+        if name is None:
+            raise
+        failed = OSError(e.errno, f"{folder / name} was made, but then: {e}")
+        failed.made = folder / name
+        raise failed from e
     return folder / name, identity, digest, places
 
 
 def _new_temp(fd, folder):
-    """(name, os.fstat(), file descriptor) of a new temporary file of our
-    own (O_EXCL: none there already is opened) in the folder fd."""
+    """(name, file descriptor) of a new temporary file of our own (O_EXCL:
+    none there already is opened) in the folder fd."""
     for _ in range(SAFETY_TRIES):
         name = f".understeer-safety-{secrets.token_hex(8)}.part"
         try:
             temp = os.open(name, _NEW_FLAGS, 0o600, dir_fd=fd)
         except FileExistsError:
             continue
-        try:
-            return name, os.fstat(temp), temp
-        except BaseException:
-            os.close(temp)
-            raise
+        return name, temp
     raise OSError(errno.EEXIST, "no free name for a temporary file", str(folder))
 
 
@@ -933,16 +935,17 @@ def _check_file(f, what):
     return st
 
 
-def _check_published(fd, name, own, archive, digest, manifest):
+def _check_published(fd, name, temp_fd, archive, digest, manifest):
     """Read the copy name in the folder fd back: still the file written
-    (own: its os.fstat()), private, of the size and SHA-256 of archive
-    (read in pieces, at most one byte more), unchanged while read; then
-    archive, so the file, a ZIP file with exactly its entries, its
-    restore.json the manifest and each file in it as noted
+    (temp_fd: its file descriptor, still open), private, of the size and
+    SHA-256 of archive (read in pieces, at most one byte more), unchanged
+    while read; then archive, so the file, a ZIP file with exactly its
+    entries, its restore.json the manifest and each file in it as noted
     (_check_archive()). Returns its identity. Raises OSError."""
     f = os.open(name, _READ_FLAGS, dir_fd=fd)
     try:
         st = _check_file(f, "written")
+        own = os.fstat(temp_fd)
         if (st.st_dev, st.st_ino) != (own.st_dev, own.st_ino):
             raise OSError(errno.ESTALE, "isn't the file written")
         identity = config._target_identity(st)

@@ -3709,3 +3709,322 @@ def test_a_temporary_file_no_longer_ours_isnt_put_in_place(importing, opened, mo
     assert path.read_bytes() == b"old"
     others = [n for n in os.listdir(importing) if n != "axes.json"]
     assert len(others) == 1 and (importing / others[0]).read_bytes() == b"someone else's"
+
+
+# -- 10.5i.2: our temporary file told by its descriptor, open until the end -----
+class _OwnTemp:
+    """The temporary file of our own (made by os.open() with O_CREAT, its
+    name starting with prefix) watched through os.open(), os.close(),
+    os.stat(), os.replace(), os.link() and os.unlink(), each wrapping
+    what is there when made. events: (what, open) for each os.stat()
+    ("stat"), os.replace() ("replace"), os.link() ("link") and
+    os.unlink() ("unlink") of its name and each os.close() ("close") of
+    its descriptor; open: whether that was still open then (not closed,
+    fstat() of it the file made). lives: each descriptor os.open()
+    gave, one entry for each time its number is given ({"fd", "path",
+    "made": (device, inode) as opened, "closed": times closed}); live:
+    {number: entry} of those still open; problems: what doesn't fit
+    (_closing())."""
+
+    def __init__(self, monkeypatch, prefix):
+        self.prefix, self.events = prefix, []
+        self.lives, self.live, self.problems = [], {}, []
+        self.name = self.fd = self.made = None
+        self.closed = False
+        self._real = {n: getattr(os, n) for n in
+                      ("open", "close", "stat", "replace", "link", "unlink", "fstat")}
+        for n in ("open", "close", "stat", "replace", "link", "unlink"):
+            monkeypatch.setattr(os, n, getattr(self, "_" + n))
+
+    def is_open(self):
+        if self.fd is None or self.closed:
+            return False
+        try:
+            st = self._real["fstat"](self.fd)
+        except OSError:
+            return False
+        return (st.st_dev, st.st_ino) == self.made
+
+    def closed_once(self):
+        """At least one descriptor opened, none still open, each closed
+        exactly once, no problem seen."""
+        return (bool(self.lives) and not self.live and not self.problems
+                and all(life["closed"] == 1 for life in self.lives))
+
+    def _identity(self, fd):
+        st = self._real["fstat"](fd)
+        return st.st_dev, st.st_ino
+
+    def _note(self, what, name):
+        if self.name is not None and str(name) == self.name:
+            self.events.append((what, self.is_open()))
+
+    def _open(self, path, flags, mode=0o777, *, dir_fd=None):
+        fd = self._real["open"](path, flags, mode, dir_fd=dir_fd)
+        try:                            # the descriptor is given back in any case
+            self._opened(fd, path, flags)
+        except BaseException as e:
+            self.problems.append(("not watched when opened", fd, str(path), repr(e)))
+        return fd
+
+    def _opened(self, fd, path, flags):
+        try:
+            made = self._identity(fd)
+        except OSError as e:
+            made = None
+            self.problems.append(("no identity when opened", fd, str(path), repr(e)))
+        if fd in self.live:             # closed some other way, its number given again
+            self.problems.append(("opened while still open", fd, str(path)))
+        life = {"fd": fd, "path": str(path), "made": made, "closed": 0}
+        self.lives.append(life)
+        self.live[fd] = life
+        if fd == self.fd:
+            self.fd = None              # its number given again: no longer ours
+        if flags & os.O_CREAT and os.path.basename(str(path)).startswith(self.prefix):
+            self.name, self.fd, self.made = str(path), fd, made
+            self.closed = False
+
+    def _close(self, fd):
+        try:                            # closed in any case, as asked
+            self._closing(fd)
+        except BaseException as e:
+            self.problems.append(("not watched when closed", fd, repr(e)))
+        return self._real["close"](fd)
+
+    def _closing(self, fd):
+        """Book the close of fd, right before it is closed: to the one
+        opened under its number and still open if it is that file (device
+        and inode as opened), else a problem. A descriptor of something
+        not opened here (e.g. a pipe of subprocess) is no one's: not
+        booked. A number not open at all: closed twice (or never opened),
+        a problem. Not told apart: closed twice once the number was given
+        to something not opened here."""
+        if fd == self.fd:
+            self.events.append(("close", self.is_open()))
+            self.closed = True
+        try:
+            now = self._identity(fd)
+        except OSError:
+            now = None
+        life = self.live.pop(fd, None)
+        if life is None:
+            if now is None:
+                self.problems.append(("closed, not open", fd))
+            return
+        life["closed"] += 1
+        if now is None or now != life["made"]:
+            self.problems.append(("closed, not the file opened", fd, life["path"]))
+
+    def _stat(self, path, *args, **kwargs):
+        self._note("stat", path)
+        return self._real["stat"](path, *args, **kwargs)
+
+    def _replace(self, src, dst, **kwargs):
+        self._note("replace", src)
+        return self._real["replace"](src, dst, **kwargs)
+
+    def _link(self, src, dst, **kwargs):
+        self._note("link", src)
+        return self._real["link"](src, dst, **kwargs)
+
+    def _unlink(self, path, **kwargs):
+        self._note("unlink", path)
+        return self._real["unlink"](path, **kwargs)
+
+
+def _put_theirs(folder, prefix, real_open, real_unlink, real_close):
+    """Someone else's file put in place of ours (name starting with
+    prefix) in folder: ours deleted, a new one made under its name (as a
+    file number freed may be given again at once)."""
+    for name in os.listdir(folder):
+        if name.startswith(prefix):
+            real_unlink(folder / name)
+            fd = real_open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                           0o600)
+            os.write(fd, b"someone else's")
+            real_close(fd)
+
+
+def test_our_temporary_file_stays_open_until_it_is_put_in_place(importing, opened,
+                                                                 monkeypatch):
+    """Its descriptor open while its name is checked as ours and while it
+    is put in place, closed once after that; every descriptor once."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    temp = _OwnTemp(monkeypatch, ".understeer-import-")
+    config.write_import_file(target, b"new")
+    assert temp.events == [("stat", True), ("replace", True), ("close", True)]
+    assert temp.closed_once()
+    assert path.read_bytes() == b"new" and os.listdir(importing) == ["axes.json"]
+
+
+@pytest.mark.parametrize("call", ["write", "fchmod", "fsync", "replace"])
+def test_our_temporary_file_stays_open_until_it_is_deleted(importing, opened, monkeypatch,
+                                                           call):
+    """A failure before the replace: deleted, told as ours by its
+    descriptor still open; that closed once after, every one once."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    before = _listing(importing)
+    monkeypatch.setattr(os, call, _fails)
+    temp = _OwnTemp(monkeypatch, ".understeer-import-")
+    with pytest.raises(config.WriteRefused) as refused:
+        config.write_import_file(target, b"new")
+    assert refused.value.errno == errno.ENOSPC
+    checked = [("stat", True), ("replace", True)] if call == "replace" else []
+    assert temp.events == checked + [("stat", True), ("unlink", True), ("close", True)]
+    assert temp.closed_once()
+    monkeypatch.undo()
+    assert _listing(importing) == before
+
+
+@pytest.mark.parametrize("when", ["before-the-check", "at-the-replace"])
+def test_a_file_put_in_place_of_ours_is_neither_put_in_place_nor_deleted(
+        importing, opened, monkeypatch, caplog, when):
+    """Someone else's under the name of ours (right before the last check,
+    or right before the replace fails): not put in place, not deleted;
+    ours told by its descriptor, open all along."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    real = (os.open, os.unlink, os.close)
+    real_fsync, replaced = os.fsync, []
+
+    def fsync(fd):
+        if when == "before-the-check" and not replaced:
+            replaced.append(fd)
+            _put_theirs(importing, ".understeer-import-", *real)
+        return real_fsync(fd)
+
+    def replace(*_args, **_kwargs):
+        _put_theirs(importing, ".understeer-import-", *real)
+        _fails()
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace if when == "at-the-replace" else _fails)
+    temp = _OwnTemp(monkeypatch, ".understeer-import-")
+    with caplog.at_level("WARNING", logger="understeer.config"):
+        with pytest.raises(config.WriteRefused) as refused:
+            config.write_import_file(target, b"new")
+    if when == "before-the-check":
+        assert "temporary file was replaced" in str(refused.value)
+        assert temp.events == [("stat", True), ("stat", True), ("close", True)]
+    else:
+        assert temp.events == [("stat", True), ("replace", True), ("stat", True),
+                               ("close", True)]
+    assert temp.closed_once()
+    others = [n for n in os.listdir(importing) if n != "axes.json"]
+    assert len(others) == 1 and others[0].startswith(".understeer-import-")
+    assert (importing / others[0]).read_bytes() == b"someone else's"
+    assert path.read_bytes() == b"old"
+    assert any(m.startswith("Not deleted") for m in caplog.messages)
+
+
+@pytest.mark.parametrize("case", ["fstat-fails", "symlink", "gone"])
+def test_without_proof_of_our_own_nothing_is_deleted(importing, opened, tmp_path,
+                                                     monkeypatch, caplog, case):
+    """The replace fails, then ours can't be told (its descriptor's
+    fstat() fails), a symlink is there instead or nothing: nothing
+    deleted, why logged."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    real_fstat, failed = os.fstat, []
+
+    def replace(src, _dst, *, src_dir_fd=None, dst_dir_fd=None):
+        failed.append(src)
+        if case != "fstat-fails":
+            os.unlink(src, dir_fd=src_dir_fd)
+        if case == "symlink":
+            os.symlink(outside, src, dir_fd=src_dir_fd)
+        _fails()
+
+    def fstat(fd):
+        if failed and case == "fstat-fails":
+            raise OSError(errno.EIO, "test: can't be told")
+        return real_fstat(fd)
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "fstat", fstat)
+    with caplog.at_level("WARNING", logger="understeer.config"):
+        with pytest.raises(config.WriteRefused) as refused:
+            config.write_import_file(target, b"new")
+    assert refused.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    assert path.read_bytes() == b"old" and outside.read_bytes() == b"outside"
+    others = [n for n in os.listdir(importing) if n != "axes.json"]
+    if case == "gone":
+        assert others == [] and caplog.messages == []
+        return
+    [name] = others
+    assert name.startswith(".understeer-import-") and name == failed[0]
+    if case == "fstat-fails":
+        assert (importing / name).read_bytes() == b"new"        # ours, not told: left
+        assert any(m.startswith("Could not delete") for m in caplog.messages)
+    else:
+        assert os.readlink(importing / name) == str(outside)
+        assert any(m.startswith("Not deleted") for m in caplog.messages)
+
+
+@pytest.mark.parametrize("which", ["temporary", "folder"])
+def test_a_close_failing_after_the_replace_is_unfinished(importing, opened, monkeypatch,
+                                                         which):
+    """Closing the temporary file or the folder fails (closed even so) once
+    the file was put in place: WriteUnfinished, no WriteRefused; closing
+    never tried again."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    temp = _OwnTemp(monkeypatch, ".understeer-import-")
+    real_close, failed = os.close, []
+
+    def close(fd):
+        real_close(fd)
+        if (not failed and ("replace", True) in temp.events
+                and (fd == temp.fd) == (which == "temporary")):
+            failed.append(fd)
+            raise OSError(errno.EIO, "test: closing failed")
+    monkeypatch.setattr(os, "close", close)
+    with pytest.raises(config.WriteUnfinished) as unfinished:
+        config.write_import_file(target, b"new")
+    assert unfinished.value.errno == errno.EIO
+    assert not isinstance(unfinished.value, config.WriteRefused)
+    assert len(failed) == 1 and temp.closed_once()
+    assert temp.events == [("stat", True), ("replace", True), ("close", True)]
+    assert path.read_bytes() == b"new" and os.listdir(importing) == ["axes.json"]
+
+
+def test_a_close_failing_after_an_error_doesnt_hide_it(importing, opened, monkeypatch,
+                                                       caplog):
+    """The replace fails, then closing the temporary file and the folder
+    too (closed even so): WriteRefused of the replace, each closing
+    error logged, never tried again; ours deleted."""
+    path = importing / "axes.json"
+    path.write_bytes(b"old")
+    target = config.import_target(path)
+    before = _listing(importing)
+    failed = []
+
+    def replace(*_args, **_kwargs):
+        failed.append("replace")
+        _fails()
+    monkeypatch.setattr(os, "replace", replace)
+    temp = _OwnTemp(monkeypatch, ".understeer-import-")
+    real_close = os.close
+
+    def close(fd):
+        real_close(fd)
+        if failed:
+            failed.append(fd)
+            raise OSError(errno.EIO, "test: closing failed")
+    monkeypatch.setattr(os, "close", close)
+    with caplog.at_level("WARNING", logger="understeer.config"):
+        with pytest.raises(config.WriteRefused) as refused:
+            config.write_import_file(target, b"new")
+    assert refused.value.errno == errno.ENOSPC
+    assert len(failed) == 3 and temp.closed_once()              # temporary file, folder
+    assert sum(m.startswith("Could not close") for m in caplog.messages) == 2
+    monkeypatch.undo()
+    assert _listing(importing) == before
