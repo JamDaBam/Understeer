@@ -3060,7 +3060,7 @@ msgid "Retry"
 msgstr ""
 
 #: understeer/ui/window.py:867
-msgid "Changes need a password each time. Join the “{group}” group to tune live."
+msgid "No write access to the wheelbase settings. Join the “{group}” group to tune live."
 msgstr ""
 
 #: understeer/ui/window.py:870
@@ -3068,11 +3068,19 @@ msgid "Join Group"
 msgstr ""
 
 #: understeer/ui/window.py:872
-msgid "Log out and back in to finish joining the “{group}” group. Until then, changes need a password."
+msgid "Log out and back in to finish joining the “{group}” group. Until then, changes can't be written."
 msgstr ""
 
 #: understeer/ui/window.py:879
-msgid "Changes need a password each time. Set up write permissions to tune live."
+msgid "No write access to the wheelbase settings: the udev rule of hid-fanatecff doesn't give it to the “{group}” group here."
+msgstr ""
+
+#: understeer/ui/window.py:1110
+msgid "No read access to input devices of the wheel. They belong to the “{group}” group, which may read them, and your user is not in it."
+msgstr ""
+
+#: understeer/ui/window.py:1115
+msgid "No read access to input devices of the wheel. Joining the “{group}” group gives access to some of them, not to all: for the others it doesn't help, or that can't be checked."
 msgstr ""
 
 #: understeer/ui/window.py:902
@@ -3083,8 +3091,28 @@ msgstr ""
 msgid "Log out and back in to finish joining the “{group}” group."
 msgstr ""
 
+#: understeer/ui/window.py:1132
+msgid "Even then, not every input device of the wheel can be read: for some of them the group doesn't help, or that can't be checked."
+msgstr ""
+
 #: understeer/ui/window.py:912
-msgid "Installs a udev rule so settings can be changed without a password prompt and live input can be shown."
+msgid "The udev rule of hid-fanatecff gives the “{group}” group access to the wheelbase. Here it is missing or doesn't apply: install the driver as its instructions say, then connect the wheelbase again."
+msgstr ""
+
+#: understeer/ui/window.py:1144
+msgid "No read access to input devices of the wheel. Joining the “{group}” group wouldn't help here, or that can't be checked."
+msgstr ""
+
+#: understeer/ui/window.py:1150
+msgid "{path} is a udev rule an older version of Understeer installed. Depending on its version, it changes access to the wheelbase beside the rule of hid-fanatecff. It isn't needed any more; the README tells how to check it and remove it by hand."
+msgstr ""
+
+#: understeer/ui/window.py:1157
+msgid "{path} is not a udev rule of an older version of Understeer. It is left as it is."
+msgstr ""
+
+#: understeer/ui/window.py:1162
+msgid "Understeer can't check what {path} is. It is left as it is."
 msgstr ""
 
 #: understeer/ui/window.py:927
@@ -3277,10 +3305,6 @@ msgstr ""
 
 #: understeer/ui/window.py:1603
 msgid "Could not send rumble"
-msgstr ""
-
-#: understeer/ui/window.py:1616
-msgid "Permissions set up — changes now apply live"
 msgstr ""
 
 #: understeer/ui/window.py:1664

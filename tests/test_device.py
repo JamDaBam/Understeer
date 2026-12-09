@@ -1,206 +1,46 @@
+import _posixsubprocess
+import ast
 import grp
+import inspect
 import os
+import pathlib
 import pwd
 import re
-import shlex
 import stat
 import subprocess
-import sys
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from understeer import device
 
-_SHELL_POPEN = subprocess.Popen          # only run_shell() starts it
-_REAL_RUN_WRITE_BATCH = device._run_write_batch
-OK, FAILED = device._Write.SUCCESS, device._Write.FAILED
-NOT_RUN, UNKNOWN = device._Write.NOT_EXECUTED, device._Write.UNKNOWN
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+_REAL_RUN_PRIVILEGED = device.run_privileged
+
+# Below Popen, the ways Python can still start a program
+_LOW_LEVEL_STARTS = ("execv", "execve", "execvp", "execvpe", "execl", "execle",
+                     "execlp", "execlpe", "spawnv", "spawnve", "spawnvp",
+                     "spawnvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe",
+                     "posix_spawn", "posix_spawnp", "system", "popen")
 
 
 @pytest.fixture(autouse=True)
 def no_programs(monkeypatch):
     """No test here starts a program, whatever program it is: subprocess.run
-    and friends all go through Popen. The shell tests run /bin/sh through
-    run_shell() only."""
+    and friends all go through Popen."""
     def refuse(args, *a, **kw):
         pytest.fail(f"a test started a program: {args!r}")
     monkeypatch.setattr(subprocess, "Popen", refuse)
 
 
 @pytest.fixture(autouse=True)
-def no_privileged_batch(monkeypatch):
-    """A privileged batch fails the test unless the test replaces it with
-    the batch or shell_batch fixture."""
+def no_privileged(monkeypatch):
+    """Anything run as root fails the test unless the test replaces
+    run_privileged() with the privileged fixture."""
     def refuse(script):
-        pytest.fail(f"a privileged batch was run: {script!r}")
-    monkeypatch.setattr(device, "_run_write_batch", refuse)
-
-
-def protocol(n, marks, end=True):
-    """stdout of a batch of n writes that reported marks ("ok"/"fail")."""
-    lines = [f"understeer-batch begin {n}"]
-    lines += [f"understeer-write {i} {m}" for i, m in enumerate(marks)]
-    if end:
-        lines.append("understeer-batch end")
-    return ("\n".join(lines) + "\n").encode()
-
-
-@pytest.fixture
-def batch(monkeypatch):
-    """Stands in for the privileged batch: records the scripts and answers
-    as pkexec would for a batch whose writes all succeeded. Set its
-    side_effect for other answers."""
-    def all_written(script):
-        n = int(re.search(r"understeer-batch begin (\d+)", script)[1])
-        return "pkexec", 0, protocol(n, ["ok"] * n), b""
-    fake = mock.Mock(side_effect=all_written)
-    monkeypatch.setattr(device, "_run_write_batch", fake)
-    return fake
-
-
-class Refused(Exception):
-    """run_shell() refuses a script, a path or its folder: nothing started."""
-
-
-def _require(condition, what):
-    if not condition:
-        raise Refused(what)
-
-
-# The syntax a batch script must have, written down here on its own: also
-# a _batch_script() gone wrong must not get other commands run. Numbers
-# are compared as text, values have at most ten digits.
-_BEGIN_LINE = re.compile(r"echo 'understeer-batch begin ([1-9][0-9]{0,5})'")
-_WRITE_LINE = re.compile(
-    r"if echo (0|-?[1-9][0-9]{0,9}|auto) > ([^\n]+); "
-    r"then echo 'understeer-write (0|[1-9][0-9]{0,5}) ok'; "
-    r"else rc=1; echo 'understeer-write (0|[1-9][0-9]{0,5}) fail'; fi")
-_END_LINES = ["echo 'understeer-batch end'", 'exit "$rc"']
-
-
-def check_batch_script(script):
-    """The writes {path: value} of a batch script. Every line is checked
-    against the syntax above, every target must be exactly what
-    shlex.quote() makes of its path, and the script must be byte for byte
-    what _batch_script() makes of the writes. Raises Refused otherwise."""
-    _require(isinstance(script, str), "not text")
-    _require("\r" not in script and "\0" not in script, "odd characters")
-    lines = script.split("\n")
-    _require(len(lines) >= 5, "too short")
-    _require(lines[0] == "rc=0", f"first line {lines[0]!r}")
-    begin = _BEGIN_LINE.fullmatch(lines[1])
-    _require(begin is not None, f"begin {lines[1]!r}")
-    _require(lines[-2:] == _END_LINES, f"end {lines[-2:]!r}")
-    body = lines[2:-2]
-    _require(begin[1] == str(len(body)), "count in the begin line")
-    writes = {}
-    for i, line in enumerate(body):
-        write = _WRITE_LINE.fullmatch(line)
-        _require(write is not None, f"line {i}: {line!r}")
-        _require(write[3] == str(i) and write[4] == str(i), f"number in line {i}")
-        try:
-            tokens = shlex.split(write[2])
-        except ValueError:
-            tokens = []
-        _require(len(tokens) == 1 and write[2] == shlex.quote(tokens[0]),
-                 f"target in line {i}: {write[2]!r}")
-        _require(tokens[0] not in writes, f"written twice: {tokens[0]!r}")
-        writes[tokens[0]] = write[1] if write[1] == "auto" else int(write[1])
-    _require(device._batch_script(writes) == script, "not what _batch_script() makes")
-    return writes
-
-
-def _normal_absolute(path):
-    return (os.path.isabs(path) and os.path.normpath(path) == path
-            and not path.startswith("//"))
-
-
-def check_root(root):
-    """root: an existing plain folder, absolute, normalised and without a
-    link anywhere along it."""
-    _require(isinstance(root, str) and _normal_absolute(root), f"root {root!r}")
-    _require(os.path.realpath(root) == root, f"link along the root {root!r}")
-    try:
-        st = os.lstat(root)
-    except OSError as e:
-        raise Refused(f"root {root!r}: {e}") from None
-    _require(stat.S_ISDIR(st.st_mode), f"root not a folder {root!r}")
-
-
-def check_target(path, root):
-    """What path is below the checked root: "file" (a regular file with
-    one link), "folder" (the write fails, on purpose) or "missing" (the
-    first missing part; all parts before it are checked folders). A
-    missing last name in an existing folder is made a regular file by the
-    shell's ">", as it would be anywhere. Links, special files (devices,
-    FIFOs, sockets) and hard links are refused, as is every path that is
-    relative, not normalised, outside root or root itself."""
-    _require(isinstance(path, str) and os.path.isabs(path), f"relative {path!r}")
-    _require(_normal_absolute(path), f"not normalised {path!r}")
-    _require(path != root and os.path.commonpath([path, root]) == root,
-             f"outside the root {path!r}")
-    names = os.path.relpath(path, root).split(os.sep)
-    _require(".." not in names and os.path.join(root, *names) == path,
-             f"outside the root {path!r}")
-    part = root
-    for k, name in enumerate(names):
-        part = os.path.join(part, name)
-        try:
-            st = os.lstat(part)
-        except FileNotFoundError:
-            return "missing"
-        except OSError as e:
-            raise Refused(f"{part!r}: {e}") from None
-        _require(not stat.S_ISLNK(st.st_mode), f"link {part!r}")
-        if k < len(names) - 1:
-            _require(stat.S_ISDIR(st.st_mode), f"not a folder {part!r}")
-    if stat.S_ISDIR(st.st_mode):
-        return "folder"
-    _require(stat.S_ISREG(st.st_mode), f"special file {path!r}")
-    _require(st.st_nlink == 1, f"hard link {path!r}")
-    return "file"
-
-
-def run_shell(script, folder):
-    """Run a batch script with the ordinary, unprivileged /bin/sh, after
-    checking the folder, the script and every path it writes; anything
-    refused raises Refused before anything is started. No environment of
-    the session, stdin closed, at most 10 seconds, then only this shell is
-    killed.
-
-    A safety net for these tests, no sandbox: between the checks and the
-    run the folder could change (the tests make it themselves), and only
-    Popen is guarded, not os.system, os.exec*, os.posix_spawn or os.fork
-    (the code tested here uses none of them)."""
-    root = str(folder)
-    check_root(root)
-    writes = check_batch_script(script)
-    for path in writes:
-        check_target(path, root)
-    with _SHELL_POPEN(["/bin/sh", "-c", script], stdin=subprocess.DEVNULL,
-                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                      cwd=root, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}) as p:
-        try:
-            out, err = p.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.communicate()
-            raise
-    return p.returncode, out, err
-
-
-@pytest.fixture
-def shell_batch(monkeypatch, tmp_path):
-    """The privileged batch run by an unprivileged /bin/sh in tmp_path;
-    records the scripts."""
-    scripts = []
-
-    def run(script):
-        scripts.append(script)
-        return ("sh", *run_shell(script, tmp_path))
-    monkeypatch.setattr(device, "_run_write_batch", run)
-    return scripts
+        pytest.fail(f"something was run as root: {script!r}")
+    monkeypatch.setattr(device, "run_privileged", refuse)
 
 
 @pytest.fixture
@@ -306,371 +146,24 @@ def test_missing_attribute_fails(tmp_path, privileged):
     privileged.assert_not_called()
 
 
-def test_denied_writes_need_one_password(sysfs, batch, privileged, no_write_access):
+def test_denied_writes_fail_without_a_password(sysfs, no_write_access):
+    """Without write access nothing is written another way: no password is
+    asked for, nothing is run as root (no_privileged) and no program is
+    started (no_programs)."""
     d = sysfs("w", FF=70, SEN=900)
-    assert device.write_values({str(d / "FF"): 55, str(d / "SEN"): 900}) == []
-    batch.assert_called_once()
-    privileged.assert_not_called()
-    script = batch.call_args.args[0]
-    assert f"echo 55 > {d / 'FF'}" in script
-    assert f"echo 900 > {d / 'SEN'}" in script
-
-
-def test_password_refused(sysfs, batch, no_write_access):
-    d = sysfs("w", FF=70)
-    batch.side_effect = None
-    batch.return_value = ("pkexec", 126, b"", b"")
-    assert device.write_values({str(d / "FF"): 55}) == [str(d / "FF")]
-
-
-def test_paths_with_spaces_are_quoted(tmp_path, batch, no_write_access):
-    path = str(tmp_path / "odd dir" / "FF")
-    device.write_values({path: 1})
-    assert f"echo 1 > '{path}'" in batch.call_args.args[0]
-
-
-# -- privileged batches: the script ----------------------------------------
-def test_batch_script_keeps_the_writes_as_they_were(tmp_path):
-    a, b, c = (str(tmp_path / n) for n in ("FF", "odd dir/SEN", "it's/SLOT"))
-    script = device._batch_script({a: 55, b: 1080.0, c: "auto"})
-    writes = [f"echo {v} > {shlex.quote(p)}"
-              for p, v in ((a, "55"), (b, "1080"), (c, "auto"))]
-    assert script.split("\n") == [
-        "rc=0",
-        "echo 'understeer-batch begin 3'",
-        f"if {writes[0]}; then echo 'understeer-write 0 ok'; "
-        "else rc=1; echo 'understeer-write 0 fail'; fi",
-        f"if {writes[1]}; then echo 'understeer-write 1 ok'; "
-        "else rc=1; echo 'understeer-write 1 fail'; fi",
-        f"if {writes[2]}; then echo 'understeer-write 2 ok'; "
-        "else rc=1; echo 'understeer-write 2 fail'; fi",
-        "echo 'understeer-batch end'",
-        'exit "$rc"',
-    ]
-
-
-def test_batch_script_has_no_other_commands(tmp_path):
-    script = device._batch_script({str(tmp_path / "FF"): 1, str(tmp_path / "SEN"): -5})
-    for word in ("set -e", "&&", "eval", "||", "$(", "`"):
-        assert word not in script
-    assert script.count(" > ") == 2         # one write per path, no other
-
-
-# -- privileged batches: run by an unprivileged /bin/sh ---------------------
-def folder(tmp_path, name):
-    """A path in tmp_path whose write works ("file"), fails because it is
-    a folder ("dir") or because its folder is missing ("missing")."""
-    path = tmp_path / f"{name}-{len(list(tmp_path.iterdir()))}"
-    if name == "file":
-        path.write_text("old")
-    elif name == "dir":
-        path.mkdir()
-    else:
-        path = path / "FF"
-    return str(path)
-
-
-@pytest.mark.parametrize("kinds", [
-    ["file"],
-    ["dir"],
-    ["missing"],
-    ["file", "file", "file"],
-    ["dir", "file", "file"],
-    ["file", "dir", "file"],
-    ["file", "file", "missing"],
-    ["dir", "file", "missing"],
-    ["dir", "missing", "dir"],
-])
-def test_shell_batch_reports_each_write(tmp_path, kinds):
-    paths = [folder(tmp_path, k) for k in kinds]
-    values = dict(zip(paths, range(51, 51 + len(paths))))
-    code, out, _err = run_shell(device._batch_script(values), tmp_path)
-    states, cause = device._parse_batch(len(paths), "sh", code, out)
-    assert states == [OK if k == "file" else FAILED for k in kinds]
-    assert cause == "completed"
-    assert code == (0 if all(k == "file" for k in kinds) else 1)
-    for path, kind in zip(paths, kinds):      # the later ones written anyway
-        if kind == "file":
-            with open(path) as f:
-                assert f.read() == f"{values[path]}\n"
-
-
-def test_shell_batch_writes_what_it_always_wrote(tmp_path, shell_batch, no_write_access):
-    (tmp_path / "it's").mkdir()
-    (tmp_path / "odd dir").mkdir()
-    paths = [str(tmp_path / "it's" / "SLOT"), str(tmp_path / "odd dir" / "SEN"),
-             str(tmp_path / "DRI")]
-    assert device.write_values(dict(zip(paths, ("auto", 1080.0, -5)))) == []
-    assert len(shell_batch) == 1
-    contents = []
-    for path in paths:
-        with open(path) as f:               # reading is not denied
-            contents.append(f.read())
-    assert contents == ["auto\n", "1080\n", "-5\n"]   # echo, so a newline
-
-
-def test_shell_batch_failures_in_the_list(tmp_path, shell_batch, no_write_access):
-    good, bad, gone = (folder(tmp_path, k) for k in ("file", "dir", "missing"))
-    assert device.write_values({bad: 1, good: 2, gone: 3}) == [bad, gone]
-    assert len(shell_batch) == 1
-
-
-# -- privileged batches: reading the result --------------------------------
-@pytest.mark.parametrize("code, out, states, cause", [
-    # complete and as the script ends
-    (0, protocol(3, ["ok", "ok", "ok"]), [OK, OK, OK], "completed"),
-    (1, protocol(3, ["fail", "ok", "ok"]), [FAILED, OK, OK], "completed"),
-    (1, protocol(3, ["ok", "fail", "ok"]), [OK, FAILED, OK], "completed"),
-    (1, protocol(3, ["ok", "ok", "fail"]), [OK, OK, FAILED], "completed"),
-    (1, protocol(3, ["fail"] * 3), [FAILED] * 3, "completed"),
-    # a mark missing
-    (0, protocol(3, ["ok", "ok"]), [UNKNOWN] * 3, "results missing"),
-    (1, protocol(3, ["fail", "ok"]), [FAILED, UNKNOWN, UNKNOWN], "results missing"),
-    # doubled, contradicting, out of order, out of range, not a number
-    (0, b"understeer-batch begin 2\nundersteer-write 0 ok\nundersteer-write 0 ok\n"
-        b"understeer-write 1 ok\nundersteer-batch end\n",
-     [UNKNOWN] * 2, "unexpected write number"),
-    (1, b"understeer-batch begin 2\nundersteer-write 0 ok\nundersteer-write 0 fail\n"
-        b"understeer-write 1 ok\nundersteer-batch end\n",
-     [UNKNOWN] * 2, "unexpected write number"),
-    (1, b"understeer-batch begin 2\nundersteer-write 0 fail\nundersteer-write 0 ok\n"
-        b"understeer-write 1 ok\nundersteer-batch end\n",
-     [FAILED, UNKNOWN], "unexpected write number"),
-    (0, b"understeer-batch begin 2\nundersteer-write 1 ok\nundersteer-write 0 ok\n"
-        b"understeer-batch end\n", [UNKNOWN] * 2, "unexpected write number"),
-    (0, b"understeer-batch begin 1\nundersteer-write 0 ok\nundersteer-write 1 ok\n"
-        b"understeer-batch end\n", [UNKNOWN], "unexpected write number"),
-    (0, b"understeer-batch begin 1\nundersteer-write -1 ok\nundersteer-batch end\n",
-     [UNKNOWN], "unexpected output"),
-    (0, b"understeer-batch begin 1\nundersteer-write 00 ok\nundersteer-batch end\n",
-     [UNKNOWN], "unexpected output"),
-    (0, b"understeer-batch begin 1\nundersteer-write 0 OK\nundersteer-batch end\n",
-     [UNKNOWN], "unexpected output"),
-    (0, b"understeer-batch begin 1\nundersteer-write 0 ok \nundersteer-batch end\n",
-     [UNKNOWN], "unexpected output"),
-    (0, b"understeer-batch begin 1\r\nundersteer-write 0 ok\nundersteer-batch end\n",
-     [UNKNOWN], "unexpected start"),
-    # other output
-    (0, b"hello\n" + protocol(1, ["ok"]), [UNKNOWN], "unexpected start"),
-    (0, b"understeer-batch begin 1\nhello\nundersteer-write 0 ok\n"
-        b"understeer-batch end\n", [UNKNOWN], "unexpected output"),
-    (0, protocol(1, ["ok"]) + b"hello\n", [UNKNOWN], "output after the end"),
-    (1, protocol(2, ["fail", "ok"]) + b"understeer-batch end\n",
-     [FAILED, UNKNOWN], "output after the end"),
-    # wrong count
-    (0, protocol(2, ["ok", "ok"]).replace(b"begin 2", b"begin 3"),
-     [UNKNOWN] * 2, "unexpected start"),
-    (0, protocol(2, ["ok", "ok"]).replace(b"begin 2", b"begin 02"),
-     [UNKNOWN] * 2, "unexpected start"),
-    # cut off although the process ended as usual
-    (0, protocol(1, ["ok"]) + b"under", [UNKNOWN], "incomplete last line"),
-    (0, protocol(1, ["ok"])[:-1], [UNKNOWN], "incomplete last line"),
-    (0, protocol(2, ["ok"], end=False) + b"understeer-write 1 o",
-     [UNKNOWN] * 2, "incomplete last line"),
-    # no end
-    (0, protocol(1, ["ok"], end=False), [UNKNOWN], "no end of the result"),
-    (1, protocol(2, ["fail", "ok"], end=False), [FAILED, UNKNOWN],
-     "no end of the result"),
-    # nothing at all
-    (0, b"", [UNKNOWN] * 2, "no result"),
-    (1, b"", [UNKNOWN] * 2, "no result"),
-    # exit code and protocol disagree
-    (0, protocol(2, ["ok", "fail"]), [UNKNOWN, FAILED],
-     "exit code does not match the result"),
-    (1, protocol(2, ["ok", "ok"]), [UNKNOWN] * 2,
-     "exit code does not match the result"),
-    (2, protocol(1, ["ok"]), [UNKNOWN], "exit code does not match the result"),
-    (2, protocol(1, ["fail"]), [FAILED], "exit code does not match the result"),
-    # not readable
-    (0, protocol(1, ["ok"]) + b"\xff\n", [UNKNOWN], "unreadable result"),
-    (0, "understeer-batch begin 1\nundersteer-write ٠ ok\nundersteer-batch end\n"
-        .encode(), [UNKNOWN], "unreadable result"),
-])
-def test_parse_batch(code, out, states, cause):
-    n = len(states)
-    assert device._parse_batch(n, "pkexec", code, out) == (states, cause)
-
-
-def test_parse_batch_never_more_or_fewer_states_than_writes():
-    out = protocol(3, ["ok"] * 3)
-    for n in range(5):
-        for code in (0, 1, 126, -9):
-            states, _cause = device._parse_batch(n, "pkexec", code, out)
-            assert len(states) == n
-            assert n == 3 or OK not in states
-
-
-@pytest.mark.parametrize("out, states", [
-    # what reported before the signal stays valid; the rest is unknown
-    (protocol(3, ["ok", "fail"], end=False), [OK, FAILED, UNKNOWN]),
-    (protocol(3, ["ok", "ok", "ok"]), [OK, OK, OK]),
-    # a mark cut off confirms nothing
-    (protocol(2, ["ok"], end=False) + b"understeer-write 1 o", [OK, UNKNOWN]),
-    (protocol(2, [], end=False) + b"understeer-write 0 ok", [UNKNOWN, UNKNOWN]),
-    # the end mark itself cut off: the writes all reported before it
-    (protocol(2, ["ok", "ok"], end=False) + b"understeer-batch en", [OK, OK]),
-    (protocol(2, ["ok", "fail"], end=False) + b"understeer-batch end", [OK, FAILED]),
-])
-def test_parse_batch_after_a_signal(out, states):
-    n = len(states)
-    assert device._parse_batch(n, "pkexec", -15, out) == (
-        states, "interrupted by signal 15")
-
-
-def test_parse_batch_after_a_signal_trusts_no_broken_protocol():
-    out = b"understeer-batch begin 2\nundersteer-write 0 ok\nhello\n"
-    assert device._parse_batch(2, "pkexec", -9, out) == (
-        [UNKNOWN, UNKNOWN], "unexpected output")
-    assert device._parse_batch(2, "pkexec", -9, b"") == ([UNKNOWN] * 2, "no result")
-    assert device._parse_batch(2, "pkexec", -15, b"understeer-batch beg") == (
-        [UNKNOWN] * 2, "no result")
-
-
-@pytest.mark.parametrize("after, states", [
-    # nothing may follow the end, also not after a signal, also not cut off
-    (b"hello\n", [UNKNOWN, UNKNOWN]),
-    (b"understeer-batch end\n", [UNKNOWN, UNKNOWN]),
-    (b"understeer-write 2 ok\n", [UNKNOWN, UNKNOWN]),
-    (b"h", [UNKNOWN, UNKNOWN]),
-    (b"understeer-write 2 o", [UNKNOWN, UNKNOWN]),
-    (b"\n", [UNKNOWN, UNKNOWN]),
-])
-def test_parse_batch_after_a_signal_nothing_after_the_end(after, states):
-    out = protocol(2, ["ok", "ok"]) + after
-    assert device._parse_batch(2, "pkexec", -15, out) == (states, "output after the end")
-    assert device._parse_batch(2, "pkexec", 0, out)[0] == states     # nor as usual
-
-
-def test_parse_batch_after_a_signal_keeps_a_confirmed_failure_only():
-    for after in (b"hello\n", b"x"):
-        out = protocol(2, ["fail", "ok"]) + after
-        assert device._parse_batch(2, "pkexec", -9, out) == (
-            [FAILED, UNKNOWN], "output after the end")
-
-
-@pytest.mark.parametrize("index", ["9" * 5000, "1" + "0" * 4999])
-def test_parse_batch_with_a_huge_write_number(index):
-    # no conversion to int (Python limits it to 4300 digits): just wrong
-    out = (f"understeer-batch begin 2\nundersteer-write {index} ok\n"
-           "understeer-write 1 ok\nundersteer-batch end\n").encode()
-    for code in (0, -9):
-        assert device._parse_batch(2, "pkexec", code, out) == (
-            [UNKNOWN, UNKNOWN], "unexpected write number")
-    out = (f"understeer-batch begin 2\nundersteer-write 0 fail\n"
-           f"understeer-write {index} ok\nundersteer-batch end\n").encode()
-    assert device._parse_batch(2, "pkexec", 1, out) == (
-        [FAILED, UNKNOWN], "unexpected write number")
-
-
-@pytest.mark.parametrize("code, cause", [
-    (126, "authentication dismissed"),
-    (127, "not authorised or pkexec failed"),
-])
-def test_pkexec_refused_runs_nothing(code, cause):
-    assert device._parse_batch(2, "pkexec", code, b"") == ([NOT_RUN] * 2, cause)
-
-
-@pytest.mark.parametrize("code", [126, 127])
-def test_pkexec_refused_with_output_is_unknown(code):
-    states, cause = device._parse_batch(2, "pkexec", code, protocol(2, ["ok"], end=False))
-    assert states == [UNKNOWN, UNKNOWN] and cause == "no end of the result"
-    states, _cause = device._parse_batch(2, "pkexec", code, protocol(2, ["fail", "ok"]))
-    assert states == [FAILED, UNKNOWN]
-
-
-@pytest.mark.parametrize("code", [1, 126, 127])
-def test_sudo_codes_are_not_read_as_pkexec(code):
-    # sudo exits with 1 also when the password was wrong: nothing is known
-    states, _cause = device._parse_batch(2, "sudo", code, b"")
-    assert states == [UNKNOWN, UNKNOWN]
-
-
-def test_sudo_with_a_complete_result():
-    assert device._parse_batch(2, "sudo", 1, protocol(2, ["ok", "fail"])) == (
-        [OK, FAILED], "completed")
-
-
-# -- privileged batches: running them --------------------------------------
-@pytest.fixture
-def runner(monkeypatch):
-    """The real _run_write_batch() with subprocess.run and shutil.which
-    mocked: nothing is started."""
-    monkeypatch.setattr(device, "_run_write_batch", _REAL_RUN_WRITE_BATCH)
-    run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, b"out", b"err"))
-    monkeypatch.setattr(device.subprocess, "run", run)
-    tools = {"pkexec": "/usr/bin/pkexec", "sudo": "/usr/bin/sudo"}
-    monkeypatch.setattr(device.shutil, "which", lambda name: tools.get(name))
-    return run, tools
-
-
-def test_run_write_batch_with_pkexec(runner):
-    run, _tools = runner
-    assert device._run_write_batch("script") == ("pkexec", 0, b"out", b"err")
-    run.assert_called_once_with(["pkexec", "/bin/sh", "-c", "script"],
-                                capture_output=True)
-
-
-def test_run_write_batch_with_sudo(runner):
-    run, tools = runner
-    del tools["pkexec"]
-    assert device._run_write_batch("script")[0] == "sudo"
-    assert run.call_args.args[0] == ["sudo", "/bin/sh", "-c", "script"]
-
-
-def test_run_write_batch_without_a_tool(runner):
-    run, tools = runner
-    tools.clear()
-    with pytest.raises(device._NotStarted):
-        device._run_write_batch("script")
-    run.assert_not_called()
-
-
-def test_no_sudo_after_pkexec_failed(runner, tmp_path):
-    run, _tools = runner
-    run.return_value = subprocess.CompletedProcess([], 127, b"", b"")
-    assert device._write_privileged({str(tmp_path / "FF"): 1}) == {
-        str(tmp_path / "FF"): NOT_RUN}
-    run.assert_called_once()
-    assert run.call_args.args[0][0] == "pkexec"
-
-
-def test_write_privileged_not_started(batch, tmp_path):
-    batch.side_effect = device._NotStarted("neither pkexec nor sudo found")
-    paths = [str(tmp_path / "FF"), str(tmp_path / "SEN")]
-    assert device._write_privileged(dict.fromkeys(paths, 1)) == dict.fromkeys(paths, NOT_RUN)
-
-
-def test_write_privileged_error_while_running_is_unknown(batch, tmp_path):
-    # Raised by subprocess.run: it may have started already
-    batch.side_effect = OSError("broken pipe")
-    paths = [str(tmp_path / "FF"), str(tmp_path / "SEN")]
-    assert device._write_privileged(dict.fromkeys(paths, 1)) == dict.fromkeys(paths, UNKNOWN)
-
-
-def test_write_privileged_parser_bug_is_unknown(batch, tmp_path, monkeypatch):
-    monkeypatch.setattr(device, "_parse_batch", mock.Mock(side_effect=ValueError))
-    path = str(tmp_path / "FF")
-    assert device._write_privileged({path: 1}) == {path: UNKNOWN}
-    batch.assert_called_once()
-
-
-@pytest.mark.parametrize("answer", [
-    ("pkexec", 0, b"", b""),                              # no result
-    ("pkexec", -9, protocol(2, ["ok"], end=False), b""),  # interrupted
-    ("pkexec", 0, b"garbage\n", b""),
-    ("sudo", 1, b"", b"Sorry, try again."),
-])
-def test_unknown_results_are_not_tried_again(sysfs, batch, no_write_access, answer):
-    d = sysfs("w", FF=70, SEN=900)
-    batch.side_effect = None
-    batch.return_value = answer
     paths = [str(d / "FF"), str(d / "SEN")]
-    failed = device.write_values(dict.fromkeys(paths, 50))
-    assert failed[-1] == paths[1]
-    batch.assert_called_once()
+    assert device.write_values({paths[0]: 55, paths[1]: 1080}) == paths
+    assert (d / "FF").read_text() == "70\n"
+    assert (d / "SEN").read_text() == "900\n"
 
 
-# -- privileged batches: in write_values() ---------------------------------
+def test_denied_writes_are_logged(sysfs, no_write_access, caplog):
+    d = sysfs("w", FF=70)
+    with caplog.at_level("WARNING", logger="understeer.device"):
+        device.write_values({str(d / "FF"): 55})
+    assert "No write access, not written: FF=55" in caplog.text
+
+
 @pytest.fixture
 def denied_paths(monkeypatch):
     """Paths whose direct write is denied (the others are written as
@@ -688,52 +181,48 @@ def denied_paths(monkeypatch):
     return denied, attempts
 
 
-def test_mixed_writes(tmp_path, batch, denied_paths):
+def test_mixed_writes(tmp_path, denied_paths):
+    """Written, denied and failed side by side: each path is tried once,
+    in order, and the ones not written are returned in that order."""
     denied, attempts = denied_paths
-    direct_ok, direct_bad = str(tmp_path / "FF"), str(tmp_path / "gone" / "SPR")
-    priv_ok, priv_bad = str(tmp_path / "SEN"), str(tmp_path / "DPR")
-    (tmp_path / "FF").write_text("1")
-    denied.update({priv_ok, priv_bad})
-    batch.side_effect = None
-    batch.return_value = ("pkexec", 1, protocol(2, ["fail", "ok"]), b"")
-    writes = {priv_bad: 3, direct_ok: 1, priv_ok: 4, direct_bad: 2}
-    assert device.write_values(writes) == [direct_bad, priv_bad]
-    assert attempts == list(writes)             # each tried directly once
-    batch.assert_called_once()
-    script = batch.call_args.args[0]
-    assert script.count(" > ") == 2
-    assert script.index(f"echo 3 > {priv_bad}") < script.index(f"echo 4 > {priv_ok}")
+    ok_a, ok_b = str(tmp_path / "FF"), str(tmp_path / "SEN")
+    no_access, gone = str(tmp_path / "DPR"), str(tmp_path / "gone" / "SPR")
+    for name in ("FF", "SEN", "DPR"):
+        (tmp_path / name).write_bytes(b"0")
+    attempts.clear()
+    denied.add(no_access)
+    writes = {no_access: 3, ok_a: 1, gone: 2, ok_b: 4}
+    assert device.write_values(writes) == [no_access, gone]
+    assert attempts == list(writes)             # once each, no second try
     assert (tmp_path / "FF").read_text() == "1"
+    assert (tmp_path / "SEN").read_text() == "4"
+    assert (tmp_path / "DPR").read_text() == "0"
 
 
-def test_failed_list_keeps_the_order(tmp_path, batch, denied_paths):
-    denied, _attempts = denied_paths
+def test_failed_list_keeps_the_order(tmp_path, denied_paths):
+    denied, attempts = denied_paths
     paths = [str(tmp_path / n) for n in ("A", "B", "C", "D")]
-    denied.update(paths)
-    batch.side_effect = None
-    batch.return_value = ("pkexec", 1, protocol(4, ["fail", "ok", "fail"], end=False), b"")
-    # no end, as usual exit: only the confirmed failure stays, the rest unknown
-    assert device.write_values(dict.fromkeys(paths, 1)) == paths
-    batch.return_value = ("pkexec", -15, protocol(4, ["fail", "ok", "fail"], end=False), b"")
-    assert device.write_values(dict.fromkeys(paths, 1)) == [paths[0], paths[2], paths[3]]
+    denied.update({paths[3], paths[1]})
+    assert device.write_values(dict.fromkeys(paths, 1)) == [paths[1], paths[3]]
+    assert attempts == paths
 
 
-def test_no_batch_for_nothing_to_write(batch):
+def test_nothing_to_write(denied_paths):
     assert device.write_values({}) == []
-    batch.assert_not_called()
+    assert denied_paths[1] == []
 
 
-def test_no_batch_when_written_directly(sysfs, batch):
+def test_direct_writes_are_unchanged(sysfs, denied_paths, privileged):
+    """With write access everything is written as before: directly, once,
+    without a newline."""
+    _denied, attempts = denied_paths
     d = sysfs("w", FF=70, SEN=900)
-    assert device.write_values({str(d / "FF"): 55, str(d / "SEN"): 1080}) == []
-    batch.assert_not_called()
-    assert (d / "FF").read_text() == "55"          # no newline, as ever
-
-
-def test_no_batch_when_writes_fail_directly(tmp_path, batch):
-    path = str(tmp_path / "gone" / "FF")
-    assert device.write_values({path: 1}) == [path]
-    batch.assert_not_called()
+    writes = {str(d / "FF"): 55, str(d / "SEN"): 1080}
+    assert device.write_values(writes) == []
+    assert attempts == list(writes)
+    assert (d / "FF").read_text() == "55"
+    assert (d / "SEN").read_text() == "1080"
+    privileged.assert_not_called()
 
 
 # -- the safety net of these tests -----------------------------------------
@@ -748,250 +237,471 @@ def test_no_program_can_be_started(argv):
         subprocess.Popen(argv)
 
 
-def test_no_privileged_batch_unless_replaced():
-    with pytest.raises(pytest.fail.Exception, match="privileged batch"):
-        device._run_write_batch("echo 1 > /x")
+def test_nothing_runs_as_root_unless_replaced():
+    with pytest.raises(pytest.fail.Exception, match="run as root"):
+        device.run_privileged("true")
+    with pytest.raises(pytest.fail.Exception, match="run as root"):
+        device.join_group()
 
 
-def test_the_safety_net_is_not_caught_by_the_code(tmp_path, no_write_access):
-    # write_values() catches OSError and more, never the failing test
-    with pytest.raises(pytest.fail.Exception, match="privileged batch"):
-        device.write_values({str(tmp_path / "FF"): 1})
+def _refuse_low_level_starts(monkeypatch, tmp_path):
+    """Besides the Popen guard of no_programs: every lower way to start a
+    program fails the test as well, and PATH holds only an empty folder,
+    so a program name is found nowhere. PATH alone doesn't guard against
+    an absolute path; the refusals do."""
+    def refuse(name):
+        def start(*args, **kwargs):
+            pytest.fail(f"a test started a program ({name}): {args[:2]!r}")
+        return start
+    for name in _LOW_LEVEL_STARTS:
+        if hasattr(os, name):
+            monkeypatch.setattr(os, name, refuse(f"os.{name}"))
+    monkeypatch.setattr(_posixsubprocess, "fork_exec", refuse("fork_exec"))
+    if hasattr(subprocess, "_fork_exec"):
+        monkeypatch.setattr(subprocess, "_fork_exec", refuse("fork_exec"))
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    return empty
 
 
-# -- the safety net of the shell tests --------------------------------------
-class ShellStarted(Exception):
-    """The stand-in for Popen in the tests of run_shell() was reached."""
+def test_the_safety_net_is_not_caught_by_the_code(monkeypatch, tmp_path):
+    # run_privileged() catches OSError and CalledProcessError, never the
+    # failing test: pkexec is not started. Not even if the Popen guard
+    # failed: below it every start is refused, and PATH finds nothing.
+    empty = _refuse_low_level_starts(monkeypatch, tmp_path)
+    monkeypatch.setattr(device, "run_privileged", _REAL_RUN_PRIVILEGED)
+    asked = []
+    monkeypatch.setattr(device.shutil, "which",
+                        lambda name: asked.append(name) or f"/usr/bin/{name}")
+    with pytest.raises(pytest.fail.Exception, match="started a program"):
+        device.join_group()
+    assert asked == ["pkexec"]
+    assert os.environ["PATH"] == str(empty) and list(empty.iterdir()) == []
 
 
-@pytest.fixture
-def no_shell(monkeypatch):
-    """run_shell() with Popen a stand-in: a refusal that went wrong cannot
-    start a real shell."""
-    fake = mock.Mock(side_effect=ShellStarted)
-    monkeypatch.setattr(sys.modules[__name__], "_SHELL_POPEN", fake)
-    return fake
+@pytest.mark.parametrize("name", ["execv", "execve", "posix_spawn", "posix_spawnp"])
+def test_low_level_starts_are_refused(monkeypatch, tmp_path, name):
+    """The refusals below Popen hold for an absolute path, which PATH
+    doesn't guard. The path doesn't exist: had a refusal failed, nothing
+    could have started either."""
+    _refuse_low_level_starts(monkeypatch, tmp_path)
+    program = "/nonexistent-understeer-test/pkexec"
+    args = {"execv": (program, [program]),
+            "execve": (program, [program], {}),
+            "posix_spawn": (program, [program], {}),
+            "posix_spawnp": (program, [program], {})}[name]
+    with pytest.raises(pytest.fail.Exception, match="started a program"):
+        getattr(os, name)(*args)
 
 
-@pytest.fixture
-def areas(tmp_path):
-    """allowed: the folder run_shell() may write in; control: a folder
-    beside it, with a file, that it must never write."""
-    allowed, control = tmp_path / "allowed", tmp_path / "control"
-    allowed.mkdir()
-    control.mkdir()
-    (control / "file").write_text("control")
-    return allowed, control
+# -- what may run as root ----------------------------------------------------
+def _users_of(name):
+    """[(file, function)] of every function in the understeer package that
+    names `name`: calls it, passes it on or reads it."""
+    found = set()
+    for source in sorted((ROOT / "understeer").rglob("*.py")):
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for n in ast.walk(node):
+                    if (isinstance(n, ast.Name) and n.id == name) or (
+                            isinstance(n, ast.Attribute) and n.attr == name):
+                        found.add((source.relative_to(ROOT).as_posix(), node.name))
+    return sorted(found)
 
 
-def refused(no_shell, script, folder):
-    with pytest.raises(Refused):
-        run_shell(script, folder)
-    no_shell.assert_not_called()
+def test_only_joining_the_group_runs_as_root():
+    """run_privileged() is the only way to root, joining "games" is the only
+    use of it, and only a click starts that: the banner button and the
+    button in the preferences."""
+    assert _users_of("run_privileged") == [("understeer/device.py", "join_group")]
+    assert _users_of("join_group") == [("understeer/ui/window.py", "_join_group")]
+    assert _users_of("_join_group") == [("understeer/ui/window.py", "_fix_permissions")]
+    assert _users_of("_fix_permissions") == [
+        ("understeer/ui/preferences.py", "_build_preferences"),
+        ("understeer/ui/window.py", "_on_banner_button")]
+    assert _users_of("_on_banner_button") == [("understeer/ui/window.py", "_build_ui")]
 
 
-def one_write(path, value=1):
-    return device._batch_script({str(path): value})
+def test_programs_are_started_only_where_known():
+    """No write to the wheelbase starts a program: the only places that
+    use subprocess are joining the group, the version from git and the
+    restart after an update."""
+    assert _users_of("subprocess") == [
+        ("understeer/device.py", "run_privileged"),
+        ("understeer/log.py", "version"),
+        ("understeer/updates.py", "restart")]
 
 
-def changed(script, old, new):
-    assert old in script
-    return script.replace(old, new, 1)
+def test_pkexec_and_sudo_only_in_run_privileged():
+    word = re.compile(r"\b(pkexec|sudo)\b")
+    found = set()
+    for source in sorted((ROOT / "understeer").rglob("*.py")):
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                where = node.name
+            else:
+                continue
+            for n in ast.walk(node):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str) \
+                        and word.search(n.value):
+                    found.add((source.relative_to(ROOT).as_posix(), where))
+        module_level = [n for n in tree.body
+                        if not isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+        for stmt in module_level:
+            for n in ast.walk(stmt):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str) \
+                        and word.search(n.value):
+                    found.add((source.relative_to(ROOT).as_posix(), "<module>"))
+    assert found == {("understeer/device.py", "run_privileged")}
 
 
-@pytest.mark.parametrize("edit", [
-    # 1. shell syntax in the target, 2. targets not quoted as shlex.quote() does
-    lambda s, p: changed(s, f"> {p};", f"> {p}$(touch x);"),
-    lambda s, p: changed(s, f"> {p};", f"> {p}`touch x`;"),
-    lambda s, p: changed(s, f"> {p};", f'> "{p}";'),
-    lambda s, p: changed(s, f"> {p};", f"> '{p}';"),
-    lambda s, p: changed(s, f"> {p};", f"> {p} x;"),
-    lambda s, p: changed(s, f"> {p};", f"> '{p};"),
-    # 3. other commands
-    lambda s, p: changed(s, "rc=0\n", "rc=0\ntouch x\n"),
-    lambda s, p: changed(s, "fail'; fi", "fail'; fi; touch x"),
-    lambda s, p: changed(s, "then echo 'understeer-write 0 ok'", "then touch x"),
-    lambda s, p: changed(s, "rc=1;", "rc=1; touch x;"),
-    lambda s, p: s + "\ntouch x",
-    lambda s, p: changed(s, 'exit "$rc"', "exit 0"),
-    lambda s, p: changed(s, "rc=0", "rc=0; set -e"),
-    # 4. count in the begin line
-    lambda s, p: changed(s, "begin 1'", "begin 2'"),
-    lambda s, p: changed(s, "begin 1'", "begin 01'"),
-    lambda s, p: changed(s, "begin 1'", "begin 0'"),
-    lambda s, p: changed(s, "begin 1'", "begin " + "9" * 5000 + "'"),
-    # 5. wrong numbers of a write
-    lambda s, p: changed(s, "write 0 ok", "write 1 ok"),
-    lambda s, p: changed(s, "write 0 fail", "write 1 fail"),
-    lambda s, p: changed(s, "write 0 ok", "write 00 ok"),
-    lambda s, p: changed(s, "write 0 ok", "write -0 ok"),
-    # values other than an int or "auto"
-    lambda s, p: changed(s, "echo 1 >", "echo 1.5 >"),
-    lambda s, p: changed(s, "echo 1 >", "echo -0 >"),
-    lambda s, p: changed(s, "echo 1 >", "echo +1 >"),
-    lambda s, p: changed(s, "echo 1 >", "echo AUTO >"),
-    lambda s, p: changed(s, "echo 1 >", "echo 12345678901 >"),
-    lambda s, p: changed(s, "echo 1 >", "echo -n 1 >"),
-    lambda s, p: changed(s, "echo 1 >", "echo 1 >>"),
-    # 18. broken or cut off lines
-    lambda s, p: s[:-3],
-    lambda s, p: s + "\n",
-    lambda s, p: s.replace("\n", "\r\n"),
-    lambda s, p: s.replace("\n", "\n\n", 1),
-    lambda s, p: s.split("\n", 1)[1],
-    lambda s, p: s.rsplit("\n", 1)[0],
-    lambda s, p: changed(s, "; fi", ""),
-    lambda s, p: changed(s, "if echo", "if  echo"),
-    lambda s, p: s + "\0",
-    lambda s, p: "",
-    lambda s, p: "rc=0",
-])
-def test_run_shell_refuses_other_scripts(no_shell, areas, edit):
-    allowed, _control = areas
-    path = allowed / "FF"
-    refused(no_shell, edit(one_write(path), path), allowed)
-
-
-def test_run_shell_refuses_wrong_numbers_in_longer_batches(no_shell, areas):
-    allowed, _control = areas
-    a, b = allowed / "A", allowed / "B"
-    script = device._batch_script({str(a): 1, str(b): 2})
-    for edit in (
-            lambda s: changed(s, "write 1 ok", "write 0 ok"),       # doubled
-            lambda s: changed(s, "write 1 ok", "write 2 ok"),       # wrong
-            lambda s: changed(s, "write 0 fail", "write 1 fail"),   # mixed up
-            lambda s: "\n".join(line for line in s.split("\n")      # missing
-                                if "write 1 ok" not in line),
-            lambda s: changed(s, "begin 2'", "begin 3'")):
-        refused(no_shell, edit(script), allowed)
-
-
-def test_run_shell_refuses_a_target_written_twice(no_shell, areas):
-    allowed, _control = areas
-    a, b = allowed / "A", allowed / "B"
-    script = device._batch_script({str(a): 1, str(b): 2})
-    refused(no_shell, changed(script, f"echo 2 > {b}", f"echo 2 > {a}"), allowed)
-
-
-@pytest.mark.parametrize("target", [
-    lambda allowed, control: "FF",                              # 7. relative
-    lambda allowed, control: "allowed/FF",
-    lambda allowed, control: f"{allowed}/../control/file",      # 8. ".." and others
-    lambda allowed, control: f"{allowed}/./FF",
-    lambda allowed, control: f"{allowed}//FF",
-    lambda allowed, control: f"{allowed}/FF/",
-    lambda allowed, control: f"/{allowed}/FF",
-    lambda allowed, control: f"{control}/file",                 # 9. outside
-    lambda allowed, control: f"{control}/new",
-    lambda allowed, control: f"{allowed}-x/FF",                 # 10. like the root
-    lambda allowed, control: f"{allowed}x",
-    lambda allowed, control: str(allowed),                      # 17. the root itself
-])
-def test_run_shell_refuses_paths_outside(no_shell, areas, target):
-    allowed, control = areas
-    refused(no_shell, one_write(target(allowed, control)), allowed)
-    assert (control / "file").read_text() == "control"
-
-
-def test_run_shell_refuses_links_and_special_files(no_shell, areas):
-    allowed, control = areas
-    (allowed / "real").mkdir()
-    (allowed / "plain").write_text("")
-    os.symlink(control / "file", allowed / "to-file")       # 11. to a file outside
-    os.symlink(control, allowed / "to-folder")              # 12. to a folder outside
-    os.symlink(allowed / "real", allowed / "inside")        # 13. in a parent
-    os.symlink(control / "nothing", allowed / "dangling")   # 14. leading nowhere
-    os.link(control / "file", allowed / "hard")             # 15. hard link
-    os.mkfifo(allowed / "fifo")                             # 16. never opened
-    for target in ("to-file", "to-folder", "to-folder/FF", "inside/FF", "dangling",
-                   "hard", "fifo", "plain/FF"):
-        refused(no_shell, one_write(allowed / target), allowed)
-    assert (control / "file").read_text() == "control"
-    assert not (control / "nothing").exists()
-
-
-def test_run_shell_refuses_the_whole_batch_for_one_bad_path(no_shell, areas):
-    allowed, control = areas
-    script = device._batch_script({str(allowed / "A"): 1, str(control / "file"): 2,
-                                   str(allowed / "B"): 3})
-    refused(no_shell, script, allowed)
-    assert not (allowed / "A").exists()
-
-
-def test_run_shell_refuses_a_wrong_root(no_shell, areas, tmp_path):
-    allowed, _control = areas
-    os.symlink(allowed, tmp_path / "root-link")
-    (tmp_path / "root-file").write_text("")
-    for root, target in ((tmp_path / "root-link", tmp_path / "root-link" / "FF"),
-                         (tmp_path / "root-file", tmp_path / "root-file" / "FF"),
-                         (tmp_path / "no-root", tmp_path / "no-root" / "FF"),
-                         ("allowed", allowed / "FF"),
-                         (f"{allowed}/", allowed / "FF")):
-        refused(no_shell, one_write(target), root)
-    assert not (allowed / "FF").exists()
-
-
-def test_run_shell_checks_what_may_be_written(areas):
-    # Only checked here, nothing is run
-    allowed, _control = areas
-    (allowed / "file").write_text("old")
-    (allowed / "folder").mkdir()
-    (allowed / "it's dir").mkdir()
-    (allowed / "it's dir" / "odd name").write_text("old")
-    root = str(allowed)
-    check_root(root)
-    kinds = {"file": "file", "folder": "folder", "it's dir/odd name": "file",
-             "it's dir/new": "missing", "gone/FF": "missing", "gone/deeper/FF": "missing"}
-    for name, kind in kinds.items():
-        assert check_target(f"{root}/{name}", root) == kind, name
-    writes = {f"{root}/{name}": v for name, v in zip(kinds, (1, "auto", -5, 0, 1080, 7))}
-    assert check_batch_script(device._batch_script(writes)) == writes
+@pytest.mark.parametrize("name", [
+    "install_udev_rule", "UDEV_RULE", "UDEV_RULE_PATH", "_run_write_batch",
+    "_write_privileged", "_batch_script", "_parse_batch", "_Write"])
+def test_privileged_writing_is_gone(name):
+    assert not hasattr(device, name)
 
 
 # -- permissions ------------------------------------------------------------
 GROUP_WRITABLE = stat.S_IFREG | 0o664
+GAMES_GID = 60
 
 
-@pytest.mark.parametrize("mode, gid, members, user_gid, expected", [
-    (GROUP_WRITABLE, 60, [], 1000, ("join", "games")),
-    (GROUP_WRITABLE, 60, ["racer"], 1000, ("relogin", "games")),
-    (GROUP_WRITABLE, 60, [], 60, ("relogin", "games")),       # primary group
-    (stat.S_IFREG | 0o644, 60, [], 1000, ("udev", None)),     # group can't write
-    (GROUP_WRITABLE, 0, [], 1000, ("udev", None)),            # root group
+@pytest.fixture
+def account(monkeypatch):
+    """The user racer (uid 1000) and the group games (GAMES_GID), faked;
+    set the attributes for the case to test. games False: no such group;
+    members: its member list; primary: racer's primary group in passwd;
+    session, gid, egid: the groups of this session."""
+    a = SimpleNamespace(games=True, members=[], primary=1000, session=[1000],
+                        gid=1000, egid=1000)
+
+    def getgrnam(name):
+        assert name == "games"
+        if not a.games:
+            raise KeyError(name)
+        return grp.struct_group(("games", "x", GAMES_GID, list(a.members)))
+    monkeypatch.setattr(device.grp, "getgrnam", getgrnam)
+    monkeypatch.setattr(device.pwd, "getpwuid", lambda uid: pwd.struct_passwd(
+        ("racer", "x", 1000, a.primary, "", "/home/racer", "/bin/sh")))
+    monkeypatch.setattr(device.os, "getgroups", lambda: list(a.session))
+    monkeypatch.setattr(device.os, "getgid", lambda: a.gid)
+    monkeypatch.setattr(device.os, "getegid", lambda: a.egid)
+    monkeypatch.setattr(device.os, "getuid", lambda: 1000)
+    return a
+
+
+@pytest.mark.parametrize("setup, state", [
+    (dict(session=[1000, GAMES_GID]), "session"),       # a group of the session
+    (dict(primary=GAMES_GID, gid=GAMES_GID), "session"),  # primary, in effect
+    (dict(egid=GAMES_GID), "session"),
+    (dict(primary=GAMES_GID), "primary"),       # set as primary, not in effect yet
+    (dict(members=["racer"]), "listed"),        # joined, not logged in again
+    (dict(members=["someone"]), "none"),
+    ({}, "none"),
 ])
-def test_permission_hint(monkeypatch, mode, gid, members, user_gid, expected):
+def test_games_membership(account, setup, state):
+    vars(account).update(setup)
+    assert device.games_membership() == (state, GAMES_GID)
+
+
+def test_games_membership_without_the_group(account):
+    account.games = False
+    assert device.games_membership() == ("missing", None)
+
+
+def test_games_membership_of_an_unknown_user(account, monkeypatch):
+    def unknown(uid):
+        raise KeyError(uid)
+    monkeypatch.setattr(device.pwd, "getpwuid", unknown)
+    assert device.games_membership() == ("none", GAMES_GID)
+
+
+@pytest.fixture
+def settings_file(monkeypatch):
+    """Mode and group of FF of the fake wheelbase /sys/fake."""
+    f = SimpleNamespace(mode=GROUP_WRITABLE, gid=GAMES_GID)
     real_stat = os.stat
 
     def fake_stat(path, *args, **kwargs):     # only fake our device file
         if str(path).startswith("/sys/fake/"):
-            return mock.Mock(st_mode=mode, st_gid=gid)
+            return mock.Mock(st_mode=f.mode, st_gid=f.gid)
         return real_stat(path, *args, **kwargs)
     monkeypatch.setattr(device.os, "stat", fake_stat)
-    monkeypatch.setattr(device.grp, "getgrgid",
-                        lambda g: grp.struct_group(("games", "x", gid, members)))
-    monkeypatch.setattr(device.pwd, "getpwuid", lambda u: pwd.struct_passwd(
-        ("racer", "x", 1000, user_gid, "", "/", "/bin/sh")))
+    return f
+
+
+@pytest.mark.parametrize("setup, expected", [
+    ({}, ("join", "games")),
+    (dict(members=["racer"]), ("relogin", "games")),
+    (dict(primary=GAMES_GID), ("relogin", "games")),
+    (dict(session=[1000, GAMES_GID]), ("driver", None)),   # has it, can't write
+    (dict(games=False), ("driver", None)),
+])
+def test_permission_hint(account, settings_file, privileged, setup, expected):
+    vars(account).update(setup)
     assert device.permission_hint("/sys/fake") == expected
+    privileged.assert_not_called()          # looks only
 
 
-def test_permission_hint_missing_file(tmp_path):
-    assert device.permission_hint(str(tmp_path)) == ("udev", None)
+@pytest.mark.parametrize("mode, gid", [
+    (stat.S_IFREG | 0o644, GAMES_GID),      # the group can't write
+    (GROUP_WRITABLE, 0),                    # another group: not the driver's rule
+    (GROUP_WRITABLE, 1000),
+])
+def test_permission_hint_when_joining_cannot_help(account, settings_file, mode, gid):
+    settings_file.mode, settings_file.gid = mode, gid
+    assert device.permission_hint("/sys/fake") == ("driver", None)
 
 
-def test_install_udev_rule(privileged):
-    assert device.install_udev_rule()
-    script = privileged.call_args.args[0]
-    assert device.UDEV_RULE_PATH in script
-    assert 'SUBSYSTEM=="ftec_tuning"' in script
-    assert "udevadm control --reload-rules" in script
-    # only the devices of the rule, not all devices of the system
-    assert "--subsystem-match=ftec_tuning" in script
+def test_permission_hint_missing_file(tmp_path, account):
+    assert device.permission_hint(str(tmp_path)) == ("driver", None)
 
 
+GROUP_READABLE = stat.S_IFCHR | 0o640
+INPUT = "/dev/fake-input/"
+
+
+@pytest.fixture
+def input_files(monkeypatch):
+    """Fake input devices under /dev/fake-input/: {name: (mode, gid, uid)}
+    or {name: an OSError}; any other device there (e.g. one given as None
+    in a case below) can't be looked at. Records which ones were looked
+    at."""
+    f = SimpleNamespace(files={}, looked=[])
+    real_stat = os.stat
+
+    def fake_stat(path, *args, **kwargs):     # only fake our device files
+        if not str(path).startswith(INPUT):
+            return real_stat(path, *args, **kwargs)
+        f.looked.append(str(path))
+        found = f.files.get(str(path)[len(INPUT):],
+                            FileNotFoundError(2, "No such file", str(path)))
+        if isinstance(found, OSError):
+            raise found
+        mode, gid, uid = found
+        return mock.Mock(st_mode=mode, st_gid=gid, st_uid=uid)
+    monkeypatch.setattr(device.os, "stat", fake_stat)
+    return f
+
+
+READABLE = (GROUP_READABLE, GAMES_GID, 0)        # the group may read it
+OTHER_GROUP = (GROUP_READABLE, 1000, 0)          # another group
+NOT_FOR_GROUP = (stat.S_IFCHR | 0o600, GAMES_GID, 0)   # the group may not read
+ROOT_GROUP = (GROUP_READABLE, 0, 0)
+OWN = (stat.S_IFCHR | 0o040, GAMES_GID, 1000)    # the user's own: owner rights count
+DENIED = PermissionError(13, "Permission denied")
+
+
+@pytest.mark.parametrize("setup, files, expected", [
+    # every one would be readable after joining
+    ({}, dict(a=READABLE), ("join", "games", True)),
+    ({}, dict(a=READABLE, b=READABLE), ("join", "games", True)),
+    (dict(members=["racer"]), dict(a=READABLE), ("relogin", "games", True)),
+    (dict(primary=GAMES_GID), dict(a=READABLE), ("relogin", "games", True)),
+    # mixed causes: joining helps for some, not all
+    ({}, dict(a=READABLE, b=OTHER_GROUP), ("join", "games", False)),
+    ({}, dict(a=READABLE, b=NOT_FOR_GROUP), ("join", "games", False)),
+    ({}, dict(a=READABLE, b=DENIED), ("join", "games", False)),
+    ({}, dict(a=READABLE, b=OWN), ("join", "games", False)),
+    ({}, dict(a=READABLE, b=None), ("join", "games", False)),   # b: can't look
+    (dict(members=["racer"]), dict(a=READABLE, b=OTHER_GROUP),
+     ("relogin", "games", False)),
+    # joining can't help
+    ({}, dict(a=OTHER_GROUP), ("none", None, False)),
+    ({}, dict(a=NOT_FOR_GROUP, b=ROOT_GROUP), ("none", None, False)),
+    ({}, dict(a=OWN), ("none", None, False)),
+    ({}, dict(a=DENIED), ("none", None, False)),
+    ({}, dict(a=None), ("none", None, False)),               # can't look at it
+    (dict(session=[1000, GAMES_GID]), dict(a=READABLE), ("none", None, False)),
+    (dict(primary=GAMES_GID, gid=GAMES_GID), dict(a=READABLE), ("none", None, False)),
+    (dict(games=False), dict(a=READABLE), ("none", None, False)),
+])
+def test_input_permission_hint(account, input_files, privileged, setup, files,
+                               expected):
+    vars(account).update(setup)
+    input_files.files.update({n: f for n, f in files.items() if f is not None})
+    devnodes = [INPUT + n for n in sorted(files)]
+    assert device.input_permission_hint(devnodes) == expected
+    # Without the group, or with it in effect already, nothing is looked at
+    settled = setup in (dict(session=[1000, GAMES_GID]), dict(games=False),
+                        dict(primary=GAMES_GID, gid=GAMES_GID))
+    assert input_files.looked == ([] if settled else devnodes)
+    privileged.assert_not_called()          # looks only
+
+
+def test_input_permission_hint_looks_at_each_device(account, input_files):
+    input_files.files.update(a=OTHER_GROUP, b=READABLE)
+    devnodes = [INPUT + "a", INPUT + "b"]
+    assert device.input_permission_hint(devnodes) == ("join", "games", False)
+    assert input_files.looked == devnodes
+
+
+def test_input_permission_hint_without_devices(account, input_files):
+    assert device.input_permission_hint([]) == ("none", None, False)
+    assert input_files.looked == []
+
+
+def test_input_permission_hint_only_looks():
+    """The devices are only looked at: never opened, changed or joined."""
+    for function in (device.input_permission_hint, device._games_could_read):
+        source = inspect.getsource(function)
+        for word in ("open", "write", "chmod", "chown", "remove", "unlink",
+                     "run_privileged", "join_group", "subprocess"):
+            assert word not in source, (function.__name__, word)
+
+
+# -- the udev rule of older versions ---------------------------------------
+def test_old_udev_rule_path():
+    assert device.OLD_UDEV_RULE_PATH == "/etc/udev/rules.d/99-fanatec-tuner.rules"
+    default = inspect.signature(device.old_udev_rule).parameters["path"].default
+    assert default == device.OLD_UDEV_RULE_PATH
+
+
+def test_old_udev_rules_are_three_contents():
+    rules = device.OLD_UDEV_RULES
+    assert len(rules) == len(set(rules)) == 3
+    assert all(r.endswith("\n") and not r.endswith("\n\n") for r in rules)
+    assert all(len(r.encode()) <= device._OLD_RULE_LIMIT for r in rules)
+
+
+@pytest.mark.parametrize("index", range(3))
+def test_old_udev_rule_of_understeer(tmp_path, index):
+    rule = tmp_path / "99-fanatec-tuner.rules"
+    data = device.OLD_UDEV_RULES[index].encode()
+    rule.write_bytes(data)
+    rule.chmod(0o644)
+    assert device.old_udev_rule(str(rule)) == "understeer"
+    assert rule.read_bytes() == data                    # left as it is
+    assert stat.S_IMODE(rule.stat().st_mode) == 0o644
+
+
+def test_no_old_udev_rule(tmp_path):
+    assert device.old_udev_rule(str(tmp_path / "99-fanatec-tuner.rules")) is None
+    assert device.old_udev_rule(str(tmp_path / "gone" / "x.rules")) is None
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r.replace("chmod 666", "chmod 664"),      # changed by hand
+    lambda r: r.replace("0644", "0666"),
+    lambda r: r.rstrip("\n"),                          # last newline gone
+    lambda r: r + "\n",                                # a line more
+    lambda r: r + 'SUBSYSTEM=="usb", MODE="0666"\n',
+    lambda r: "# my own rule\n" + r,
+    lambda r: r.replace("\n", "\r\n"),
+    lambda r: r.upper(),
+    lambda r: "",
+])
+def test_changed_or_foreign_rule_is_other(tmp_path, change):
+    rule = tmp_path / "99-fanatec-tuner.rules"
+    for known in device.OLD_UDEV_RULES:
+        if change(known) == known:
+            continue
+        rule.write_bytes(change(known).encode())
+        assert device.old_udev_rule(str(rule)) == "other"
+
+
+def test_old_udev_rule_too_long(tmp_path):
+    rule = tmp_path / "99-fanatec-tuner.rules"
+    rule.write_bytes(device.OLD_UDEV_RULES[2].encode()
+                     + b"#" * device._OLD_RULE_LIMIT)
+    assert device.old_udev_rule(str(rule)) == "other"
+
+
+def test_old_udev_rule_not_utf8(tmp_path):
+    rule = tmp_path / "99-fanatec-tuner.rules"
+    rule.write_bytes(b"\xff\xfe" + device.OLD_UDEV_RULES[0].encode())
+    assert device.old_udev_rule(str(rule)) == "other"
+
+
+def test_old_udev_rule_links_are_not_followed(tmp_path):
+    """A link can't be checked without following it: unknown, not other."""
+    real = tmp_path / "real.rules"
+    real.write_bytes(device.OLD_UDEV_RULES[2].encode())
+    (tmp_path / "link.rules").symlink_to(real)
+    (tmp_path / "dangling.rules").symlink_to(tmp_path / "nowhere")
+    assert device.old_udev_rule(str(tmp_path / "link.rules")) == "unknown"
+    assert device.old_udev_rule(str(tmp_path / "dangling.rules")) == "unknown"
+    assert not (tmp_path / "nowhere").exists()
+
+
+def test_old_udev_rule_not_a_plain_file(tmp_path):
+    (tmp_path / "folder.rules").mkdir()
+    os.mkfifo(tmp_path / "fifo.rules")      # opened without blocking, not read
+    assert device.old_udev_rule(str(tmp_path / "folder.rules")) == "unknown"
+    assert device.old_udev_rule(str(tmp_path / "fifo.rules")) == "unknown"
+
+
+def test_old_udev_rule_path_cannot_be_looked_at(tmp_path):
+    """A path whose folder is a file isn't "no such file": unknown."""
+    (tmp_path / "file").write_text("x")
+    assert device.old_udev_rule(str(tmp_path / "file" / "x.rules")) == "unknown"
+
+
+def test_old_udev_rule_states():
+    """Missing, of Understeer, clearly other, and can't be checked are four
+    different answers, and the source tells each one apart."""
+    source = inspect.getsource(device.old_udev_rule)
+    for answer in ("return None", '"understeer"', '"other"', '"unknown"'):
+        assert answer in source, answer
+
+
+def test_old_udev_rule_unreadable(tmp_path, monkeypatch):
+    rule = tmp_path / "99-fanatec-tuner.rules"
+    rule.write_bytes(device.OLD_UDEV_RULES[2].encode())
+    real_open = os.open
+
+    def deny(path, *args, **kwargs):
+        if str(path) == str(rule):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, *args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(device.os, "open", deny)
+        assert device.old_udev_rule(str(rule)) == "unknown"
+
+
+def test_old_udev_rule_read_error_closes_the_file(tmp_path, monkeypatch):
+    rule = tmp_path / "99-fanatec-tuner.rules"
+    rule.write_bytes(device.OLD_UDEV_RULES[2].encode())
+    closed = []
+    real_close = os.close
+
+    def fail(fd, n):
+        raise OSError(5, "Input/output error")
+
+    def close(fd):
+        closed.append(fd)
+        real_close(fd)
+    with monkeypatch.context() as m:
+        m.setattr(device.os, "read", fail)
+        m.setattr(device.os, "close", close)
+        assert device.old_udev_rule(str(rule)) == "unknown"
+    assert len(closed) == 1
+
+
+def test_old_udev_rule_is_only_read():
+    """Opened read-only, never written, moved or removed."""
+    source = inspect.getsource(device.old_udev_rule)
+    for word in ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "remove", "unlink",
+                 "rename", "replace", "chmod", "chown", "write", "run_privileged"):
+        assert word not in source, word
+    assert "O_RDONLY" in source and "O_NOFOLLOW" in source
+
+
+# -- joining the group ------------------------------------------------------
 def test_join_group(privileged):
     user = pwd.getpwuid(os.getuid()).pw_name
-    assert device.join_group("games")
+    assert device.join_group()
     privileged.assert_called_once_with(f"usermod -aG games {user}")
+
+
+def test_join_group_refused(privileged):
+    privileged.return_value = False
+    assert not device.join_group()
+    privileged.assert_called_once()
 
 
 def test_wheel_info(sysfs, tmp_path):
@@ -1232,18 +942,15 @@ def test_mode_file_gone_keeps_last_mode(mode_file):
     assert mode.poll() is None and mode.advanced is True
 
 
-def test_mode_file_read_only(mode_file, batch, no_write_access):
-    """Without write access and with the password refused nothing is
-    switched, and nothing is waited for."""
-    batch.side_effect = None
-    batch.return_value = ("pkexec", 126, b"", b"")     # dialog dismissed
+def test_mode_file_read_only(mode_file, no_write_access):
+    """Without write access nothing is switched, no password is asked for
+    (no_privileged), and nothing is waited for."""
     mode = device.TuningMode()
     mode.attach(str(mode_file))
     assert not mode.switch(False)
     assert not mode.switching and mode.advanced is True
     assert mode_file.read_text() == "1\n"
     assert mode.poll() is None
-    batch.assert_called_once()
 
 
 def test_attach_again_forgets_a_switch(mode_file, tmp_path, monkeypatch):
@@ -1273,11 +980,8 @@ def test_write_auto(sysfs, privileged):
     assert (d / "SLOT").read_text() == "auto"
 
 
-def test_write_auto_with_password(sysfs, batch, no_write_access):
+def test_write_auto_without_write_access(sysfs, no_write_access):
     d = sysfs("0003:0EB7:0020.0005", SLOT=2)
-    assert device.write_values({str(d / "SLOT"): "auto"}) == []
-    batch.assert_called_once()
-    script = batch.call_args[0][0]
-    assert "echo auto > " in script
-    assert f"echo auto > {shlex.quote(str(d / 'SLOT'))};" in script
-    assert script.count(" > ") == 1
+    path = str(d / "SLOT")
+    assert device.write_values({path: "auto"}) == [path]
+    assert (d / "SLOT").read_text() == "2\n"

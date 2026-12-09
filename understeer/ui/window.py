@@ -15,9 +15,10 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from .. import (APP_ICON, APP_ID, capabilities, config, device_info, display,
                 games, releases, report)
 from .. import log as session_log
-from ..device import (RIMS, TuningMode, can_write, describe_access,
-                      find_device_path, find_rumble_path, install_udev_rule,
-                      join_group, model_id, permission_hint, read_int,
+from ..device import (GAMES_GROUP, OLD_UDEV_RULE_PATH, RIMS, TuningMode,
+                      can_write, describe_access, find_device_path,
+                      find_rumble_path, input_permission_hint, join_group,
+                      model_id, old_udev_rule, permission_hint, read_int,
                       read_slot, slots_in_menu, steering_range, wheel_info,
                       write_values, STANDARD_SLOTS)
 from .. import i18n
@@ -69,9 +70,10 @@ class Placed(namedtuple("Placed", "requested skipped shown queued left_out "
     shown: the others, {id: what the tile shows after row.set()}.
     queued: what _queue() put into pending, {id: value}; with a wheelbase
         only, else nothing is queued.
-    left_out: ids _queue() took out of pending or left out: every write
-        asks for a password and the value shown is the one device_values
-        holds for it, read or written before (it may be out of date).
+    left_out: ids _queue() took out of pending or left out: there is no
+        write access (writable False) and the value shown is the one
+        device_values holds for it, read or written before (it may be out
+        of date).
     pending_before, pending_after: pending before and after, {id: value}.
     """
     __slots__ = ()
@@ -518,7 +520,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.window_title = Adw.WindowTitle(title="Understeer")
         self.switcher_bar = Adw.ViewSwitcherBar(stack=self.views)
 
-        # Shown instead of live writing when every write would ask for a password
+        # Shown instead of live writing when there is no write access
         self.pending_bar = Gtk.ActionBar()
         self.pending_label = Gtk.Label()
         self.pending_bar.pack_start(self.pending_label)
@@ -905,6 +907,13 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             log.info("Rumble: %s", self.rumble_path or "not available")
         else:
             log.info("No wheelbase found")
+        # Looked at only, for a hint (device.old_udev_rule())
+        self._old_rule = old_udev_rule()
+        if self._old_rule is not None:
+            log.info("Udev rule %s: %s", OLD_UDEV_RULE_PATH,
+                     {"understeer": "the one of an older Understeer",
+                      "other": "not one of an older Understeer"}.get(
+                          self._old_rule, "can't be checked"))
         self._check_capabilities()
         self.wheel = wheel_info(self.device_path) if self.device_path else {}
         if self.wheel.get("base_firmware") is not None or self.wheel.get("rim_id"):
@@ -1057,71 +1066,119 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             mode, group = permission_hint(self.device_path)
             if mode == "join":
                 self.banner.set_title(_(
-                    "Changes need a password each time. Join the “{group}” "
-                    "group to tune live.").format(group=group))
+                    "No write access to the wheelbase settings. Join the "
+                    "“{group}” group to tune live.").format(group=group))
                 self.banner.set_button_label(_("Join Group"))
             elif mode == "relogin":
                 self.banner.set_title(_(
                     "Log out and back in to finish joining the “{group}” "
-                    "group. Until then, changes need a password.").format(
+                    "group. Until then, changes can't be written.").format(
                         group=group))
                 self.banner.set_button_label(None)
             else:
-                self.banner.set_title(
-                    _("Changes need a password each time. Set up write "
-                      "permissions to tune live."))
-                self.banner.set_button_label(_("Set Up"))
+                # Joining can't help: nothing is offered, no rule of our own
+                self.banner.set_title(_(
+                    "No write access to the wheelbase settings: the udev rule "
+                    "of hid-fanatecff doesn't give it to the “{group}” group "
+                    "here.").format(group=GAMES_GROUP))
+                self.banner.set_button_label(None)
             self.banner.set_revealed(True)
         else:
             self.banner.set_revealed(False)
         self._update_permission_row()
 
     def _permission_mode(self):
-        """("join"|"relogin"|"udev", group) or None if nothing is missing."""
+        """(kind, group, about, complete) or None if nothing is missing.
+        about "settings": kind and group as device.permission_hint() says,
+        complete True. about "inputs": as device.input_permission_hint()
+        says for the input devices that can't be read."""
         if self.device_path and not self.writable:
-            return permission_hint(self.device_path)
+            return (*permission_hint(self.device_path), "settings", True)
         if self.inputs.denied:
-            return "udev", None
+            kind, group, complete = input_permission_hint(self.inputs.denied)
+            return kind, group, "inputs", complete
         return None
 
     def _update_permission_row(self):
         mode = self._permission_mode()
-        self.perm_row.set_visible(mode is not None)
-        if mode is None:
-            return
-        kind, group = mode
-        if kind == "join":
-            self.perm_row.set_subtitle(_(
+        old_rule = getattr(self, "_old_rule", None)
+        self.perm_row.set_visible(mode is not None or old_rule is not None)
+        kind, group, about, complete = mode or (None, None, None, True)
+        lines = []
+        if about == "inputs" and kind == "join":
+            if complete:
+                lines.append(_(
+                    "No read access to input devices of the wheel. They "
+                    "belong to the “{group}” group, which may read them, and "
+                    "your user is not in it.").format(group=group))
+            else:
+                lines.append(_(
+                    "No read access to input devices of the wheel. Joining "
+                    "the “{group}” group gives access to some of them, not "
+                    "to all: for the others it doesn't help, or that can't "
+                    "be checked.").format(group=group))
+            self.perm_btn.set_label(_("Join Group"))
+        elif kind == "join":
+            lines.append(_(
                 "Your user is not in the “{group}” group that the "
                 "hid-fanatecff driver uses for the tuning settings.").format(
                     group=group))
             self.perm_btn.set_label(_("Join Group"))
         elif kind == "relogin":
-            self.perm_row.set_subtitle(_(
+            lines.append(_(
                 "Log out and back in to finish joining the “{group}” "
                 "group.").format(group=group))
-        else:
-            self.perm_row.set_subtitle(_(
-                "Installs a udev rule so settings can be changed without a "
-                "password prompt and live input can be shown."))
-            self.perm_btn.set_label(_("Set Up"))
-        self.perm_btn.set_visible(kind != "relogin")
+            if about == "inputs" and not complete:
+                lines.append(_(
+                    "Even then, not every input device of the wheel can be "
+                    "read: for some of them the group doesn't help, or that "
+                    "can't be checked."))
+        elif kind == "driver":
+            lines.append(_(
+                "The udev rule of hid-fanatecff gives the “{group}” group "
+                "access to the wheelbase. Here it is missing or doesn't "
+                "apply: install the driver as its instructions say, then "
+                "connect the wheelbase again.").format(group=GAMES_GROUP))
+        elif kind == "none":
+            # Input devices joining can't help for: nothing is offered
+            lines.append(_(
+                "No read access to input devices of the wheel. Joining the "
+                "“{group}” group wouldn't help here, or that can't be "
+                "checked.").format(group=GAMES_GROUP))
+        # Only told: nothing is ever changed or removed from here
+        if old_rule == "understeer":
+            lines.append(_(
+                "{path} is a udev rule an older version of Understeer "
+                "installed. Depending on its version, it changes access to "
+                "the wheelbase beside the rule of hid-fanatecff. It isn't "
+                "needed any more; the README tells how to check it and "
+                "remove it by hand.").format(path=OLD_UDEV_RULE_PATH))
+        elif old_rule == "other":
+            lines.append(_(
+                "{path} is not a udev rule of an older version of "
+                "Understeer. It is left as it is.").format(
+                    path=OLD_UDEV_RULE_PATH))
+        elif old_rule == "unknown":
+            lines.append(_(
+                "Understeer can't check what {path} is. It is left as it "
+                "is.").format(path=OLD_UDEV_RULE_PATH))
+        self.perm_row.set_subtitle("\n\n".join(lines))
+        # Joining "games" is all that is offered, and only by a click
+        self.perm_btn.set_visible(kind == "join")
 
     def _fix_permissions(self):
         mode = self._permission_mode()
         if mode and mode[0] == "join":
-            self._join_group(mode[1])
-        elif mode:
-            self._setup_permissions()
+            self._join_group()
 
-    def _join_group(self, group):
-        if not join_group(group):
+    def _join_group(self):
+        if not join_group():
             self._notify(_("Setting up permissions failed"))
             return
         self._update_banner()     # keeps pending changes, unlike a reload
         self._notify(_(
             "Added to “{group}”. Log out and back in to tune live.").format(
-                group=group))
+                group=GAMES_GROUP))
 
     def _on_banner_button(self):
         if self.device_path:
@@ -1234,8 +1291,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             self._update_pending_bar()
 
     def _queue(self, attr_id, value):
-        """A value to write. Where every write asks for a password, one
-        the wheelbase has already is left out, so that nothing is asked
+        """A value to write. Without write access (writable False), one
+        the wheelbase has already is left out, so that nothing is written
         for it, e.g. after Discard or for a preset it matches."""
         self._pending_preset_touched(attr_id)   # tells nothing, decides nothing
         self._slot_touched(attr_id)             # neither does this (E9-b)
@@ -1909,20 +1966,6 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if write_values({self.rumble_path: (a << 16) | (b << 8) | dur}):
             self._notify(_("Could not send rumble"))
 
-    def _setup_permissions(self):
-        if not install_udev_rule():
-            self._notify(_("Setting up permissions failed"))
-            return
-        GLib.timeout_add(1000, self._recheck_permissions)
-
-    def _recheck_permissions(self):
-        self.writable = bool(self.device_path) and can_write(self.device_path)
-        self._refresh_device_state()
-        self._start_inputs()
-        if self.writable:
-            self._notify(_("Permissions set up — changes now apply live"))
-        return GLib.SOURCE_REMOVE
-
     # -----------------------------------------------------------------------
     # Games
     # -----------------------------------------------------------------------
@@ -2018,6 +2061,11 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             len(self.inputs.axes), "found" if steering else "not found",
             f", no access to {len(self.inputs.denied)} devices"
             if self.inputs.denied else "")))
+        old_rule = getattr(self, "_old_rule", None)
+        details.append(("Old udev rule", "none" if old_rule is None else
+                        "of an older Understeer" if old_rule == "understeer"
+                        else "another file" if old_rule == "other"
+                        else "can't be checked"))
         details.append(("Rumble", "not available" if not self.rumble_path else
                         "available, " + ("writable" if os.access(self.rumble_path, os.W_OK)
                                          else "not writable")))
