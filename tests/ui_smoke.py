@@ -135,11 +135,6 @@ def _privileged(script):
     return False                    # as if the password was refused
 
 
-def _privileged_batch(script):
-    guard.violations.append(f"privileged write batch: {script}")
-    raise OSError("refused by the isolation guard (test)")  # unknown whether written
-
-
 def _refused(what, error):
     def stub(*_args, **_kwargs):
         guard.violations.append(f"not replaced by the step: {what}")
@@ -148,7 +143,6 @@ def _refused(what, error):
 
 
 device.run_privileged = _privileged
-device._run_write_batch = _privileged_batch
 _updates.fetch_latest = _refused("updates.fetch_latest", _updates.Error)
 _updates.fetch_beta = _refused("updates.fetch_beta", _updates.Error)
 _updates.download = _refused("updates.download", _updates.Error)
@@ -160,6 +154,12 @@ from understeer import i18n  # noqa: E402
 from understeer.ui import cover_search, files, look_prefs, theme  # noqa: E402
 from understeer.ui.setting_tile import SettingTile  # noqa: E402
 from understeer.ui import window as window_module  # noqa: E402
+
+# The udev rule of older versions is looked for in the scratch folder, not
+# in /etc: nothing of the system is read
+OLD_RULE = scratch / "etc" / "99-fanatec-tuner.rules"
+_real_old_udev_rule = device.old_udev_rule
+window_module.old_udev_rule = lambda path=str(OLD_RULE): _real_old_udev_rule(path)
 from understeer.ui.report_dialog import ReportDialog  # noqa: E402
 from understeer import report as report_module  # noqa: E402
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
@@ -464,6 +464,119 @@ def steps(win):
         win.capabilities.can_write(capabilities.DISPLAY)
         and not win.capabilities.has(capabilities.ADVANCED_MODE),
         "display found, no advanced_mode in the fake wheelbase")
+
+    def permission_hints():
+        """DRV-3e.2: banner and the row in the preferences say what the hint
+        of device says, never a password; joining "games" is all that is
+        offered, and only a click does it; the rule of older versions is
+        told, never touched. DRV-3e.2c: for input devices, joining is
+        offered only where it helps, and partly helping is told as such;
+        a rule that can't be checked is told as that."""
+        kept = (win.writable, getattr(win, "_old_rule", None),
+                window_module.permission_hint, window_module.join_group,
+                window_module.input_permission_hint, list(win.inputs.denied))
+        joined = []
+        hint = ["join", "games"]
+        input_hint = ["none", None, False]
+        window_module.join_group = lambda: joined.append(True) or True
+        window_module.permission_hint = lambda path: tuple(hint)
+        window_module.input_permission_hint = lambda devnodes: tuple(input_hint)
+        try:
+            win.writable = False
+            win._old_rule = None
+            for kind, group in (("join", "games"), ("relogin", "games"),
+                                ("driver", None)):
+                hint[:] = [kind, group]
+                win._update_banner()
+                label = win.banner.get_button_label()
+                title = win.banner.get_title()
+                check(win.banner.get_revealed() and "password" not in title
+                      and (label == "Join Group" if kind == "join" else not label),
+                      f"banner {kind}: {title!r} {label!r}")
+                check(win.perm_row.get_visible()
+                      and win.perm_btn.get_visible() == (kind == "join")
+                      and "password" not in win.perm_row.get_subtitle(),
+                      f"row {kind}: {win.perm_row.get_subtitle()!r}")
+                check(joined == [], f"{kind}: nothing joined by showing it")
+            hint[:] = ["driver", None]
+            win.banner.emit("button-clicked")
+            win._fix_permissions()
+            check(joined == [], "driver: a click joins nothing")
+            hint[:] = ["join", "games"]
+            win._update_banner()
+            win.banner.emit("button-clicked")
+            check(joined == [True], f"join: joined once, by the click: {joined}")
+
+            win.writable = True
+            # Input devices that can't be read (the hint is faked, nothing
+            # of the system is looked at)
+            win.inputs.denied[:] = ["/dev/input/event-smoke"]
+            for kind, group, complete in (
+                    ("join", "games", True), ("join", "games", False),
+                    ("relogin", "games", True), ("relogin", "games", False),
+                    ("none", None, False)):
+                input_hint[:] = [kind, group, complete]
+                win._update_banner()
+                subtitle = win.perm_row.get_subtitle()
+                partly = ("not to all" in subtitle or "Even then" in subtitle)
+                check(win.perm_row.get_visible() and not win.banner.get_revealed()
+                      and win.perm_btn.get_visible() == (kind == "join")
+                      # all but a complete relogin name the input devices
+                      and ("input device" in subtitle) == (
+                          kind != "relogin" or not complete)
+                      and partly == (kind != "none" and not complete)
+                      and "password" not in subtitle,
+                      f"inputs {kind} {complete}: {subtitle!r}")
+            input_hint[:] = ["none", None, False]
+            win._fix_permissions()
+            check(joined == [True], f"inputs none: a click joins nothing: {joined}")
+            input_hint[:] = ["join", "games", False]
+            win._update_banner()
+            win._fix_permissions()
+            check(joined == [True, True],
+                  f"inputs partly: joined once, by the click: {joined}")
+            win.inputs.denied[:] = []
+
+            OLD_RULE.parent.mkdir(exist_ok=True)
+            for content, told, detail in (
+                    (device.OLD_UDEV_RULES[2].encode(), "README tells how to check",
+                     "of an older Understeer"),
+                    (device.OLD_UDEV_RULES[0].encode(), "README tells how to check",
+                     "of an older Understeer"),
+                    (b"# a rule of my own\n", "is not a udev rule of an older",
+                     "another file"),
+                    (None, "can't check", "can't be checked")):
+                if content is None:     # a link can't be checked
+                    OLD_RULE.unlink()
+                    OLD_RULE.symlink_to(OLD_RULE.parent / "elsewhere.rules")
+                else:
+                    OLD_RULE.write_bytes(content)
+                win._old_rule = window_module.old_udev_rule()
+                win._update_banner()
+                subtitle = win.perm_row.get_subtitle()
+                check(win.perm_row.get_visible() and not win.perm_btn.get_visible()
+                      and not win.banner.get_revealed() and told in subtitle
+                      and device.OLD_UDEV_RULE_PATH in subtitle
+                      and (OLD_RULE.is_symlink() if content is None
+                           else OLD_RULE.read_bytes() == content),
+                      f"old rule ({told}): told, left as it is: {subtitle!r}")
+                check(dict(win.report_details()).get("Old udev rule") == detail,
+                      f"old rule in the report: {dict(win.report_details())}")
+            check(not (OLD_RULE.parent / "elsewhere.rules").exists(),
+                  "the link was not followed")
+            OLD_RULE.unlink()
+            win._old_rule = window_module.old_udev_rule()
+            win._update_banner()
+            check(win._old_rule is None
+                  and (not win.perm_row.get_visible() or win.inputs.denied),
+                  "no old rule: nothing told")
+            check(joined == [True, True], f"nothing joined meanwhile: {joined}")
+        finally:
+            (win.writable, win._old_rule, window_module.permission_hint,
+             window_module.join_group, window_module.input_permission_hint,
+             win.inputs.denied[:]) = kept
+            win._update_banner()
+    yield "permission hints", permission_hints
 
     def device_information():
         rows = win.device_info_rows
@@ -2065,7 +2178,7 @@ def steps(win):
     yield "save as preset into a folder", save_as_into_folder
 
     def no_write_access():
-        """Every write would ask for a password: changes wait for Apply."""
+        """No write access (writable False): changes wait for Apply."""
         before = (win.active_preset, win.active_values)
         values = win._collect_values()
         waiting = config.preset_path("Waiting")
@@ -2082,7 +2195,7 @@ def steps(win):
                   f"nothing left to apply after Discard: {win.pending}")
             outcome, _failed = win._apply_values(values)
             check(outcome == "written" and not win.pending,
-                  f"no password for what the wheelbase has: {outcome} {win.pending}")
+                  f"nothing waits for what the wheelbase has: {outcome} {win.pending}")
             # The preset of a game that starts while the window is closed
             config.write_preset(waiting, "Waiting", {"FF": ff - 10})
             win._presets_changed()
@@ -2287,7 +2400,7 @@ def steps(win):
                 *written_twice], f"2: written again: {result} {events}")
             check(dict(facts[0].queued) == {"FF": ff1}, f"2: {facts[0]}")
 
-            # 3. The value the wheelbase has, every write asks a password
+            # 3. The value the wheelbase has, no write access
             win.writable = False
             result = run(win._apply_values, {"FF": ff1}, "three", "wait")
             check(result == ("written", []) and events == [
@@ -2298,7 +2411,7 @@ def steps(win):
                   and placed.change("FF") == "left out" and not win.pending,
                   f"3: left out: {placed}")
 
-            # 4. Another value, every write asks a password: waits for Apply
+            # 4. Another value, no write access: waits for Apply
             result = run(win._apply_values, {"FF": ff2}, "four", "wait")
             check(result == ("pending", []) and events == [
                 waiting, ("notify", "wait", None)] and win.pending == {"FF": ff2}
@@ -2767,7 +2880,7 @@ def steps(win):
 
         def unlike(attr_id, *choices):
             """A value neither shown nor known for the wheelbase: queued even
-            where every write asks a password."""
+            without write access."""
             return next(v for v in choices if v != win.rows[attr_id].get()
                         and v != win.device_values.get(attr_id))
 
@@ -2877,7 +2990,7 @@ def steps(win):
                                   "was not written.", None),
                   f"7: no wheelbase: {win.preset_state} {toast()} {tray()}")
 
-            # 8. Every write asks a password, the values known for the
+            # 8. No write access, the values known for the
             # wheelbase match: left out, but not confirmed
             win.writable = False
             baselines = {a: win.rows[a].baseline for a in ("FF", "SHO")}
@@ -4480,8 +4593,8 @@ def steps(win):
             faults()
             # 33.-36. Nothing else written, read or asked for a password
             check(len(guard.violations) == violations
-                  and device._run_write_batch is _privileged_batch,
-                  "no privileged write, no password asked for")
+                  and device.run_privileged is _privileged,
+                  "no privileged call, no password asked for")
         finally:
             faults()
             for name in reversed(put):
@@ -4785,7 +4898,7 @@ def steps(win):
             return win._check_plugged()
 
         def apply(path, writable=True):
-            """writable False: every write asks a password, until the next
+            """writable False: no write access, until the next
             preset applied right away (as R7 does it, by hand)."""
             win.writable = writable
             win._apply_preset(path)
@@ -5242,7 +5355,7 @@ def steps(win):
     yield "device and slot context", device_context
 
     def pending_context():
-        """c5c: a preset waiting for Apply (every write asks a password) is
+        """c5c: a preset waiting for Apply (no write access) is
         told for what it is once Apply writes it, from the facts of placing
         it and of that one write, if those still fit: nothing changed of it
         meanwhile, same wheelbase, slot and tuning menu. Else, and for every
@@ -5501,11 +5614,11 @@ def steps(win):
                         and v != win.rows[attr_id].baseline)
 
         def by_hand(attr_id, value):
-            """A change by hand, every write asking a password: pending."""
+            """A change by hand, without write access: pending."""
             win.rows[attr_id].set(value, silent=False)
 
         def pend(name, values):
-            """name applied with values, every write asking a password."""
+            """name applied with values, without write access."""
             p = preset(name, values)
             win.writable = False
             take()
@@ -6038,11 +6151,14 @@ def steps(win):
             check(still and not of(got, "finish") and once(got, *waiting),
                   f"c5c-49: dropped before the language: {still} {got}")
 
-            # C5c-36. Write access now (the window's own look after setting
-            # up permissions, which reads everything again): no more
+            # C5c-36. Write access now (write access read again and
+            # everything read again, as the window did after "Set Up"
+            # before; there is no such button any more): no more
             ff = unlike("FF", 41, 42, 43, 44, 45)
             p, got, ctx = pend("C5c P", {"FF": ff})
-            win._recheck_permissions()
+            win.writable = bool(win.device_path) and device.can_write(win.device_path)
+            win._refresh_device_state()
+            win._start_inputs()
             got = take()
             check(ctx is not None and win.writable and win._pending_preset is None
                   and not win.pending and not of(got, "write")
@@ -7205,7 +7321,7 @@ def steps(win):
 
             # E9b-37. Switching the slot in the slot menu (the window's own
             # handler), the write reported failed but done all the same (the
-            # fake SLOT file switched: as device._Write.FAILED allows): no
+            # fake SLOT file switched: a failed write may have happened): no
             # preset kept or told as confirmed in any slot, the presets of
             # the slots kept, nothing read again; B applied then: applied,
             # but not kept for a slot; the slot not read: still not known;

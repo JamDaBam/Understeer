@@ -9,6 +9,7 @@ import pytest
 from understeer import device, log
 
 _ORIGINAL_POPEN = subprocess.Popen      # never called here: only watched
+_REAL_RUN_PRIVILEGED = device.run_privileged
 _VERSION_ARGV = ["git", "describe", "--tags", "--always", "--dirty"]
 TEST_VERSION = "0000000-test"
 
@@ -28,10 +29,12 @@ def no_programs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_privileged_batch(monkeypatch):
+def no_privileged(monkeypatch):
+    """Nothing is run as root unless a test puts the real run_privileged()
+    back, with subprocess.run replaced."""
     def refuse(script):
-        pytest.fail(f"a privileged batch was run: {script!r}")
-    monkeypatch.setattr(device, "_run_write_batch", refuse)
+        pytest.fail(f"something was run as root: {script!r}")
+    monkeypatch.setattr(device, "run_privileged", refuse)
 
 
 _REAL_DRIVER = log._driver
@@ -116,181 +119,40 @@ def test_successful_writes_are_logged(session, tmp_path):
     assert "Wrote SEN=540" in text(session)
 
 
-def test_failed_password_prompt_is_logged(session, monkeypatch):
-    import subprocess
+def test_denied_write_is_logged(session, tmp_path, monkeypatch):
+    # No write access: logged as not written, nothing else is tried
+    target = tmp_path / "FF"
+    target.write_text("70")
+    real_open = open
 
+    def deny(path, mode="r", *args, **kwargs):
+        if "w" in mode:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, mode, *args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr("builtins.open", deny)
+        assert device.write_values({str(target): 55}) == [str(target)]
+    (line,) = [line for line in text(session).splitlines()
+               if "No write access" in line]
+    assert "WARNING" in line and line.endswith("not written: FF=55")
+    assert "password" not in line
+
+
+def test_failed_password_prompt_is_logged(session, monkeypatch):
+    # Only joining the group asks for a password (device.join_group())
     def run(*args, **kwargs):
         raise subprocess.CalledProcessError(126, args[0], stderr="cancelled")
+    monkeypatch.setattr(device, "run_privileged", _REAL_RUN_PRIVILEGED)
     monkeypatch.setattr(device.subprocess, "run", run)
     assert device.run_privileged("echo 1 > /x") is False
     content = text(session)
     assert "exit code 126" in content and "cancelled" in content
 
 
-# -- writing with a password -----------------------------------------------
-def marks(n, *results, end=True):
-    lines = [f"understeer-batch begin {n}"]
-    lines += [f"understeer-write {i} {r}" for i, r in enumerate(results)]
-    return ("\n".join(lines + (["understeer-batch end"] if end else [])) + "\n").encode()
-
-
-@pytest.fixture
-def batch(monkeypatch, tmp_path):
-    """FF and SEN in tmp_path, written with a password by a stand-in
-    whose answer the test sets. Returns (answer, write)."""
-    fake = mock.Mock()
-    monkeypatch.setattr(device, "_run_write_batch", fake)
-    paths = {str(tmp_path / "FF"): 55, str(tmp_path / "SEN"): 900}
-
-    def write():
-        return device._write_privileged(paths)
-    return fake, write
-
-
 def logged(session):
     for handler in log.log.handlers:
         handler.flush()
     return session.read_bytes().decode("utf-8")
-
-
-def test_privileged_success_is_logged(session, batch):
-    fake, write = batch
-    fake.return_value = ("pkexec", 0, marks(2, "ok", "ok"), b"")
-    write()
-    content = logged(session)
-    assert "Wrote with a password: FF=55, SEN=900" in content
-    assert "reported:" not in content
-
-
-def test_privileged_failure_is_logged(session, batch):
-    fake, write = batch
-    fake.return_value = ("pkexec", 1, marks(2, "ok", "fail"), b"sh: SEN: Invalid argument")
-    write()
-    content = logged(session)
-    assert "Writing with a password partly failed (completed, exit code 1)" in content
-    assert "written FF=55" in content and "failed SEN=900" in content
-    assert "pkexec reported: sh: SEN: Invalid argument" in content
-
-
-def test_privileged_all_failed_is_logged(session, batch):
-    fake, write = batch
-    fake.return_value = ("pkexec", 1, marks(2, "fail", "fail"), b"")
-    write()
-    assert "Writing with a password failed (completed, exit code 1): " \
-           "failed FF=55, SEN=900" in logged(session)
-
-
-def test_privileged_unknown_is_not_logged_as_failed(session, batch):
-    fake, write = batch
-    fake.return_value = ("pkexec", -9, marks(2, "ok", end=False), b"")
-    write()
-    content = logged(session)
-    assert "interrupted by signal 9" in content
-    assert "unknown SEN=900" in content
-    assert "Unknown whether written: SEN=900" in content
-    assert "failed SEN" not in content and "nothing written" not in content
-
-
-def test_privileged_contradiction_is_logged(session, batch):
-    fake, write = batch
-    fake.return_value = ("pkexec", 0, marks(2, "ok", "fail"), b"")
-    write()
-    content = logged(session)
-    assert "exit code does not match the result" in content
-    assert "Unknown whether written: FF=55" in content
-
-
-@pytest.mark.parametrize("code, reason", [
-    (126, "authentication dismissed"), (127, "not authorised or pkexec failed")])
-def test_privileged_authentication_is_logged(session, batch, code, reason):
-    fake, write = batch
-    fake.return_value = ("pkexec", code, b"", b"Error executing command")
-    write()
-    content = logged(session)
-    assert (f"pkexec: {reason} (exit code {code}), nothing written: "
-            "FF=55, SEN=900") in content
-    assert "pkexec reported: Error executing command" in content
-
-
-def test_sudo_failure_is_not_logged_as_nothing_written(session, batch):
-    fake, write = batch
-    fake.return_value = ("sudo", 1, b"", b"sudo: a password is required")
-    write()
-    content = logged(session)
-    assert "no result" in content and "nothing written" not in content
-    assert "Unknown whether written: FF=55, SEN=900" in content
-
-
-def test_privileged_start_failure_is_logged(session, batch):
-    fake, write = batch
-    fake.side_effect = device._NotStarted("neither pkexec nor sudo found")
-    write()
-    assert ("Could not ask for a password: neither pkexec nor sudo found; "
-            "nothing written: FF=55, SEN=900") in logged(session)
-
-
-def test_privileged_run_error_is_logged_as_unknown(session, batch):
-    fake, write = batch
-    fake.side_effect = OSError("broken pipe")
-    write()
-    content = logged(session)
-    assert "unknown whether written: FF=55, SEN=900" in content
-    assert "nothing written" not in content
-
-
-def test_stderr_is_kept_on_success(session, batch):
-    fake, write = batch
-    fake.return_value = ("pkexec", 0, marks(2, "ok", "ok"), b"a warning")
-    write()
-    assert "pkexec reported: a warning" in logged(session)
-
-
-def test_stderr_with_invalid_bytes(session, batch):
-    fake, write = batch
-    fake.return_value = ("pkexec", 1, marks(2, "ok", "fail"), b"bad \xff byte")
-    write()
-    assert "pkexec reported: bad � byte" in logged(session)
-
-
-def test_long_stderr_is_cut_visibly(session, batch):
-    fake, write = batch
-    fake.return_value = ("pkexec", 1, marks(2, "ok", "fail"), b"x" * 2500 + b"END")
-    write()
-    (line,) = [line for line in logged(session).splitlines()
-               if "pkexec reported: " in line]
-    message = line.split("pkexec reported: ", 1)[1]
-    note = " [truncated, 2503 characters in all]"
-    assert message == "x" * (2000 - len(note)) + note
-    assert len(message) == device._STDERR_LIMIT
-
-
-@pytest.mark.parametrize("stderr, expected", [
-    (b"", ""),
-    (b"  \n\t ", ""),
-    (b" short \n", "short"),
-    (b"a" * 1999, "a" * 1999),
-    (b"a" * 2000, "a" * 2000),                  # just fits: unchanged
-    (b"a" * 2000 + b"\n", "a" * 2000),          # stripped first
-    (b"a" * 2001, "a" * (2000 - 36) + " [truncated, 2001 characters in all]"),
-    (b"a" * 100000, "a" * (2000 - 38) + " [truncated, 100000 characters in all]"),
-    (b"\xff" * 2000, "\ufffd" * 2000),
-    (b"\xff" * 2001, "\ufffd" * (2000 - 36) + " [truncated, 2001 characters in all]"),
-    ("ä".encode() * 2000, "ä" * 2000),           # 4000 bytes, 2000 characters
-    ("ä€".encode() * 1500, "ä€" * 982 + " [truncated, 3000 characters in all]"),
-    ("ä".encode() * 2001 + b"\xff", "ä" * (2000 - 36) + " [truncated, 2002 characters in all]"),
-])
-def test_stderr_text(stderr, expected):
-    text = device._stderr_text(stderr)
-    assert text == expected
-    assert len(text) <= device._STDERR_LIMIT
-
-
-def test_the_script_is_not_logged(session, batch):
-    fake, write = batch
-    fake.return_value = ("pkexec", 1, marks(2, "fail", "fail"), b"")
-    write()
-    content = logged(session)
-    assert "if echo" not in content and "understeer-write" not in content
 
 
 # -- the safety net of these tests -----------------------------------------
@@ -343,9 +205,11 @@ def test_the_session_log_names_the_fixed_version(child, session):
     child.assert_not_called()
 
 
-def test_no_privileged_batch_in_log_tests(tmp_path):
-    with pytest.raises(pytest.fail.Exception, match="privileged batch"):
-        device._run_write_batch("echo 1 > /x")
+def test_nothing_runs_as_root_in_log_tests():
+    with pytest.raises(pytest.fail.Exception, match="run as root"):
+        device.run_privileged("true")
+    with pytest.raises(pytest.fail.Exception, match="run as root"):
+        device.join_group()
 
 
 def test_crash_is_logged(session):
@@ -373,7 +237,7 @@ def test_log_is_capped(tmp_path):
 
 
 @pytest.mark.parametrize("mode, how", [
-    (0o666, "writable for everyone (udev rule)"),    # README / Set Up rule
+    (0o666, "writable for everyone (udev rule)"),    # an older Understeer rule
     (0o664, " group "),                              # hid-fanatecff rule
     (0o644, " may write"),
 ])

@@ -74,11 +74,11 @@ Whether the library stays in Understeer for good is still open. A discussion or 
 
 ## Hardware Permissions
 
-Understeer writes changes to the wheelbase live while you move a control, which needs write access to the device. Without it, the app collects your changes and writes them with a single password prompt when you click **Apply**.
+Understeer writes changes to the wheelbase live while you move a control, which needs write access to the device. Understeer uses only the permissions of the `hid-fanatecff` driver: it installs no udev rule of its own, changes no permissions and never asks for a password to write to the wheelbase. Without write access, changes are not written, and the app says so.
 
-### Recommended: join the `games` group
+### Join the `games` group
 
-The `hid-fanatecff` driver already installs a udev rule (`fanatec.rules`) that gives the `games` group write access to the tuning settings. Usually you only need to add your user to that group; no udev changes are needed:
+The `hid-fanatecff` driver installs a udev rule (`fanatec.rules`) that is meant to give the `games` group access to the wheelbase. Which of its functions that covers, for example the LEDs or the input devices, depends on the driver and its rule. Understeer therefore looks at the actual permissions: it offers joining the group only where that would give access that is missing, and says so when joining would help for only some of it. The **Join Group** button in the app's banner (or under *Preferences → Wheelbase*) adds your user to the group after asking for your password once; you can also do it by hand:
 
 ```bash
 getent group games                # check that the group exists
@@ -89,25 +89,34 @@ Log out and back in (or reboot), then check with `id -nG` that `games` is listed
 
 To undo it later: `sudo gpasswd -d "$USER" games`, then log out and back in.
 
-### Alternative: a separate udev rule
+If you are in the group and still have no write access, the driver's rule is missing or does not apply: install the driver as its README says, then connect the wheelbase again. Understeer tells you so in its banner; it doesn't change anything about it.
 
-If the driver's rule is not installed or you do not want to use the group, the **Set Up** button in the app's banner (or under *Preferences → Wheelbase*) installs the rule below for you. It asks for your password once. You can also add it manually:
+The live input display (current steering angle and pedal travel) reads the wheel's input devices. Whether the `games` group may read them depends on the driver's rule. If your user can't read them, *Preferences → Wheelbase* tells you whether joining the group would help, for all of them or only for some.
+
+### Older Understeer rule
+
+Older versions of Understeer installed their own udev rule (**Set Up**), or this README told you to: `/etc/udev/rules.d/99-fanatec-tuner.rules`. There were three versions of it. What they allow differs between the versions; all of them change access to the wheelbase beside the driver's rule, and none of them is needed any more. Understeer never changes or removes that file. Under *Preferences → Wheelbase* it tells you whether the file is one of the three versions, something else, or a file it can't check.
+
+You may remove the file by hand, with administrator rights, but only if it is exactly one of the three versions. Check that right before removing it:
 
 ```bash
-sudo tee /etc/udev/rules.d/99-fanatec-tuner.rules > /dev/null << 'EOF'
-ACTION!="add|change", GOTO="fanatec_tuner_end"
-
-SUBSYSTEM=="ftec_tuning", RUN+="/bin/sh -c 'find /sys%p -type f -exec chmod 666 {} +'"
-SUBSYSTEM=="hid", DRIVER=="fanatec", RUN+="/bin/sh -c 'chmod 666 /sys%p/rumble 2>/dev/null'"
-SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="0eb7", MODE="0644"
-
-LABEL="fanatec_tuner_end"
-EOF
-sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=ftec_tuning --subsystem-match=hid --subsystem-match=input
+ls -l /etc/udev/rules.d/99-fanatec-tuner.rules       # a plain file: the line starts with "-"
+sha256sum /etc/udev/rules.d/99-fanatec-tuner.rules   # exactly one of the three values below
 ```
 
+| Version | SHA-256 |
+|---|---|
+| README until July 2026 | `47e982aab0b550d20e49be5af30a4112417ffdc0c63c5b63c8ce9315811a9b3a` |
+| README from July 2026, the app until November 2026 | `4594d37784a661bbf995e837eae3ed637bbd9b6b931f77ff4e0bd9a33230b357` |
+| README and the app until version 2.4.0-beta.4 | `f58033f2eb28cfeb086e0933480eae8f8a9f5e293fed1068cd57976eab9ead25` |
 
-The live input display (current steering angle and pedal travel) reads the wheel's input device. On most desktops your user can already read it; the rule's last line makes sure of that.
+Only if both checks pass, and nothing changed the file since, remove it. Then reload the udev rules and connect the wheelbase again (switch it off and on, or reconnect it), so that the removed rule no longer applies:
+
+```bash
+sudo udevadm control --reload-rules
+```
+
+Leave the file as it is if it is a link or not a plain file, if its value is none of the three (even one changed character makes a different value), or if you can't read or check it: then it is not, or can't be shown to be, a rule of an older Understeer. Understeer leaves such a file alone as well and only says what it found.
 
 ## Reporting Problems
 
@@ -135,7 +144,7 @@ Run the app from a checkout with `python3 -m understeer` (needs PyGObject with G
 | Module | Contents |
 |---|---|
 | `settings.py` | The settings shown in the app (sysfs attribute, range, tab, description) |
-| `device.py` | Finding the wheelbase, reading and writing sysfs, the mode of the tuning menu, permissions and udev rule |
+| `device.py` | Finding the wheelbase, reading and writing sysfs, the mode of the tuning menu, permission hints and joining the `games` group |
 | `display.py` | Which text the steering wheel display can show, and writing or clearing it |
 | `capabilities.py` | Which hardware functions the wheelbase, wheel and pedals offer (`python3 -m understeer.capabilities` shows them) |
 | `inputs.py` | Live steering angle and pedal travel from `/dev/input/event*` |

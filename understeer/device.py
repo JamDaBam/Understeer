@@ -1,5 +1,4 @@
 """Reading and writing the wheelbase settings in sysfs, without GTK."""
-import enum
 import glob
 import grp
 import logging
@@ -17,15 +16,41 @@ RUMBLE_GLOB = "/sys/bus/hid/devices/*/rumble"
 
 log = logging.getLogger("understeer.device")
 
-UDEV_RULE = """ACTION!="add|change", GOTO="fanatec_tuner_end"
+# The group the udev rule of hid-fanatecff (fanatec.rules) is meant to give
+# access to the wheelbase. What that covers depends on the driver and its
+# rule: the hints below look at the actual permissions of each file.
+# Understeer installs no rule of its own and changes no permissions: only
+# joining this group is offered (join_group()).
+GAMES_GROUP = "games"
 
-SUBSYSTEM=="ftec_tuning", RUN+="/bin/sh -c 'find /sys%p -type f -exec chmod 666 {} +'"
-SUBSYSTEM=="hid", DRIVER=="fanatec", RUN+="/bin/sh -c 'chmod 666 /sys%p/rumble 2>/dev/null'"
-SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="0eb7", MODE="0644"
-
-LABEL="fanatec_tuner_end"
-"""
-UDEV_RULE_PATH = "/etc/udev/rules.d/99-fanatec-tuner.rules"
+# The rule older versions of Understeer installed ("Set Up") or the README
+# told to install: looked at only, never changed or removed here. The three
+# versions differ in what they allow; all of them change access to the
+# wheelbase beside the rule of the driver.
+OLD_UDEV_RULE_PATH = "/etc/udev/rules.d/99-fanatec-tuner.rules"
+# Its contents as they were written, byte for byte: the app wrote them with
+# printf %s, the README with tee, both ending in a newline.
+OLD_UDEV_RULES = (
+    # README until July 2026
+    'SUBSYSTEM=="ftec_tuning", ACTION=="add", TAG+="uaccess"\n'
+    'SUBSYSTEM=="hid", DRIVERS=="fanatecff", ACTION=="add", TAG+="uaccess"\n',
+    # README from July 2026, the app until November 2026
+    'ACTION!="add|change", GOTO="fanatec_tuner_end"\n'
+    "\n"
+    'SUBSYSTEM=="ftec_tuning", RUN+="/bin/sh -c \'find /sys%p -type f -exec chmod 666 {} +\'"\n'
+    'SUBSYSTEM=="hid", DRIVER=="fanatec", RUN+="/bin/sh -c \'chmod 666 /sys%p/rumble 2>/dev/null\'"\n'
+    "\n"
+    'LABEL="fanatec_tuner_end"\n',
+    # README and the app until this version
+    'ACTION!="add|change", GOTO="fanatec_tuner_end"\n'
+    "\n"
+    'SUBSYSTEM=="ftec_tuning", RUN+="/bin/sh -c \'find /sys%p -type f -exec chmod 666 {} +\'"\n'
+    'SUBSYSTEM=="hid", DRIVER=="fanatec", RUN+="/bin/sh -c \'chmod 666 /sys%p/rumble 2>/dev/null\'"\n'
+    'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="0eb7", MODE="0644"\n'
+    "\n"
+    'LABEL="fanatec_tuner_end"\n',
+)
+_OLD_RULE_LIMIT = 4096      # bytes read at most: more is none of them
 
 
 def find_device_path():
@@ -143,24 +168,129 @@ def can_write(device_path):
     return os.access(attr if os.path.exists(attr) else device_path, os.W_OK)
 
 
-def permission_hint(device_path):
-    """How the user can get write access to the tuning settings.
+def games_membership():
+    """How the user belongs to the "games" group (GAMES_GROUP): (state, gid).
 
-    The hid-fanatecff udev rule hands the settings to the "games" group.
-    Returns ("join", group) if joining that group would help,
-    ("relogin", group) if the user already joined but must log in again,
-    or ("udev", None) if a separate udev rule is needed.
+    state: "session" if this session has the group, so its rights apply
+    now; "primary" if it is the user's primary group, or "listed" if the
+    user is listed as its member, but this session doesn't have it yet
+    (after logging in again it will); "none" if the user is no member;
+    "missing" (gid None) if there is no such group. Looks only."""
+    try:
+        group = grp.getgrnam(GAMES_GROUP)
+    except KeyError:
+        return "missing", None
+    gid, members = group.gr_gid, group.gr_mem
+    if gid in os.getgroups() or gid in (os.getgid(), os.getegid()):
+        return "session", gid
+    try:
+        user = pwd.getpwuid(os.getuid())
+    except KeyError:
+        return "none", gid
+    if user.pw_gid == gid:
+        return "primary", gid
+    if user.pw_name in members:
+        return "listed", gid
+    return "none", gid
+
+
+def _hint_for(state):
+    if state == "none":
+        return "join", GAMES_GROUP
+    if state in ("primary", "listed"):
+        return "relogin", GAMES_GROUP
+    return "driver", None
+
+
+def permission_hint(device_path):
+    """How the user can get write access to the tuning settings, which the
+    udev rule of hid-fanatecff hands to the "games" group.
+
+    Returns ("join", "games") if joining that group would help,
+    ("relogin", "games") if the user is a member but this session doesn't
+    have the group yet, or ("driver", None) if joining can't help: the
+    settings aren't writable for that group (the driver's rule is missing
+    or doesn't apply), there is no such group, or this session has it and
+    still can't write. Looks only; nothing is changed.
     """
     try:
         st = os.stat(os.path.join(device_path, "FF"))
-        group = grp.getgrgid(st.st_gid)
-    except (OSError, KeyError):
-        return "udev", None
-    if group.gr_gid == 0 or not st.st_mode & stat.S_IWGRP:
-        return "udev", None
-    user = pwd.getpwuid(os.getuid())
-    member = user.pw_name in group.gr_mem or user.pw_gid == group.gr_gid
-    return ("relogin" if member else "join"), group.gr_name
+    except OSError:
+        return "driver", None
+    state, gid = games_membership()
+    if gid is None or st.st_gid != gid or not st.st_mode & stat.S_IWGRP:
+        return "driver", None
+    return _hint_for(state)
+
+
+def _games_could_read(devnode, gid):
+    """Whether joining the group gid would let this user read devnode: True
+    if it belongs to that group, the group may read it and the user doesn't
+    own it (then the owner's rights count, not the group's); False if not;
+    None if that can't be checked. Looks only."""
+    try:
+        st = os.stat(devnode)
+    except (OSError, TypeError, ValueError):
+        return None
+    if st.st_uid == os.getuid():
+        return False
+    return st.st_gid == gid and bool(st.st_mode & stat.S_IRGRP)
+
+
+def input_permission_hint(devnodes):
+    """As permission_hint(), for the wheel's input devices that can't be
+    read (devnodes, as InputMonitor.denied lists them). Each of them is
+    looked at: joining the "games" group can only help for one that
+    belongs to that group and that the group may read.
+
+    Returns (kind, group, complete). kind "join" if the user is no member
+    and joining would help for at least one of them, "relogin" if the user
+    is a member but this session doesn't have the group yet; group is then
+    "games", and complete tells whether that helps for every one of them
+    (False: some stay unreadable for another reason, or can't be checked).
+    ("none", None, False) if joining can't help or that can't be checked:
+    no such group, this session has it already and still can't read them,
+    none of them is readable for the group, or nothing to look at. Looks
+    only; nothing is changed."""
+    state, gid = games_membership()
+    if gid is None or state not in ("none", "primary", "listed") or not devnodes:
+        return "none", None, False
+    helped = [_games_could_read(d, gid) for d in devnodes]
+    if True not in helped:
+        return "none", None, False
+    kind = "join" if state == "none" else "relogin"
+    return kind, GAMES_GROUP, all(h is True for h in helped)
+
+
+def old_udev_rule(path=OLD_UDEV_RULE_PATH):
+    """Whether the udev rule older versions of Understeer installed is
+    there: None if there is no file at path; "understeer" if it is a plain
+    file that holds exactly one of OLD_UDEV_RULES; "other" if it is a plain
+    file that was read and holds something else (another content, changed,
+    not UTF-8, or too long to be one of them); "unknown" if that can't be
+    checked (a link, not a plain file, unreadable, a read error, or the
+    path can't be looked at): then nothing is said about what it is.
+    Reads at most _OLD_RULE_LIMIT bytes; never changes or deletes
+    anything."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "unknown"    # a link, unreadable, ...
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return "unknown"
+        data = os.read(fd, _OLD_RULE_LIMIT + 1)
+    except OSError:
+        return "unknown"
+    finally:
+        os.close(fd)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "other"
+    return "understeer" if text in OLD_UDEV_RULES else "other"
 
 
 def read_int(path):
@@ -263,7 +393,7 @@ class TuningMode:
         Returns False if that could not be written; otherwise poll() tells
         later whether the wheelbase switched."""
         # Not for a file that is gone: writing would make one, or in sysfs
-        # ask for a password in vain.
+        # fail in vain.
         if not self.path or not os.path.isfile(self.path):
             return False
         if write_values({self.path: int(bool(advanced))}):
@@ -311,12 +441,14 @@ def _value_text(value):
 
 
 def write_values(writes):
-    """Write {path: int or "auto"}. Paths without permission go through one
-    pkexec call.
+    """Write {path: int or "auto"}, each path directly, in order, once.
 
-    Returns the list of paths that could not be written.
+    Returns the list of paths that could not be written, in order. A path
+    without write access is one of them: nothing is written another way
+    and no password is asked for (the udev rule of hid-fanatecff gives the
+    "games" group access, see permission_hint()).
     """
-    denied, failed, written = {}, [], []
+    failed, written, denied = [], [], []
     for path, value in writes.items():
         name = f"{os.path.basename(path)}={_value_text(value)}"
         try:
@@ -324,7 +456,8 @@ def write_values(writes):
                 f.write(_value_text(value))
             written.append(name)
         except PermissionError:
-            denied[path] = value
+            denied.append(name)
+            failed.append(path)
         except OSError as e:
             # The driver answers e.g. EINVAL for values it does not accept
             # and ENODEV once the wheelbase is gone.
@@ -334,216 +467,14 @@ def write_values(writes):
     if written:
         log.debug("Wrote %s", ", ".join(written))
     if denied:
-        names = ", ".join(f"{os.path.basename(p)}={_value_text(v)}"
-                          for p, v in denied.items())
-        log.info("No write access, asking for a password to write %s", names)
-        result = _write_privileged(denied)
-        failed += [p for p, s in result.items() if s is not _Write.SUCCESS]
+        log.warning("No write access, not written: %s", ", ".join(denied))
     return failed
 
 
-class _Write(enum.Enum):
-    """What became of one write of a privileged batch.
-
-    SUCCESS: the write reported success; not that the driver kept the value
-    as it was (it may round) or that the wheelbase holds it now. FAILED: the
-    write reported an error; the setting may still have changed. NOT_EXECUTED:
-    certainly not run. UNKNOWN: whether it ran, or how, is not reliably
-    known; never to be taken for "not run".
-    """
-    SUCCESS = "written"
-    FAILED = "failed"
-    NOT_EXECUTED = "not run"
-    UNKNOWN = "unknown"
-
-
-class _NotStarted(Exception):
-    """The privileged batch was not started at all."""
-
-
-# The protocol of a batch on its stdout: fixed lines only, no paths or
-# values. The writes report in order; "end" comes after the last one.
-_BATCH_BEGIN = "understeer-batch begin {n}"
-_BATCH_END = "understeer-batch end"
-_BATCH_MARK = re.compile(r"understeer-write (0|[1-9][0-9]*) (ok|fail)")
-
-# pkexec(1): 126 when the password dialog was dismissed, 127 when not
-# authorised or on an error, both before the program is run.
-_PKEXEC_REFUSED = {126: "authentication dismissed",
-                   127: "not authorised or pkexec failed"}
-
-_STDERR_LIMIT = 2000         # characters of a batch's stderr in the log
-
-
-def _names(writes):
-    return ", ".join(f"{os.path.basename(p)}={_value_text(v)}"
-                     for p, v in writes.items())
-
-
-def _batch_script(denied):
-    """The shell script that writes {path: value} as root. Each write is
-    the same "echo VALUE > PATH" as ever, in the same order; after each
-    one, a line on stdout tells whether it succeeded, and a failed one
-    does not stop the others. Exits with 0 if every write succeeded, else 1.
-    Only shell builtins, no other program."""
-    lines = ["rc=0", f"echo '{_BATCH_BEGIN.format(n=len(denied))}'"]
-    for i, (path, value) in enumerate(denied.items()):
-        lines.append(f"if echo {_value_text(value)} > {shlex.quote(path)}; "
-                     f"then echo 'understeer-write {i} ok'; "
-                     f"else rc=1; echo 'understeer-write {i} fail'; fi")
-    lines += [f"echo '{_BATCH_END}'", 'exit "$rc"']
-    return "\n".join(lines)
-
-
-def _run_write_batch(script):
-    """Run script as root with one password prompt, as run_privileged()
-    does. Returns (tool, returncode, stdout, stderr), the outputs as bytes.
-
-    Raises _NotStarted if there is no tool to run it with: nothing was
-    started. Any OSError from running it leaves open whether it ran.
-    """
-    tool = "pkexec" if shutil.which("pkexec") else "sudo"
-    if tool == "sudo" and not shutil.which("sudo"):
-        raise _NotStarted("neither pkexec nor sudo found")
-    p = subprocess.run([tool, "/bin/sh", "-c", script], capture_output=True)
-    return tool, p.returncode, p.stdout, p.stderr
-
-
-def _parse_batch(n, tool, returncode, stdout):
-    """What became of each of the n writes of a _batch_script(), from how
-    the process ended and what it wrote to stdout. Returns ([_Write] * n,
-    the cause for the log).
-
-    SUCCESS only for a write the protocol confirms beyond doubt: it began
-    as expected, every line before is valid, and the process ended as the
-    script ends (complete protocol and the matching exit code), or by a
-    signal (the writes that reported before stay valid; a write reports
-    only after it returned). If anything is off, no write counts as
-    written: confirmed failures stay FAILED, the rest is UNKNOWN.
-    """
-    # The script itself exits only with 0 or 1, so these come from pkexec,
-    # which then has run nothing; with sudo, 1 says nothing like that.
-    if tool == "pkexec" and returncode in _PKEXEC_REFUSED and not stdout:
-        return [_Write.NOT_EXECUTED] * n, _PKEXEC_REFUSED[returncode]
-    try:
-        text = stdout.decode("ascii")
-    except UnicodeDecodeError:
-        return [_Write.UNKNOWN] * n, "unreadable result"
-    signalled = returncode < 0
-    *lines, rest = text.split("\n")
-    states = [None] * n
-    done, begun, ended, problem = 0, False, False, None
-    if rest and not signalled:
-        problem = "incomplete last line"
-    for line in lines:
-        if problem:
-            break
-        if not begun:
-            begun = line == _BATCH_BEGIN.format(n=n)
-            if not begun:
-                problem = "unexpected start"
-        elif ended:
-            problem = "output after the end"
-        elif line == _BATCH_END:
-            ended = True
-        else:
-            mark = _BATCH_MARK.fullmatch(line)
-            if mark is None:
-                problem = "unexpected output"
-            elif done == n or mark[1] != str(done):
-                problem = "unexpected write number"
-            else:
-                states[done] = (_Write.SUCCESS if mark[2] == "ok"
-                                else _Write.FAILED)
-                done += 1
-    if problem is None and ended and rest:
-        # Nothing may follow the end, not even cut off after a signal
-        problem = "output after the end"
-    if problem is None:
-        if not begun:
-            problem = "no result"
-        elif ended and done != n:
-            problem = "results missing"
-        elif not signalled and not ended:
-            problem = "no end of the result"
-        elif not signalled and returncode != (
-                1 if _Write.FAILED in states else 0):
-            problem = "exit code does not match the result"
-    if problem is not None:
-        return [_Write.FAILED if s is _Write.FAILED else _Write.UNKNOWN
-                for s in states], problem
-    if signalled:
-        return ([s or _Write.UNKNOWN for s in states],
-                f"interrupted by signal {-returncode}")
-    return states, "completed"
-
-
-def _stderr_text(stderr):
-    """stderr of a batch for the log: invalid bytes replaced, at most
-    _STDERR_LIMIT characters including the note that says it was cut."""
-    text = stderr.decode("utf-8", "replace").strip()
-    if len(text) > _STDERR_LIMIT:
-        note = f" [truncated, {len(text)} characters in all]"
-        text = text[:_STDERR_LIMIT - len(note)] + note
-    return text
-
-
-def _log_batch(denied, result, tool, returncode, cause, stderr):
-    by_state = {}
-    for path, state in result.items():
-        by_state.setdefault(state, {})[path] = denied[path]
-    if cause == "completed" and set(by_state) == {_Write.SUCCESS}:
-        log.info("Wrote with a password: %s", _names(denied))
-    elif set(by_state) == {_Write.NOT_EXECUTED}:
-        log.warning("%s: %s (exit code %s), nothing written: %s", tool,
-                    cause, returncode, _names(denied))
-    else:
-        states = set(by_state)
-        outcome = ("ended unusually" if states == {_Write.SUCCESS}
-                   else "partly failed" if {_Write.SUCCESS, _Write.FAILED} <= states
-                   else "partly unconfirmed" if _Write.SUCCESS in states
-                   else "failed" if _Write.FAILED in states
-                   else "gave no reliable result")
-        log.warning("Writing with a password %s (%s, exit code %s): %s",
-                    outcome, cause, returncode,
-                    "; ".join(f"{state.value} {_names(writes)}"
-                              for state, writes in by_state.items()))
-        if _Write.UNKNOWN in by_state:
-            log.warning("Unknown whether written: %s",
-                        _names(by_state[_Write.UNKNOWN]))
-    text = _stderr_text(stderr)
-    if text:
-        level = (logging.INFO if set(by_state) == {_Write.SUCCESS}
-                 else logging.WARNING)
-        log.log(level, "%s reported: %s", tool, text)
-
-
-def _write_privileged(denied):
-    """Write {path: value} as root with one password prompt. Returns
-    {path: _Write} in the order of denied. Nothing is tried again."""
-    paths = list(denied)
-    try:
-        tool, returncode, stdout, stderr = _run_write_batch(
-            _batch_script(denied))
-    except _NotStarted as e:
-        log.warning("Could not ask for a password: %s; nothing written: %s",
-                    e, _names(denied))
-        return dict.fromkeys(paths, _Write.NOT_EXECUTED)
-    except OSError as e:
-        log.warning("Could not run the password prompt: %s; unknown whether "
-                    "written: %s", e, _names(denied))
-        return dict.fromkeys(paths, _Write.UNKNOWN)
-    try:
-        states, cause = _parse_batch(len(paths), tool, returncode, stdout)
-    except Exception:       # a bug here must not count as written
-        log.exception("Could not read the result of writing with a password")
-        states, cause = [_Write.UNKNOWN] * len(paths), "unreadable result"
-    result = dict(zip(paths, states))
-    _log_batch(denied, result, tool, returncode, cause, stderr)
-    return result
-
-
 def run_privileged(script):
+    """Run script as root with one password prompt (pkexec, else sudo).
+    Returns True on success. Only for join_group(), which the user starts:
+    nothing on the wheelbase is ever written this way."""
     tool = "pkexec" if shutil.which("pkexec") else "sudo"
     try:
         subprocess.run([tool, "/bin/sh", "-c", script], check=True,
@@ -563,8 +494,10 @@ def describe_access(device_path):
     """One line about who may write the tuning settings, for the log.
 
     Says through what the user may write, or why not: the udev rule of
-    the README and of "Set Up" makes the settings writable for everyone,
-    the one of hid-fanatecff for a group (usually "games").
+    hid-fanatecff makes the settings writable for a group (usually
+    "games"); writable for everyone, another rule does, e.g. some versions
+    of the one older versions of Understeer installed (see
+    old_udev_rule()).
     """
     path = os.path.join(device_path, "FF")
     try:
@@ -592,17 +525,10 @@ def describe_access(device_path):
     return f"settings {mode} {owner}:{group}, {how}: {result}"
 
 
-def install_udev_rule():
-    """Install UDEV_RULE with one password prompt. Returns True on success."""
-    return run_privileged(
-        f"printf %s {shlex.quote(UDEV_RULE)} > {UDEV_RULE_PATH} && "
-        # Only the devices the rule is about, not every device there is.
-        "udevadm control --reload-rules && "
-        "udevadm trigger --subsystem-match=ftec_tuning "
-        "--subsystem-match=hid --subsystem-match=input")
-
-
-def join_group(group):
-    """Add the current user to group. Returns True on success."""
+def join_group():
+    """Add the current user to the "games" group (GAMES_GROUP), with one
+    password prompt; only when the user asks for it. The only privileged
+    action Understeer has. Returns True on success."""
     user = pwd.getpwuid(os.getuid()).pw_name
-    return run_privileged(f"usermod -aG {shlex.quote(group)} {shlex.quote(user)}")
+    return run_privileged(
+        f"usermod -aG {shlex.quote(GAMES_GROUP)} {shlex.quote(user)}")
