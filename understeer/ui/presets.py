@@ -1742,9 +1742,6 @@ class PresetsMixin:
         if folder is None:
             return                          # the dialog asks for one
         if path is not None:
-            # The preset keeps it shown; kept in the folders too if app.json
-            # can be written (else told: config, _set_preset_folder())
-            config.add_folder(folder)
             self._set_preset_folder(path, name, folder)
             return
         existed = folder.casefold() in {f.casefold() for f in config.list_folders()}
@@ -1814,6 +1811,9 @@ class PresetsMixin:
     def _delete_folder(self, folder):
         try:
             moved = config.delete_folder(folder)
+        except config.FolderChangeIncomplete as e:
+            self._folder_change_incomplete(e)
+            return
         except config.SettingsFileError as e:
             self._folders_not_saved(e)
             return
@@ -1833,6 +1833,7 @@ class PresetsMixin:
             kept = config.set_preset_folder(path, folder)
         except (OSError, ValueError) as e:
             self._error(_("Could not move preset"), str(e))
+            self._presets_changed()
             return
         log.info("Preset %s moved to folder %r", pathlib.Path(path).name, folder)
         self._folder_unkept = not kept
@@ -1858,18 +1859,27 @@ class PresetsMixin:
             return
         try:
             moved = config.rename_folder(old, new)
+        except config.FolderChangeIncomplete as e:
+            self._folder_change_incomplete(e)
+            return
         except config.SettingsFileError as e:
             self._folders_not_saved(e)      # before any preset moved
             return
         except (OSError, ValueError) as e:
             self._error(_("Could not rename folder"), str(e))
-            self._presets_changed()             # some may have moved
+            self._presets_changed()
             return
         log.info("Folder %r renamed to %r (%d presets)", old, new, moved)
         self._presets_changed()
         self._notify(_("Folder “{old}” renamed to “{new}”").format(
                          old=short(old), new=short(new)) if new else
                      _("Presets taken out of folder “{old}”").format(old=short(old)))
+
+    def _folder_change_incomplete(self, error):
+        self._presets_changed()
+        body = _("The folder list was saved. Presets moved: {moved} of {total}.")
+        body = body.format(moved=error.moved, total=error.total)
+        self._error(_("Folder change incomplete"), f"{body}\n\n{error}")
 
     def _save_conflict(self, why):
         """Saving stopped: the file or the settings to save aren't what it

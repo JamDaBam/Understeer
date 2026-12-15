@@ -1101,7 +1101,7 @@ def _listed(path):
     Its file keeps the folder stored in it, which shows again once the
     file can be read. Nothing is written."""
     try:
-        text = pathlib.Path(path).read_text(encoding="utf-8")
+        text = _read_regular(path)[1].decode("utf-8")
         if _nested_deeper(text, MAX_PRESET_DEPTH):
             return {}
         data = json.loads(text)
@@ -1118,7 +1118,10 @@ def list_presets():
 def _kept_folders():
     """Folders the user made, kept also while empty (setting
     "preset_folders")."""
-    kept = get_setting("preset_folders", [])
+    return _folder_names(get_setting("preset_folders", []))
+
+
+def _folder_names(kept):
     if not isinstance(kept, list):
         return []
     names, seen = [], set()
@@ -1441,41 +1444,163 @@ def _preset_text(data, file_name):
         raise ValueError(f"{file_name} can't be written as a preset: {e}") from None
 
 
+class FolderChangeIncomplete(OSError):
+    """The folder list was published before the operation stopped."""
+
+    def __init__(self, moved, total, error):
+        super().__init__(str(error))
+        self.moved = moved
+        self.total = total
+
+
+def _plan_preset_folder(path, folder, listed=KEEP):
+    """Bind the edited document to the regular file it was read from."""
+    target = import_target(path)
+    if target.seen is None:
+        raise FileNotFoundError(errno.ENOENT, "preset is missing", str(path))
+    data = check_preset(read_import_target(target, target.seen[2]), target.path.name)
+    if listed is not KEEP and clean_folder(data.get("folder")) != listed:
+        raise OSError(errno.ESTALE, "preset folder changed since it was listed",
+                      str(path))
+    if folder is None:
+        data.pop("folder", None)
+    else:
+        data["folder"] = folder
+    return target, json.dumps(data, indent=2)
+
+
+def _check_preset_folder_target(target):
+    if import_target(target.path) != target:
+        raise OSError(errno.ESTALE, "preset changed since it was checked",
+                      str(target.path))
+    if not os.access(target.path.parent, os.W_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, "folder is not writable",
+                              str(target.path.parent))
+
+
+def _plan_folder_list(change):
+    """Prepare app.json from the same settings snapshot as its folder list."""
+    def merge(old, _new):
+        data = {} if old is None else old
+        names = change(_folder_names(data.get("preset_folders")))
+        if names:
+            data["preset_folders"] = sorted(names, key=str.casefold)
+        else:
+            data.pop("preset_folders", None)
+        return data
+
+    path = APP_SETTINGS_FILE
+    why = _refusal(path)
+    if why is not None:
+        _refused(path, why, False)
+        raise SettingsFileError(f"{path.name} {why}")
+    try:
+        target = import_target(path)
+        plan = plan_settings(path, {}, merge, sort_keys=True)
+        if import_target(path) != target:
+            raise OSError(errno.ESTALE, "changed while it was read")
+        missing = []
+        if target.folder is None:
+            for directory in (CONFIG_DIR, path.parent):
+                entry = import_folder(directory)
+                if entry.seen is None:
+                    missing.append(entry)
+        parent = missing[0].path.parent if missing else path.parent
+        if not os.access(parent, os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "folder is not writable", str(parent))
+    except OSError as e:
+        _refused(path, str(e), False)
+        raise SettingsFileError(f"{path.name}: {e}") from e
+    return plan, target, missing
+
+
+def _write_folder_list(plan, target, missing):
+    """Publish the planned folder list and keep the settings refusal notices."""
+    folder = None
+    try:
+        if missing:
+            check_planned(plan)
+        for directory in missing:
+            try:
+                folder = make_import_folder(directory, folder)
+            except WriteUnfinished as e:
+                # Only a directory was created; app.json wasn't published.
+                raise OSError(str(e)) from e
+        write_planned(plan, target, folder)
+    except WriteUnfinished:
+        raise
+    except OSError as e:
+        _refused(plan.path, str(e), False)
+        raise SettingsFileError(f"{plan.path.name}: {e}") from e
+
+
+def _with_folder(names, folder):
+    if folder is not None and folder.casefold() not in {n.casefold() for n in names}:
+        return names + [folder]
+    return names
+
+
 def set_preset_folder(path, folder):
-    """Put a preset into folder (None: into no folder); raises OSError
-    or ValueError (bad file). Returns whether the folders kept hold its
-    folder (write_preset())."""
-    name, values = read_preset(path)
-    return write_preset(path, name, values, existing_folder(folder))
+    """Move one preset, keeping its other fields. A new folder can also
+    be kept in app.json; if that was refused, move the preset and return
+    False, as with a preset saved into an unkept folder."""
+    folder = existing_folder(folder)
+    target, text = _plan_preset_folder(path, folder)
+    _check_preset_folder_target(target)
+    kept = True
+    if folder is not None and folder.casefold() not in {
+            name.casefold() for name in _kept_folders()}:
+        try:
+            settings = _plan_folder_list(lambda names: _with_folder(names, folder))
+            _check_preset_folder_target(target)
+            _write_folder_list(*settings)
+        except SettingsFileError:
+            kept = False
+    write_import_file(target, text)
+    return kept
 
 
 def rename_folder(old, new):
     """Give a folder a new name (also another spelling, e.g. "beamng" to
     "BeamNG"), or merge it into another one (new None: the presets leave
-    the folder, which is gone then). Returns how many presets moved;
-    raises OSError: SettingsFileError, before any preset moved, if the
-    folders kept can't be written (app.json can't be used or written)."""
+    the folder, which is gone then). Prepare the settings and every
+    visible affected preset first. Returns how many presets moved;
+    raises FolderChangeIncomplete if the folder list was published but
+    a subsequent step failed. No retry or rollback."""
     old, new = clean_folder(old), existing_folder(new, besides=old)
     if old is None:
         return 0
-    kept = [k for k in _kept_folders() if k.casefold() != old.casefold()]
-    if new is not None and new.casefold() not in {k.casefold() for k in kept}:
-        kept.append(new)
-    _keep_folders(kept, strict=True)
+    old_key = old.casefold()
+    moves = [_plan_preset_folder(path, new, listed=folder)
+             for _name, path, folder in _scan()
+             if folder is not None and folder.casefold() == old_key and folder != new]
+
+    def change(names):
+        kept = [name for name in names if name.casefold() != old_key]
+        return _with_folder(kept, new)
+
+    settings = _plan_folder_list(change)
+    for target, _text in moves:
+        _check_preset_folder_target(target)
+    try:
+        _write_folder_list(*settings)
+    except WriteUnfinished as e:
+        raise FolderChangeIncomplete(0, len(moves), e) from e
     moved = 0
-    for name, path, folder in _scan():
-        if folder is not None and folder.casefold() == old.casefold() \
-                and folder != new:
-            _name, values = read_preset(path)
-            write_preset(path, name, values, new)
-            moved += 1
+    for target, text in moves:
+        try:
+            write_import_file(target, text)
+        except WriteUnfinished as e:
+            raise FolderChangeIncomplete(moved + 1, len(moves), e) from e
+        except OSError as e:
+            raise FolderChangeIncomplete(moved, len(moves), e) from e
+        moved += 1
     return moved
 
 
 def delete_folder(folder):
     """Remove a folder; its presets stay, without a folder. Returns how
-    many presets were in it; raises OSError (also SettingsFileError, see
-    rename_folder())."""
+    many presets moved; the same errors as rename_folder()."""
     return rename_folder(folder, None)
 
 

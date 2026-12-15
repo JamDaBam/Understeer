@@ -2211,6 +2211,15 @@ msgstr ""
 msgid "Presets taken out of folder “{old}”"
 msgstr ""
 
+#: understeer/ui/presets.py:1880
+#, python-brace-format
+msgid "The folder list was saved. Presets moved: {moved} of {total}."
+msgstr ""
+
+#: understeer/ui/presets.py:1882
+msgid "Folder change incomplete"
+msgstr ""
+
 #: understeer/ui/presets.py:937
 msgid "Could not save preset"
 msgstr ""
