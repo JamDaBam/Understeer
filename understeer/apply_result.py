@@ -112,8 +112,8 @@ class PresetApply:
     unchanged: requested settings not handed on because the wheelbase was
         known to have that value already.
     written: queued settings whose write reported success.
-    failed: queued settings whose write failed, was not run or gave no
-        reliable result (device.write_values() tells them apart no more).
+    failed: queued settings whose write failed, was refused or not tried
+        (device.write_tuning() names each of them).
     readback: what was read after writing, {id: value or None}; None or a
         missing id: nothing could be read.
     device: a wheelbase was connected; True or False only.
@@ -123,11 +123,13 @@ class PresetApply:
         for the wheelbase was the one asked for, but that value isn't
         known to be the wheelbase's now: neither unchanged nor written.
     batch_reliable: the write results of the whole batch written could be
-        matched to what was handed on (e.g. no failed path that is none of
-        them); True or False only. The batch may hold settings pending
-        before, of no preset: then False may come with nothing queued.
-        It changes no fact and no status(), but with False nothing counts
-        as confirmed (confirmed) and the result is never APPLIED.
+        matched to what was handed on; True or False only. Since
+        device.write_tuning() names the result of each setting, the app
+        always gives True; False is kept for the type and its rules. The
+        batch may hold settings pending before, of no preset: then False
+        may come with nothing queued. It changes no fact and no status(),
+        but with False nothing counts as confirmed (confirmed) and the
+        result is never APPLIED.
     """
     requested: Mapping[str, int] = field(default_factory=dict)
     ignored: Tuple[str, ...] = ()

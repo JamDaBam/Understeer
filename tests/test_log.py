@@ -37,6 +37,16 @@ def no_privileged(monkeypatch):
     monkeypatch.setattr(device, "run_privileged", refuse)
 
 
+@pytest.fixture(autouse=True)
+def no_real_sysfs(monkeypatch, tmp_path_factory):
+    """write_values() looks for the tuning folders (is_tuning_path()): here
+    never in the real sysfs. The globs point to a folder that isn't
+    there, below the base temp folder of the run; nothing is made."""
+    nowhere = tmp_path_factory.getbasetemp() / "no-sysfs-here"
+    monkeypatch.setattr(device, "SYSFS_GLOB", str(nowhere / "ftec_tuning" / "*"))
+    monkeypatch.setattr(device, "RUMBLE_GLOB", str(nowhere / "hid" / "*" / "rumble"))
+
+
 _REAL_DRIVER = log._driver
 DRIVER_VERSION, DRIVER_BUILD = "0.2.3-test", "TESTBUILD0123456789ABCDE"
 

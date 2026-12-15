@@ -55,7 +55,8 @@ def place(tmp_path, monkeypatch):
         def spy(*_args, **_kwargs):
             raise AssertionError(f"test: {what} called")
         return spy
-    for module, name in ((device, "write_values"), (leds, "_write"), (display, "write"),
+    for module, name in ((device, "write_values"), (device, "write_tuning"),
+                         (leds, "_write"), (display, "write"),
                          (games, "download_cover"), (steamgriddb, "fetch"),
                          (steamgriddb, "search"), (steamgriddb, "covers"),
                          (steamgriddb, "find_cover"), (config, "write_new_file"),

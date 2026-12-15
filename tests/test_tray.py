@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from understeer import DATA_DIR
+from understeer import DATA_DIR, device
 
 gi = pytest.importorskip("gi")
 from gi.repository import Gio, GLib  # noqa: E402
@@ -387,3 +387,161 @@ def test_long_names_are_cut(panel, with_presets):
     assert folder.startswith("Nordschleife Endurance") and folder.endswith("…")
     assert len(preset) <= 40 and len(folder) <= 40
     assert children[3][2][0][1]["label"] == "Drift"
+
+
+# -- a preset chosen: bound at the click, applied later with exactly that ----
+
+@pytest.fixture
+def binding(bus, monkeypatch):
+    """A tray with bind_preset, as the app makes it: what happened, in
+    order; the callback queued with GLib.idle_add recorded too."""
+    state = {"presets": [("Daily", "a", False)], "log": [], "bound": [],
+             "applied": [], "bind": object, "between": None}
+    real_idle_add = GLib.idle_add
+
+    def idle_add(callback, *args, **kwargs):
+        state["log"].append("queued")
+        if state["between"] is not None:
+            state["between"]()          # before the queued callback runs
+        return real_idle_add(callback, *args, **kwargs)
+    monkeypatch.setattr(tray.GLib, "idle_add", idle_add)
+
+    def bind():
+        bound = state["bind"]()
+        state["log"].append("bind")
+        state["bound"].append(bound)
+        return bound
+
+    def apply(key, bound=None):
+        state["log"].append("apply")
+        state["applied"].append((key, bound, len(state["bound"])))
+
+    def texts():
+        return {"title": "Understeer", "tooltip": "", "open": "Open", "quit": "Quit"}
+    t = tray.Tray(ICON, texts, lambda token: None, lambda: None,
+                  presets=lambda: state["presets"], apply_preset=apply,
+                  bind_preset=bind, connection=connect(bus))
+    yield t, state
+    t.stop()
+
+
+def preset_ids(conn, t):
+    _revision, (_root, _props, children) = layout(conn, t)
+    return [c[0] for c in children if c[1].get("toggle-type") == "radio"]
+
+
+def test_a_click_binds_before_its_callback_is_queued(panel, binding):
+    conn, _items = panel
+    t, state = binding
+    t.start()
+    spin(lambda: t.registered)
+    click(conn, t, preset_ids(conn, t)[0])
+    assert spin(lambda: state["applied"])
+    assert state["log"] == ["bind", "queued", "apply"]
+
+
+def test_the_binding_is_handed_on_unchanged_and_never_made_again(panel, binding):
+    """Each click binds once; its callback gets exactly that, the same
+    object, and nothing is bound while it runs or for it later."""
+    conn, _items = panel
+    t, state = binding
+    t.start()
+    spin(lambda: t.registered)
+    first = preset_ids(conn, t)[0]
+    click(conn, t, first)
+    assert spin(lambda: len(state["applied"]) == 1)
+    click(conn, t, first)
+    assert spin(lambda: len(state["applied"]) == 2)
+    spin(lambda: False, 0.2)
+    assert len(state["bound"]) == 2 and state["bound"][0] is not state["bound"][1]
+    assert [(k, b is state["bound"][i], n)
+            for i, (k, b, n) in enumerate(state["applied"])] == \
+        [("a", True, 1), ("a", True, 2)]
+    assert state["log"] == ["bind", "queued", "apply"] * 2
+
+
+def test_a_refused_binding_is_handed_on_as_it_is(panel, binding):
+    """bind_preset() refusing (no expectation, why): the tray hands on
+    exactly that, applies nothing itself and binds nothing else."""
+    conn, _items = panel
+    t, state = binding
+    refused = (None, device.REFUSED_BUSY)
+    state["bind"] = lambda: refused
+    t.start()
+    spin(lambda: t.registered)
+    click(conn, t, preset_ids(conn, t)[0])
+    assert spin(lambda: state["applied"])
+    spin(lambda: False, 0.2)
+    assert state["applied"] == [("a", refused, 1)]
+    assert state["applied"][0][1] is refused
+
+
+def test_without_bind_preset_nothing_is_bound(panel, with_presets):
+    """The tray of a caller without bind_preset (compatibility): the key
+    only, never a binding made up here."""
+    conn, _items = panel
+    t, state = with_presets
+    t.start()
+    spin(lambda: t.registered)
+    click(conn, t, preset_ids(conn, t)[0])
+    assert spin(lambda: state["applied"] == ["a"])
+
+
+def _tuning_folder(tmp_path, monkeypatch):
+    """A tuning folder of hid-fanatecff 0.3.0 (slot 1, Advanced), linked
+    to its HID folder with rim_id; CENTER is there and never opened."""
+    monkeypatch.setattr(device, "SYSFS_GLOB", str(tmp_path / "ftec_tuning" / "*"))
+    monkeypatch.setattr(device, "RUMBLE_GLOB", str(tmp_path / "hid" / "*" / "rumble"))
+    d = tmp_path / "ftec_tuning" / "0003:0EB7:0020.0005"
+    d.mkdir(parents=True)
+    for name, value in dict(SLOT=1, advanced_mode=1, RESET=0, FF=0, SEN=0,
+                            DPR=0, FOR=0).items():
+        (d / name).write_text(f"{value}\n")
+    hid = tmp_path / "hid-devices" / d.name
+    hid.mkdir(parents=True)
+    (d / "device").symlink_to(hid)
+    (d / device.CENTER).write_bytes(b"0\n")
+    (hid / "rim_id").write_text("0\n")
+    return d
+
+
+@pytest.mark.parametrize("between", ["nothing", "slot", "menu", "gone and back"])
+def test_a_state_seen_after_the_click_makes_its_action_stale(
+        panel, binding, tmp_path, monkeypatch, between):
+    """The productive path: bound at the click (device.expect_tuning()
+    under a TuningGuard); before the queued callback runs, the app sees
+    another state and the one of before again. The callback gets the
+    binding of the click, never a new one, and the guard refuses it:
+    nothing is written. Seen nothing changed, it is still good."""
+    d = _tuning_folder(tmp_path, monkeypatch)
+    guard = device.TuningGuard()
+    conn, _items = panel
+    t, state = binding
+    state["bind"] = lambda: device.expect_tuning(guard, str(d), 5)
+    away = {"slot": ("SLOT", "2\n"), "menu": ("advanced_mode", "0\n")}
+
+    def seen_there_and_back():
+        guard.observe(str(d))
+        if between in away:
+            name, there = away[between]
+            back = (d / name).read_text()
+            (d / name).write_text(there)
+            guard.observe(str(d))
+            (d / name).write_text(back)
+        elif between == "gone and back":
+            guard.observe(None)
+        guard.observe(str(d))
+    state["between"] = seen_there_and_back
+    before = {p.name: p.read_bytes() for p in d.iterdir() if p.is_file()}
+    t.start()
+    spin(lambda: t.registered)
+    click(conn, t, preset_ids(conn, t)[0])
+    assert spin(lambda: state["applied"])
+    (key, (expected, why), binds), = state["applied"]
+    assert why is None and binds == 1 and expected is state["bound"][0][0]
+    _permit, refused = device.check_tuning(guard, expected, device.OP_VALUES, {"FF"})
+    if between == "nothing":
+        assert refused is None
+    else:
+        assert refused == device.REFUSED_GENERATION
+    assert {p.name: p.read_bytes() for p in d.iterdir() if p.is_file()} == before

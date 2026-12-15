@@ -143,15 +143,8 @@ class PreferencesMixin:
         self.perm_btn.connect("clicked", lambda b: self._fix_permissions())
         self.perm_row.add_suffix(self.perm_btn)
         system.add(self.perm_row)
-        reset = Adw.ActionRow(
-            title=_("Reset All Tuning Slots"),
-            subtitle=_("Clears all tuning slots stored on the wheelbase."))
-        reset_btn = Gtk.Button(label=_("Reset…"))
-        reset_btn.add_css_class("destructive-action")
-        reset_btn.set_valign(Gtk.Align.CENTER)
-        reset_btn.connect("clicked", lambda b: self._confirm_reset())
-        reset.add_suffix(reset_btn)
-        system.add(reset)
+        # No reset of the tuning slots: Understeer never writes RESET (nor
+        # CENTER), see device._NEVER
         wheel.add(system)
 
         rumble = Adw.PreferencesGroup(
