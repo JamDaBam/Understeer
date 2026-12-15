@@ -159,10 +159,10 @@ def export(dest):
     from . import log as session_log
     presets_dir, settings_dir, covers_dir = _folders()
     dest = pathlib.Path(dest)
-    tmp = dest.with_name(dest.name + ".part")
     counts = {"presets": 0, "games": len(config.load_games()), "covers": 0}
-    try:
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+    with config._replace_file(dest) as out:
+        z = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED)
+        try:
             z.writestr(MANIFEST, json.dumps(
                 {"format": FORMAT, "version": session_log.version()}, indent=2))
             for _name, path in config.list_presets():
@@ -182,10 +182,13 @@ def export(dest):
                     if path.is_file() and not path.name.endswith(".part"):
                         z.write(path, "covers/" + path.name)
                         counts["covers"] += 1
-        tmp.replace(dest)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+        except BaseException:
+            try:
+                z.close()
+            except OSError as e:
+                log.warning("Could not finalize the failed export to %s: %s", dest, e)
+            raise
+        z.close()
     log.info("Exported to %s: %s", dest, counts)
     return counts
 

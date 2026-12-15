@@ -298,27 +298,35 @@ def test_unreadable_cache(cache):
 def test_failed_refresh_keeps_the_cache(server, cache, answer):
     community.refresh()
     before = cache.stat().st_mtime_ns
+    names = sorted(cache.parent.iterdir())
     server.answer = answer
     with pytest.raises(community.Error):
         community.refresh()
     assert cache.read_bytes() == GOOD and cache.stat().st_mtime_ns == before
-    assert not cache.with_name("catalog.json.part").exists()
+    assert sorted(cache.parent.iterdir()) == names
 
 
 def test_cache_is_replaced_atomically(server, cache, monkeypatch):
     community.refresh()
     replaced = []
-    real = pathlib.Path.replace
+    real = os.replace
 
-    def spy(self, target):
-        replaced.append((self.name, pathlib.Path(target).name))
-        assert pathlib.Path(target).read_bytes() == GOOD   # old one whole until then
-        return real(self, target)
-    monkeypatch.setattr(pathlib.Path, "replace", spy)
+    def spy(source, target, *, src_dir_fd, dst_dir_fd):
+        assert src_dir_fd == dst_dir_fd
+        assert os.path.samestat(os.fstat(dst_dir_fd), cache.parent.stat())
+        assert target == cache.name and source.startswith(".understeer-write-")
+        assert pathlib.Path(source).name == source and source.endswith(".part")
+        assert (cache.parent / source).read_bytes() == empty
+        assert cache.read_bytes() == GOOD
+        replaced.append(source)
+        return real(source, target, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
     empty = json.dumps({"understeer_library": 1, "presets": []}).encode()
     server.answer = lambda h: h.send_body(empty)
-    community.refresh()
-    assert replaced == [("catalog.json.part", "catalog.json")]
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", spy)
+        community.refresh()
+    assert len(replaced) == 1 and not (cache.parent / replaced[0]).exists()
     assert cache.read_bytes() == empty
 
 

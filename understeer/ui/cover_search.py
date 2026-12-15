@@ -69,13 +69,12 @@ def _free(path):
 def download_path(suffix):
     """A path of its own in COVER_DIR for the file of one SteamGridDB
     download (suffix kept): 128 random bits in its name, nothing there
-    yet under it, nor under its .part name (config.write_file()). Names
-    taken are never used; raises steamgriddb.Error ("save") if no free
-    one is found. Checked only: a file put there right after isn't
-    noticed."""
+    yet under it. Names taken are never used; raises steamgriddb.Error
+    ("save") if no free one is found. Checked only: a file put there
+    right after isn't noticed."""
     for _attempt in range(DOWNLOAD_TRIES):
         path = config.COVER_DIR / f"steamgriddb-{secrets.token_hex(16)}{suffix}"
-        if _free(path) and _free(path.with_name(path.name + ".part")):
+        if _free(path):
             return path
         log.warning("Name for a downloaded picture taken: %s", path.name)
     raise steamgriddb.Error("save", "no free name for a downloaded picture")

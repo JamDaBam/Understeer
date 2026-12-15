@@ -320,10 +320,10 @@ def test_overlapping_downloads_keep_to_their_own_files(place, monkeypatch, way):
     assert place.nothing_else()
 
 
-@pytest.mark.parametrize("taken", ["file", "part", "symlink"])
+@pytest.mark.parametrize("taken", ["file", "symlink"])
 def test_a_name_taken_is_never_written_over(place, tmp_path, monkeypatch, caplog, taken):
-    """The first name drawn is taken (the file, its .part file or a
-    symlink there): another one is drawn, what is there stays as it is."""
+    """The first name drawn is taken (a file or a symlink there): another
+    one is drawn, what is there stays as it is."""
     place.covers.mkdir(parents=True)
     names = iter(["a" * 32, "b" * 32])
     monkeypatch.setattr(cover_search, "secrets",
@@ -331,7 +331,7 @@ def test_a_name_taken_is_never_written_over(place, tmp_path, monkeypatch, caplog
     first = place.covers / f"steamgriddb-{'a' * 32}.png"
     outside = tmp_path / "outside"
     outside.write_bytes(b"outside")
-    there = first.with_name(first.name + ".part") if taken == "part" else first
+    there = first
     if taken == "symlink":
         there.symlink_to(outside)
     else:
@@ -351,6 +351,58 @@ def test_a_name_taken_is_never_written_over(place, tmp_path, monkeypatch, caplog
     else:
         assert there.read_bytes() == b"someone else's"
     assert any("Name for a downloaded picture taken" in m for m in caplog.messages)
+    assert place.nothing_else()
+
+
+@pytest.mark.parametrize("foreign", ["file", "symlink"])
+def test_a_foreign_part_file_is_left_alone(place, tmp_path, monkeypatch, caplog, foreign):
+    """A .part entry under the name of the first draw (a file or a symlink)
+    isn't the download's: that name is used, config.write_file() makes its
+    own temporary file, and the entry stays as it is."""
+    place.covers.mkdir(parents=True)
+    draws = []
+
+    def token_hex(n):
+        draws.append(n)
+        return "a" * 32
+    monkeypatch.setattr(cover_search, "secrets", types.SimpleNamespace(token_hex=token_hex))
+    final = place.covers / f"steamgriddb-{'a' * 32}.png"
+    part = final.with_name(final.name + ".part")
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    if foreign == "symlink":
+        part.symlink_to(outside)
+    else:
+        part.write_bytes(b"someone else's")
+    url = "https://test.invalid/c.png"
+    _fetching(monkeypatch, {url: b"picture"})
+    listings = []
+
+    class _Seen(_Covers):
+        def __call__(self, game, path, quiet=False, steamgriddb=None):
+            # the folder as it is while the finished picture is there
+            listings.append(sorted(os.listdir(pathlib.Path(path).parent)))
+            return super().__call__(game, path, quiet=quiet, steamgriddb=steamgriddb)
+
+    covers = _Seen()
+    search, _page_of_search, started, _went_on = _search(monkeypatch, set_cover=covers)
+    _choose(search, url)
+    with caplog.at_level(logging.WARNING, logger="understeer.steamgriddb"):
+        _run(*started[0])
+    # The first name is used: no second draw, the picture there as made
+    assert draws == [16]
+    [(_game, path, data)] = covers.calls
+    assert pathlib.Path(path) == final and data == b"picture"
+    # Only the picture and the foreign entry: no temporary file of ours left
+    assert listings == [sorted([final.name, part.name])]
+    # The picture is taken away afterwards, the foreign entry stays as it is
+    assert os.listdir(place.covers) == [part.name]
+    if foreign == "symlink":
+        assert part.is_symlink() and os.readlink(part) == str(outside)
+        assert outside.read_bytes() == b"outside"
+    else:
+        assert not part.is_symlink() and part.read_bytes() == b"someone else's"
+    assert not any("Name for a downloaded picture taken" in m for m in caplog.messages)
     assert place.nothing_else()
 
 

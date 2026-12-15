@@ -6,6 +6,7 @@ Every *.json directly in CONFIG_DIR is a preset:
 The folder is only a field in the file, so games keep their presets by
 file name and older versions just show all presets without folders.
 """
+from contextlib import contextmanager
 import errno
 import hashlib
 import json
@@ -40,23 +41,11 @@ log = logging.getLogger("understeer.config")
 
 
 def write_file(path, data):
-    """Write text or bytes to path completely or not at all; raises OSError.
-
-    The data goes to a .part file first, which then replaces the old file,
-    so a crash or a full disk never leaves a half-written file behind.
-    """
+    """Write UTF-8 text or bytes and publish the complete file in one step."""
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".part")
-    try:
-        if isinstance(data, str):
-            tmp.write_text(data, encoding="utf-8")
-        else:
-            tmp.write_bytes(data)
-        tmp.replace(path)
-    except OSError:
-        tmp.unlink(missing_ok=True)
-        raise
+    with _replace_file(path) as out:
+        out.write(data.encode("utf-8") if isinstance(data, str) else data)
 
 
 def load_json(path, default=None):
@@ -606,14 +595,17 @@ def _import_temp_name():
     return f".understeer-import-{secrets.token_hex(8)}.part"
 
 
-def _own_temp(fd, path):
+def _own_temp(fd, path, *, prefix=None):
     """(name, file descriptor) of a new temporary file of our own (0600)
     in the folder fd: O_EXCL, so a name taken (by anything, also a
     symlink or FIFO) is never opened, only another one tried. The
     descriptor is kept open for as long as the file is used: it is what
     tells the file as ours (_is_own_temp())."""
     for _ in range(IMPORT_TEMP_TRIES):
-        name = _import_temp_name()
+        name = (_import_temp_name() if prefix is None
+                else f"{prefix}{secrets.token_hex(8)}.part")
+        if name == path.name:
+            continue
         try:
             temp = os.open(name, _TEMP_FLAGS, 0o600, dir_fd=fd)
         except FileExistsError:
@@ -637,28 +629,95 @@ def _remove_own(fd, name, temp):
     """Delete the temporary file name in the folder fd if it is still our
     own: the file of the file descriptor temp, still open
     (_is_own_temp()). Anything else there is left, also when that can't
-    be told. Never raises: one not deleted is logged. Not safe from a
-    race: a file put there right between the check and the deletion
-    isn't noticed."""
+    be told. Returns "removed" on a successful unlink, "left" if the
+    entry is still observed as our file after a failed unlink, or
+    "unknown" if it could have been moved or replaced. Never raises an
+    OSError. A change between the check and unlink can go unnoticed."""
     try:
         if not _is_own_temp(fd, name, temp):
             log.warning("Not deleted (not the file made here): %s", name)
-            return
+            return "unknown"
         os.unlink(name, dir_fd=fd)
     except FileNotFoundError:
-        pass
+        return "unknown"
     except OSError as e:
         log.warning("Could not delete %s: %s", name, e)
+        try:
+            if _is_own_temp(fd, name, temp):
+                return "left"
+        except OSError:
+            pass
+        return "unknown"
+    return "removed"
 
 
-def _close_after_error(fd, what):
+def _close_after_error(fd, what, *, published=None):
     """Close the file descriptor fd while an error is on its way: an
     error closing it is logged, not raised, so it doesn't hide that one
-    (and closing isn't tried again)."""
+    (and closing isn't tried again). If published is given, report the
+    close failure explicitly as occurring after publication."""
     try:
         os.close(fd)
     except OSError as e:
-        log.warning("Could not close %s: %s", what, e)
+        if published is None:
+            log.warning("Could not close %s: %s", what, e)
+        else:
+            log.warning("Published %s, then could not close %s: %s", published, what, e)
+
+
+@contextmanager
+def _replace_file(path):
+    """Yield a binary stream and replace path once the finished file is synced.
+
+    Bind the directory without requiring read access or rejecting directory
+    symlinks. Close the stream before replacing, while retaining the fd that
+    identifies the file. The directory entry is not synced. Identity checks
+    can miss changes between the last check and replace or unlink.
+    """
+    if not path.name:
+        raise ValueError(f"{path} has no file name")
+    folder = os.open(path.parent, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    published = None
+    try:
+        directory = _dir_identity(os.fstat(folder))
+        name, temp = _own_temp(folder, path, prefix=".understeer-write-")
+        try:
+            out = os.fdopen(temp, "wb", closefd=False)
+            try:
+                yield out
+                out.flush()
+                os.fsync(temp)
+            except BaseException:
+                try:
+                    out.close()
+                except OSError as e:
+                    log.warning("Could not close the stream for %s: %s", path, e)
+                raise
+            out.close()
+            if _dir_identity(os.stat(path.parent)) != directory:
+                raise OSError(errno.ESTALE, "its folder changed", str(path))
+            if not _is_own_temp(folder, name, temp):
+                raise OSError(errno.ESTALE, "its temporary file was replaced", str(path))
+            os.replace(name, path.name, src_dir_fd=folder, dst_dir_fd=folder)
+            published = path
+        except BaseException as e:
+            # Only the name relative to the original directory is considered.
+            remainder = _remove_own(folder, name, temp)
+            if remainder == "left":
+                try:
+                    if _dir_identity(os.stat(path.parent)) == directory:
+                        e.part_left = path.parent / name
+                    else:
+                        remainder = "unknown"
+                except OSError:
+                    remainder = "unknown"
+            if remainder == "unknown":
+                e.part_unsure = True
+            raise
+        finally:
+            _close_after_error(temp, name, published=published)
+    finally:
+        _close_after_error(folder, path.parent, published=published)
 
 
 def _write_all(fd, data):
@@ -1640,10 +1699,10 @@ class PresetRenameIncomplete(Exception):
     old_file: the preset file renamed: "kept" there as before; "changed";
         "gone"; "unknown".
     temp_left: a temporary file of renaming left behind, or None.
-    part_left: games.json.part, if writing games.json failed and left it
-        there (it wasn't there before), else None.
-    part_unsure: a games.json.part was there before writing games.json
-        failed: written over or removed by it, or not; can't be told.
+    part_left: a temporary file still identified after a failed games.json
+        write and cleanup, or None.
+    part_unsure: the temporary file's fate after a failed games.json write
+        could not be verified.
     notes: what else went wrong after the error (e.g. taking the new file
         away again), for the log.
     """
@@ -1856,22 +1915,13 @@ class _Rename:
             if problem:
                 self._compensate()
                 raise self._incomplete(problem)
-            part = GAMES_FILE.with_name(GAMES_FILE.name + ".part")
-            part_before = os.path.lexists(part)
             try:
                 write_file(GAMES_FILE, self.games_text)
             except OSError as e:
-                # Failing to clean up after it, write_file() raises that
-                # error, the first one in its context: told as the cause
-                first = e.__context__ if isinstance(e.__context__, OSError) else e
-                if first is not e:
-                    self.notes.append(f"{part.name} not cleaned up: {e}")
-                if part_before:
-                    self.part_unsure = True     # not known to be ours
-                elif os.path.lexists(part):
-                    self.part_left = part
+                self.part_left = getattr(e, "part_left", None)
+                self.part_unsure = getattr(e, "part_unsure", False)
                 self._compensate()
-                raise self._incomplete(str(first)) from e
+                raise self._incomplete(str(e)) from e
             self.games_written = True
         problem = self._changed(self.games_after)                           # V3
         if problem:

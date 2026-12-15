@@ -13253,14 +13253,21 @@ def steps(win):
         tick.set_active(True)
         check(d.get_response_enabled("import"), "acknowledged: import allowed")
         # The disk is full: nothing is saved, no part file stays
-        imp["replace"] = pathlib.Path.replace
+        real_replace = os.replace
 
-        def full(*_a, **_k):
-            raise OSError("Disk full")
-        pathlib.Path.replace = full
-        d.emit("response", "import")
-        d.force_close()
-        pathlib.Path.replace = imp.pop("replace")
+        def full(source, target, **kwargs):
+            folder = kwargs.get("dst_dir_fd")
+            if target == "Community Rally.json" and folder is not None and os.path.samestat(
+                    os.fstat(folder), config.CONFIG_DIR.stat()):
+                raise OSError("Disk full")
+            return real_replace(source, target, **kwargs)
+
+        os.replace = full
+        try:
+            d.emit("response", "import")
+            d.force_close()
+        finally:
+            os.replace = real_replace
     yield "library import other model, disk full", import_other_model
 
     def import_disk_full():
