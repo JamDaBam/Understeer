@@ -1,9 +1,11 @@
+from contextlib import contextmanager
 import errno
 import json
 import math
 import os
 import pathlib
 import stat
+from types import SimpleNamespace
 
 import pytest
 
@@ -195,20 +197,196 @@ def test_games_only_name_files_in_their_folders(home, monkeypatch):
 
 def test_write_file_replaces_completely(home):
     path = config.CONFIG_DIR / "settings" / "app.json"
-    config.write_file(path, '{"a": 1}')
+    config.write_file(path, '{"a": "Ü"}')
+    assert path.read_bytes() == '{"a": "Ü"}'.encode("utf-8")
     config.write_file(path, b'{"a": 2}')
     assert path.read_text() == '{"a": 2}'
     assert [p.name for p in path.parent.iterdir()] == ["app.json"]
 
 
-def _disk_full(self, target):
+def _disk_full(*_args, **_kwargs):
     raise OSError(28, "No space left on device")
+
+
+def test_write_file_leaves_unrelated_parts_alone(tmp_path):
+    folder = tmp_path / "data"
+    folder.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(folder, target_is_directory=True)
+    sentinel = folder / "unrelated"
+    sentinel.write_bytes(b"untouched")
+    regular = folder / "file.part"
+    regular.write_bytes(b"foreign")
+    link = folder / "link.part"
+    link.symlink_to(sentinel)
+    directory = folder / "directory.part"
+    directory.mkdir()
+    for name in ("file", "link", "directory"):
+        config.write_file(alias / name, b"new")
+        target = folder / name
+        assert target.read_bytes() == b"new"
+        assert stat.S_IMODE(target.stat().st_mode) & ~0o600 == 0
+    assert regular.read_bytes() == b"foreign"
+    assert link.is_symlink() and link.readlink() == sentinel
+    assert sentinel.read_bytes() == b"untouched"
+    assert directory.is_dir() and not list(directory.iterdir())
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "directory", "directory.part", "file", "file.part", "link", "link.part", "unrelated",
+    ]
+
+
+@pytest.mark.parametrize("failure", ["create", "write", "flush", "fsync",
+                                     "close", "replace", "close-after", None])
+def test_write_file_lifecycle(tmp_path, monkeypatch, caplog, failure):
+    path = tmp_path / "saved"
+    path.write_bytes(b"old")
+    error = OSError(errno.ENOSPC, "injected failure")
+    real_open, real_close = os.open, os.close
+    real_fdopen, real_fsync, real_replace = os.fdopen, os.fsync, os.replace
+    opened, closed, steps = [], [], []
+
+    def step(name):
+        steps.append(name)
+        if failure == name:
+            raise error
+
+    def open_bound(name, flags, mode=0o777, *, dir_fd=None):
+        writing = flags & os.O_EXCL
+        if writing:
+            assert flags & os.O_CREAT and flags & os.O_NOFOLLOW
+            assert mode == 0o600 and dir_fd == opened[0][0]
+            assert pathlib.Path(name).name == name and name.startswith(".understeer-write-")
+            step("create")
+        else:
+            assert pathlib.Path(name) == path.parent and flags & os.O_PATH
+        fd = real_open(name, flags, mode, dir_fd=dir_fd)
+        opened.append((fd, config._dir_identity(os.fstat(fd))))
+        return fd
+
+    def close_bound(fd):
+        entry = (fd, config._dir_identity(os.fstat(fd)))
+        assert entry in opened and entry not in closed
+        real_close(fd)
+        closed.append(entry)
+        if failure == "close-after" and entry == opened[-1]:
+            raise error
+
+    class Stream:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def write(self, data):
+            step("write")
+            return self.stream.write(data)
+
+        def flush(self):
+            step("flush")
+            self.stream.flush()
+
+        def close(self):
+            self.stream.close()
+            step("close")
+
+    def sync(fd):
+        assert (fd, config._dir_identity(os.fstat(fd))) == opened[-1]
+        step("fsync")
+        real_fsync(fd)
+
+    def replace(name, dest, *, src_dir_fd, dst_dir_fd):
+        assert steps == ["create", "write", "flush", "fsync", "close"]
+        assert not closed
+        assert src_dir_fd == dst_dir_fd == opened[0][0]
+        assert pathlib.Path(name).name == name and name.startswith(".understeer-write-")
+        assert dest == path.name and path.read_bytes() == b"old"
+        step("replace")
+        real_replace(name, dest, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", open_bound)
+        m.setattr(os, "close", close_bound)
+        m.setattr(os, "fdopen", lambda *a, **k: Stream(real_fdopen(*a, **k)))
+        m.setattr(os, "fsync", sync)
+        m.setattr(os, "replace", replace)
+        if failure in (None, "close-after"):
+            config.write_file(path, b"new")
+        else:
+            with pytest.raises(OSError) as exc:
+                config.write_file(path, b"new")
+            assert exc.value is error
+    assert opened and closed == opened[::-1]
+    assert len(opened) == (1 if failure == "create" else 2)
+    assert (steps.count("replace") == 1) == (failure in (None, "close-after", "replace"))
+    assert path.read_bytes() == (b"new" if failure in (None, "close-after") else b"old")
+    assert list(tmp_path.iterdir()) == [path]
+    if failure == "close-after":
+        assert f"Published {path}, then could not close" in caplog.text
+
+
+@pytest.mark.parametrize("changed", ["directory", "temporary file"])
+def test_write_file_checks_identity_before_publishing(tmp_path, monkeypatch, changed):
+    path = tmp_path / "saved"
+    path.write_bytes(b"old")
+    other = tmp_path / "unrelated"
+    other.write_bytes(b"foreign")
+    other_stat = other.stat()
+    real_stat, real_unlink, real_fsync = os.stat, os.unlink, os.fsync
+    removed = []
+    synced_temp = None
+    mismatch_reported = False
+
+    def sync_temp(fd):
+        nonlocal synced_temp
+        real_fsync(fd)
+        synced_temp = os.fstat(fd)
+
+    def stat_changed(name, *, dir_fd=None, follow_symlinks=True):
+        nonlocal mismatch_reported
+        actual = real_stat(name, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        # Leave mkdir(exist_ok=True) and all checks before the file sync alone.
+        if synced_temp is None:
+            return actual
+        checking_directory = dir_fd is None and name == path.parent
+        checking_temp = (dir_fd is not None and not follow_symlinks
+                         and os.path.samestat(actual, synced_temp))
+        if (changed == "directory" and checking_directory
+                or changed == "temporary file" and checking_temp):
+            mismatch_reported = True
+            return other_stat
+        return actual
+
+    def unlink(name, *, dir_fd=None):
+        assert changed == "directory" and dir_fd is not None
+        assert pathlib.Path(name).name == name and name.startswith(".understeer-write-")
+        removed.append(name)
+        real_unlink(name, dir_fd=dir_fd)
+
+    def unexpected_replace(*_args, **_kwargs):
+        pytest.fail("A file with an identity mismatch must not be published")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", sync_temp)
+        m.setattr(os, "stat", stat_changed)
+        m.setattr(os, "unlink", unlink)
+        m.setattr(os, "replace", unexpected_replace)
+        with pytest.raises(OSError) as exc:
+            config.write_file(path, b"new")
+    assert mismatch_reported
+    assert exc.value.errno == errno.ESTALE
+    assert path.read_bytes() == b"old" and other.read_bytes() == b"foreign"
+    assert len(removed) == (1 if changed == "directory" else 0)
+    assert getattr(exc.value, "part_unsure", False) == (changed == "temporary file")
+    remaining = set(tmp_path.iterdir()) - {path, other}
+    if changed == "temporary file":
+        temp, = remaining
+        assert temp.name.startswith(".understeer-write-") and temp.read_bytes() == b"new"
+    else:
+        assert not remaining
 
 
 def test_failed_write_keeps_old_file(home, monkeypatch):
     config.set_setting("language", "de")
     with monkeypatch.context() as m:
-        m.setattr(config.pathlib.Path, "replace", _disk_full)
+        m.setattr(os, "replace", _disk_full)
         config.set_setting("language", "en")     # must not raise
     assert config.get_setting("language") == "de"
     assert not list(config.APP_SETTINGS_FILE.parent.glob("*.part"))
@@ -225,9 +403,10 @@ def test_failed_save_is_logged(home, monkeypatch, caplog):
 
 
 def test_write_preset_raises(home, monkeypatch):
-    monkeypatch.setattr(config.pathlib.Path, "replace", _disk_full)
-    with pytest.raises(OSError):
-        config.write_preset(config.preset_path("GT3"), "GT3", {"FF": 70})
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", _disk_full)
+        with pytest.raises(OSError):
+            config.write_preset(config.preset_path("GT3"), "GT3", {"FF": 70})
 
 
 # -- folders --------------------------------------------------------------------
@@ -484,20 +663,40 @@ def test_a_file_that_cant_be_read_is_left_as_it_is(home, monkeypatch):
     assert path.read_bytes() == raw
 
 
-def _write_fails(self, *args, **kwargs):
-    raise OSError(28, "No space left on device")
-
-
-@pytest.mark.parametrize("failing", ["write_text", "replace"])
+@pytest.mark.parametrize("failing", ["write", "replace"])
 def test_a_failed_save_keeps_the_preset(home, monkeypatch, failing):
     path, raw = _preset_file()
     new = config.preset_path("New")
+    error = OSError(errno.ENOSPC, "No space left on device")
+    real_replace_file, real_replace = config._replace_file, os.replace
+    directory = path.parent.stat()
+
+    def fail_write(_data):
+        raise error
+
+    @contextmanager
+    def replace_file(target):
+        with real_replace_file(target) as stream:
+            yield SimpleNamespace(write=fail_write) if target in (path, new) else stream
+
+    def replace(source, target, *, src_dir_fd=None, dst_dir_fd=None):
+        if (target in (path.name, new.name) and src_dir_fd == dst_dir_fd
+                and dst_dir_fd is not None
+                and os.path.samestat(os.fstat(dst_dir_fd), directory)):
+            raise error
+        return real_replace(source, target, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
     with monkeypatch.context() as m:
-        m.setattr(config.pathlib.Path, failing, _write_fails)
-        with pytest.raises(OSError):
+        if failing == "write":
+            m.setattr(config, "_replace_file", replace_file)
+        else:
+            m.setattr(os, "replace", replace)
+        with pytest.raises(OSError) as exc:
             config.update_preset(path, "Rally", {"FF": 1}, raw, "Folder")
-        with pytest.raises(OSError):
+        assert exc.value is error
+        with pytest.raises(OSError) as exc:
             config.update_preset(new, "New", {"FF": 1}, config.NEW_PRESET, "Folder")
+        assert exc.value is error
     assert path.read_bytes() == raw and not new.exists() and _no_part_files()
     assert config.get_setting("preset_folders") is None
 
@@ -1745,56 +1944,66 @@ def test_rename_tells_a_change_of_the_preset_file_as_such(games, monkeypatch):
     assert e.value.preset_changed is True
 
 
-def test_rename_isnt_undone_with_a_part_file_left(games, monkeypatch):
-    """Writing games.json fails and leaves games.json.part (it wasn't
-    there): the new file is taken away again, but renaming isn't told as
-    undone; the .part file is told as left, and not removed here."""
+def test_rename_isnt_undone_with_a_part_file_left(games, monkeypatch, caplog):
     old, raw, new, before = _setup(games)
-    part = games.with_name("games.json.part")
-    _write_fails_for(monkeypatch, games, lambda: part.write_bytes(b"half"))
-    with pytest.raises(config.PresetRenameIncomplete) as e:
-        config.rename_preset(old, "Stage")
+    real_unlink = os.unlink
+
+    def deny_cleanup(name, *, dir_fd=None):
+        if dir_fd is not None and name.startswith(".understeer-write-"):
+            raise OSError(errno.EACCES, "cannot clean up")
+        return real_unlink(name, dir_fd=dir_fd)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", _disk_full)
+        m.setattr(os, "unlink", deny_cleanup)
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
     assert _incomplete(e, "removed", "unchanged", "kept")
-    assert e.value.part_left == part and not e.value.part_unsure
-    assert not e.value.undone and part.read_bytes() == b"half"
+    assert "No space left on device" in e.value.reason
+    assert "cannot clean up" in caplog.text
+    part = e.value.part_left
+    assert part.parent == games.parent and part.name.startswith(".understeer-write-")
+    assert json.loads(part.read_bytes())[0]["preset"] == new.name
+    assert not e.value.part_unsure and not e.value.undone
+    assert old.read_bytes() == raw
     after = _files()
-    assert after.pop("settings/games.json.part") == b"half" and after == before
+    assert after.pop(f"settings/{part.name}") == part.read_bytes()
+    assert after == before
 
 
-def test_rename_isnt_undone_with_a_part_file_there_before(games, monkeypatch):
-    """A games.json.part was there before writing games.json failed: not
-    known to be ours, nor as it was: not told as left by renaming, nor
-    as undone; it isn't removed here."""
-    old, raw, new, before = _setup(games)
+def test_rename_can_be_undone_with_an_unrelated_part_file(games, monkeypatch):
+    old, _, _, before = _setup(games)
     part = games.with_name("games.json.part")
     part.write_bytes(b"theirs")
-    _write_fails_for(monkeypatch, games)
-    with pytest.raises(config.PresetRenameIncomplete) as e:
-        config.rename_preset(old, "Stage")
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", _disk_full)
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
     assert _incomplete(e, "removed", "unchanged", "kept")
-    assert e.value.part_left is None and e.value.part_unsure
-    assert not e.value.undone and part.read_bytes() == b"theirs"
+    assert e.value.part_left is None and not e.value.part_unsure
+    assert e.value.undone and part.read_bytes() == b"theirs"
+    after = _files()
+    assert after.pop("settings/games.json.part") == b"theirs" and after == before
 
 
-def test_rename_tells_the_first_error_of_writing_games(games, monkeypatch):
-    """write_file() fails, then fails to clean up after it: the first
-    error is told as the cause, the second noted."""
-    old, raw, new, before = _setup(games)
-    real = config.write_file
+def test_rename_isnt_undone_if_games_temp_cant_be_identified(games, monkeypatch):
+    old, _, new, before = _setup(games)
 
-    def write_file(path, data):
-        if pathlib.Path(path) == games:
-            try:
-                raise OSError(28, "No space left on device")
-            except OSError:
-                raise OSError(13, "Permission denied")  # in the context of it
-        return real(path, data)
-    monkeypatch.setattr(config, "write_file", write_file)
-    with pytest.raises(config.PresetRenameIncomplete) as e:
-        config.rename_preset(old, "Stage")
-    assert "No space left" in e.value.reason
-    assert any("Permission denied" in n for n in e.value.notes)
-    assert old.read_bytes() == raw
+    def unknown(*_args):
+        raise OSError(errno.EACCES, "cannot identify the temporary file")
+
+    with monkeypatch.context() as m:
+        m.setattr(config, "_is_own_temp", unknown)
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
+    assert _incomplete(e, "removed", "unchanged", "kept")
+    assert "cannot identify" in e.value.reason
+    assert e.value.part_left is None and e.value.part_unsure and not e.value.undone
+    left, = games.parent.glob(".understeer-write-*.part")
+    assert json.loads(left.read_bytes())[0]["preset"] == new.name
+    after = _files()
+    assert after.pop(f"settings/{left.name}") == left.read_bytes()
+    assert after == before
 
 
 def _on_our_fd(m, name, action):

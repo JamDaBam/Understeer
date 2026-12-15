@@ -60,11 +60,17 @@ def test_round_trip(home, monkeypatch, tmp_path):
     config.set_setting("language", "de")
     config.save_slot_name("0EB7:0020", 1, "A")
 
-    counts = backup.export(tmp_path / "out.zip")
+    dest = tmp_path / "out.zip"
+    dest.write_bytes(b"old")
+    unrelated = tmp_path / "out.zip.part"
+    unrelated.write_bytes(b"keep")
+    counts = backup.export(dest)
     assert counts == {"presets": 1, "games": 1, "covers": 1}
+    assert unrelated.read_bytes() == b"keep"
+    assert list(tmp_path.glob("*.part")) == [unrelated]
 
     move_to(monkeypatch, tmp_path, "b")
-    found = backup.read(tmp_path / "out.zip")
+    found = backup.read(dest)
     assert backup.summary(found) == counts
     imported(found)
     assert config.list_presets() == [("Drift", config.CONFIG_DIR / "Drift.json")]
@@ -72,6 +78,37 @@ def test_round_trip(home, monkeypatch, tmp_path):
     assert config.game_cover_path(config.load_games()[0]).read_bytes() == b"png"
     assert config.get_setting("language") == "de"
     assert config.load_slot_names("0EB7:0020") == {1: "A"}
+
+
+@pytest.mark.parametrize("fail_write", [False, True])
+def test_export_finalization_failure_preserves_existing_archive(
+        home, monkeypatch, caplog, fail_write):
+    dest = home / "out.zip"
+    backup.export(dest)
+    old = dest.read_bytes()
+    unrelated = home / "out.zip.part"
+    unrelated.write_bytes(b"keep")
+    error = OSError(errno.ENOSPC, "cannot finish ZIP")
+    write_error = OSError(errno.EIO, "cannot write ZIP entry")
+
+    def fail(_zip):
+        raise error
+
+    def fail_entry(*_args, **_kwargs):
+        raise write_error
+
+    with monkeypatch.context() as m:
+        m.setattr(zipfile.ZipFile, "_write_end_record", fail)
+        if fail_write:
+            m.setattr(zipfile.ZipFile, "writestr", fail_entry)
+        with pytest.raises(OSError) as exc:
+            backup.export(dest)
+    assert exc.value is (write_error if fail_write else error)
+    if fail_write:
+        assert "cannot finish ZIP" in caplog.text
+    assert dest.read_bytes() == old and unrelated.read_bytes() == b"keep"
+    assert list(home.glob("*.part")) == [unrelated]
+    assert backup.summary(backup.read(dest)) == {"presets": 0, "games": 0, "covers": 0}
 
 
 def test_import_adds_to_what_is_there(home, monkeypatch, tmp_path):
