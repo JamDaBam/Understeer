@@ -6,6 +6,7 @@ Parts of it live in their own modules as mixins: the live input display
 import logging
 import os
 import pathlib
+import time
 import weakref
 from collections import namedtuple
 from types import MappingProxyType
@@ -15,12 +16,18 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from .. import (APP_ICON, APP_ID, capabilities, config, device_info, display,
                 games, releases, report)
 from .. import log as session_log
-from ..device import (GAMES_GROUP, OLD_UDEV_RULE_PATH, RIMS, TuningMode,
-                      can_write, describe_access, find_device_path,
+from ..device import (CHANGE_CONFIRMED, CHANGE_ELSEWHERE, CHANGE_NOT_WRITTEN,
+                      CHANGE_TIMED_OUT, CHANGE_WAITING, GAMES_GROUP, MAX_SLOTS,
+                      MODE_SETTLE_SECONDS, OLD_UDEV_RULE_PATH, OP_MODE,
+                      OP_SLOT, OP_VALUES, REFUSED_FOLDER, REFUSED_VALUE, RIMS,
+                      SLOT_READY, ModeChange, SlotChange, TuningGuard,
+                      TuningMode, TuningWriteResult, can_write, check_tuning,
+                      describe_access, expect_tuning, find_device_path,
                       find_rumble_path, input_permission_hint, join_group,
                       model_id, old_udev_rule, permission_hint, read_int,
-                      read_slot, slots_in_menu, steering_range, wheel_info,
-                      write_values, STANDARD_SLOTS)
+                      read_mode_strict, read_slot_strict, slots_in_menu,
+                      steering_range, tuning_identity, wheel_info,
+                      write_tuning, write_values, STANDARD_SLOTS)
 from .. import i18n
 from ..i18n import _
 from ..inputs import InputMonitor
@@ -30,7 +37,8 @@ from . import layout, toolkit_versions
 from .games_page import GamesPage
 from .live_input import LiveInputMixin
 from .preferences import LAYOUTS, PRESET_ON_DISPLAY, PreferencesMixin
-from .presets import PresetsMixin
+from .presets import (NO_EXPECTATION, NO_GUARD, OTHER_BATCH, PresetsMixin,
+                      failed_write_note, refusal_text)
 from .update_check import UpdateCheckMixin
 from .diagnostics_page import DiagnosticsPage
 from .report_dialog import ReportDialog
@@ -108,15 +116,51 @@ class Placed(namedtuple("Placed", "requested skipped shown queued left_out "
 
 
 # What _write_pending() wrote: facts only, every mapping a copy made then.
-# paths: {id: path written to}, in the order written; writes: {path: value}
-# as handed to write_values(); failed: the paths it returned, as returned;
-# failed_ids: the ids whose path is one of them, exactly; unmatched: paths
-# it returned that are none written to (never attributed to any setting);
-# ok: the ids whose write reported no failure, which is not that the value
-# was read back; readback: {id: value read afterwards or None} for every id
-# written, also ones pending before the values of a preset.
+# paths: {id: path of its file}, in the order handed on; writes: {path:
+# value} as handed on to write_tuning() under one permit; failed: the paths
+# of the ids not written, in that order; failed_ids: those ids: failed,
+# refused or not tried, none of them known to be written; unmatched: always
+# empty now (write_tuning() tells each result by its id); ok: the ids the
+# driver took (written), which is not that the value was read back nor any
+# confirmation by the wheelbase; readback: {id: value read afterwards or
+# None} for every id handed on, also ones pending before the values of a
+# preset: it never makes a failed one written. Kept apart: errors ((id,
+# error), the one write that failed: the batch ended there), refused ((id,
+# why), not tried: the permit didn't hold, see device.REFUSED_* and
+# presets.refusal_text()) and not_tried (ids after a failure or refusal).
 Written = namedtuple("Written", "paths writes failed failed_ids unmatched ok "
-                                "readback")
+                                "readback errors refused not_tried")
+
+
+class SwitchFollow:
+    """What the app knows of the slot or menu switch its TuningGuard holds
+    (TuningGuard.change), beyond the guard: kept by TunerApplication next
+    to the guard, never by a window, so a rebuilt window, the background
+    and a wheelbase plugged in again follow the same switch, and its end
+    is told and its release asked for once (TunerWindow._follow_switch()).
+    In this process only.
+
+    change: the switch the fields are for (follow()); told: its end was
+    told; tried: the state read (TunerWindow._switch_state()) release()
+    was last refused for, or not asked for (not valid): asked again only
+    once another one is read;
+    refusal: the reason last refused; settle: time.monotonic() until which
+    the switch of the tuning menu stays unusable (MODE_SETTLE_SECONDS,
+    nothing is read or written for it)."""
+    NOT_TRIED = object()        # tried before release() was asked at all
+
+    def __init__(self):
+        self.change = None
+        self.told = False
+        self.tried = self.NOT_TRIED
+        self.refusal = None
+        self.settle = 0.0
+
+    def follow(self, change):
+        """Make the fields those of change, as new if it is another one."""
+        if change is not self.change:
+            self.change, self.told = change, False
+            self.tried, self.refusal = self.NOT_TRIED, None
 
 
 class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
@@ -132,6 +176,19 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.device_path = find_device_path()
         self.rumble_path = find_rumble_path()
         self.writable = bool(self.device_path) and can_write(self.device_path)
+        # The app's one guard over tuning writes (TunerApplication) and what
+        # it knows of the switch the guard holds, never the window's own:
+        # without both nothing is written there
+        app = self.get_application()
+        guard = getattr(app, "tuning_guard", None)
+        follow = getattr(app, "tuning_switch", None)
+        shared = isinstance(guard, TuningGuard) and isinstance(follow, SwitchFollow)
+        self.tuning_guard = guard if shared else None
+        self.tuning_switch = follow if shared else None
+        # What the values pending are bound to (device.TuningExpectation,
+        # made when the first of them was changed): only while some are
+        # pending, see _bind_values()
+        self._values_expected = None
         self.wheel = {}          # see device.wheel_info()
         self.capabilities = None  # see capabilities.detect()
         # Text Understeer last wrote to the display, None if unknown
@@ -168,7 +225,6 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.standard_slot_names = {}   # ... in the Standard menu (0 Auto, 1 Custom)
         self.slot_count = SLOTS     # slots 1-5 of the Advanced menu
         self._slot_list = []        # slot numbers in the slot menu, 0 = Auto
-        self._mode_slots = {}       # mode (advanced) -> slot last used in it
         self._prefs_toast = None    # the message shown in the preferences
         self._filling_slot_names = False
 
@@ -311,6 +367,9 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         values = {a: r.get() for a, r in self.rows.items()}
         baselines = {a: r.baseline for a, r in self.rows.items()}
         pending = dict(self.pending)
+        # ... bound to what they were bound to: reading the wheelbase again
+        # below drops it (_cancel_pending()), it comes back with them only
+        expected = self._values_expected if pending else None
         active = (self.active_preset, self.active_values, self.preset_state,
                   dict(self.preset_adjusted))
         waiting = self._pending_preset      # the preset waiting for Apply
@@ -333,11 +392,15 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         for attr_id, row in self.rows.items():
             if baselines.get(attr_id) is not None and row.row.get_sensitive():
                 row.set_baseline(baselines[attr_id])
-        if pending and self.device_path and not self.writable:
+        if (pending and expected is not None and self.device_path
+                and not self.writable):
             for attr_id, value in pending.items():
                 if attr_id in self.rows:
                     self.rows[attr_id].set(value)
                     self.pending[attr_id] = self.rows[attr_id].get()
+            # Still bound to the wheelbase as it was when they were changed:
+            # writing them checks that again, nothing is bound anew
+            self._values_expected = expected if self.pending else None
             self._update_pending_bar()
         if active[0] is not None:
             self._set_active_preset(*active)
@@ -921,7 +984,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._apply_steering_range()
         self._show_wheel_info()
         self._update_banner()
-        self.slot_dropdown.set_sensitive(bool(self.device_path))
+        self._update_slot_switch()
         self.rumble_group.set_sensitive(bool(self.rumble_path))
         self._load_slot_names()
         self._load_from_device()
@@ -1003,14 +1066,28 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         """Select the slot the wheelbase reports in the slot menu.
 
         Returns the slot number, 0 for the Auto setup of the wheelbase, or
-        None if the slot can't be read.
+        None if the slot can't be read or isn't one (_read_slot()).
         """
-        slot = read_slot(self._attr_file("SLOT"))
-        if slot is None or not 0 <= slot <= MAX_SLOT:
+        slot = self._read_slot()
+        if slot is None:
             return None
         self.device_values["SLOT"] = slot
         self._update_slot_dropdown()
         return slot
+
+    def _read_slot(self):
+        """The slot the wheelbase is on, read now and strictly
+        (device.read_slot_strict()): 0 only for "auto", else 1 to MAX_SLOT;
+        None if the driver isn't ready (-1), it can't be read or holds
+        anything else (0 too): never taken for Auto."""
+        state, slot = read_slot_strict(self._attr_file("SLOT"), MAX_SLOT)
+        return slot if state == SLOT_READY else None
+
+    def _update_slot_switch(self):
+        """The slot menu can be used with a wheelbase and no switch held
+        by the guard (none without one)."""
+        self.slot_dropdown.set_sensitive(bool(self.device_path)
+                                         and not self._switch_held())
 
     def _on_slot_name_changed(self, n, text, standard=False):
         if self._filling_slot_names or self.model is None:
@@ -1192,6 +1269,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.device_path = find_device_path()
         self.rumble_path = find_rumble_path()
         self.writable = bool(self.device_path) and can_write(self.device_path)
+        self._observe_state()       # gone, come or another one: seen first
         if before is not None or self.device_path is not None:
             # Only called when there was none, or its folder is gone: seen
             # to go, come or change, also as the same path again. Before
@@ -1226,8 +1304,9 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         had_device = self.device_path is not None
         self._detect_device()
         if self.device_path:
-            if not self._apply_running_game_preset():
-                self._notify(_("Wheelbase connected"))
+            # Only read anew (_detect_device()): no preset is applied for a
+            # game already running, that happens only when a game starts
+            self._notify(_("Wheelbase connected"))
         elif had_device:
             self._notify(_("Wheelbase disconnected"))
         return True
@@ -1253,9 +1332,6 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             row.set_baseline(row.get())
         self.device_values["SLOT"] = self._show_device_slot()
         mode = self.tuning_mode
-        if (self.device_values["SLOT"] is not None and mode.advanced is not None
-                and not mode.switching):
-            self._mode_slots[mode.advanced] = self.device_values["SLOT"]
         log.info("Read from wheelbase (slot %s): %s",
                  self.device_values["SLOT"] or "auto"
                  if self.device_values["SLOT"] is not None else None,
@@ -1264,24 +1340,124 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         missing = [a for a, v in self.device_values.items() if v is None]
         if missing:
             log.info("Not supported by this wheelbase: %s", ", ".join(missing))
-        self._set_status(_("In sync with device"))
+        self._set_status(_("In sync with the driver"))
         self._follow_slot(fresh=True)       # every value read just now
         # Known for certain again only once read and followed, in a tuning
-        # menu known (or none) and not switching; nothing known before
-        # comes back by that (E9-b)
+        # menu known (or none) and no switch held by the guard (none
+        # without one); nothing known before comes back by that (E9-b)
         self._slot_unsure = not (self.device_values["SLOT"] is not None
                                  and (mode.path is None or mode.advanced is not None)
-                                 and not mode.switching)
+                                 and not self._switch_held())
         self._update_preset_indicator()
 
     # -----------------------------------------------------------------------
     # Writing
     # -----------------------------------------------------------------------
+    def _guard(self):
+        """The app's TuningGuard, None without it and its SwitchFollow
+        (nothing is written then)."""
+        guard = self.tuning_guard
+        return (guard if isinstance(guard, TuningGuard)
+                and isinstance(self.tuning_switch, SwitchFollow) else None)
+
+    def _observe_state(self):
+        """Let the app's guard see the state of the wheelbase as it is now
+        (TuningGuard.observe(), reading only): seen changed, everything
+        acted on before is refused from then on (REFUSED_GENERATION), also
+        once it is back as it was; seen unchanged, nothing. The guard and
+        what it saw are the app's, shared by every window. Nothing without
+        a guard (nothing is written then anyway)."""
+        guard = self._guard()
+        if guard is not None:
+            guard.observe(self.device_path)
+
+    def _switch_held(self):
+        """Whether the guard holds a slot or menu switch not let go; also
+        True without a guard: nothing is known for certain then."""
+        guard = self._guard()
+        return guard is None or guard.busy
+
+    def _expect_values(self):
+        """(TuningExpectation, None) for the wheelbase as it is now, or
+        (None, why not): to be called when the user acts, never right
+        before writing (device.expect_tuning())."""
+        guard = self._guard()
+        if guard is None:
+            return None, NO_GUARD
+        if not self.device_path:
+            return None, REFUSED_FOLDER
+        return expect_tuning(guard, self.device_path, self.slot_count)
+
+    def _capture_values(self):
+        """What an action the user starts now writes later is bound to (a
+        preset chosen, also in the tray, after a dialog; a game started):
+        (expected, None), or (None, why not); (None, None) without a
+        wheelbase. With values pending, the expectation they are bound to:
+        written together, they are bound to the same."""
+        if not self.device_path:
+            return None, None
+        if self.pending:
+            if self._values_expected is None:
+                return None, NO_EXPECTATION
+            return self._values_expected, None
+        return self._expect_values()
+
+    def _bind_values(self, attrs, expected=None):
+        """Before values of attrs (ids) are queued: None if they may be,
+        else why not. Without values pending they are bound to expected
+        (made when the user acted) or else to the wheelbase as it is now;
+        with values pending only to what those are bound to (expected must
+        be that, if given): never mixed with values of another state. Each
+        time it is checked as for writing (device.check_tuning(); the
+        permit is dropped): nothing is queued while writing is refused,
+        e.g. while a failed write may linger (REFUSED_LOCKED)."""
+        guard = self._guard()
+        if guard is None:
+            return NO_GUARD
+        if self.pending:
+            batch = self._values_expected
+            if batch is None:
+                return NO_EXPECTATION
+            if expected is not None and expected is not batch:
+                return OTHER_BATCH
+            expected = batch
+        elif expected is None:
+            expected, why = self._expect_values()
+            if why:
+                return why
+        attrs = frozenset(a for a in attrs if a in self.rows)
+        if attrs:
+            _permit, why = check_tuning(guard, expected, OP_VALUES, attrs)
+            if why:
+                return why
+        if not self.pending:
+            self._values_expected = expected
+        return None
+
+    def _values_refused(self, why, ids=()):
+        """Values not queued for why: the tiles of ids not pending show
+        what the wheelbase is known to have again, and it is told."""
+        for attr_id in ids:
+            row = self.rows.get(attr_id)
+            value = self.device_values.get(attr_id)
+            if row is not None and value is not None and attr_id not in self.pending:
+                row.set(value)
+        log.warning("Shown to the user: not queued (%s): %s", why,
+                    ", ".join(ids) or "-")
+        self._set_status(_("Not written"))
+        self._notify(refusal_text(why))
+        self._update_preset_indicator()
+
     def _on_setting_changed(self, row):
         self._update_preset_indicator()
         if not self.device_path or not row.row.get_sensitive():
             return
-        self._queue(row.setting["id"], row.get())
+        attr_id = row.setting["id"]
+        why = self._bind_values({attr_id})
+        if why:
+            self._values_refused(why, (attr_id,))
+            return
+        self._queue(attr_id, row.get())
         if self.writable:
             self._set_status(_("Writing…"))
             if self._live_timer:
@@ -1306,37 +1482,62 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._flush_pending()
         return GLib.SOURCE_REMOVE
 
+    def _write_values(self, expected, values):
+        """Write values {id: value} under one permit for expected, in
+        order, each once, and return the TuningWriteResult: the first
+        failure or refusal ends it, nothing is tried again. Refused as a
+        whole without the app's guard or an expectation, or if the
+        wheelbase isn't as expected any more (device.check_tuning())."""
+        guard = self._guard()
+        why = (NO_GUARD if guard is None
+               else NO_EXPECTATION if expected is None else None)
+        if why is None:
+            try:
+                values = {a: int(v) for a, v in values.items()}
+            except (TypeError, ValueError):
+                why = REFUSED_VALUE
+        if why is None:
+            permit, why = check_tuning(guard, expected, OP_VALUES, values)
+        if why:
+            log.warning("Not written (%s): %s", why, ", ".join(values))
+            return TuningWriteResult(refused=tuple((a, why) for a in values))
+        return write_tuning(permit, values)
+
     def _write_pending(self):
-        """Write the pending changes in one go and read them back into
-        device_values; returns what was written (Written), None if nothing
-        was pending. Tells nothing: that is left to the caller."""
+        """Write the pending changes in one go, under the expectation they
+        are bound to, and read them back into device_values; returns what
+        was written (Written), None if nothing was pending. Tells nothing:
+        that is left to the caller. Pending and their expectation are gone
+        afterwards, whatever came of it: nothing is resumed."""
         if not self.pending:
             return None
         written = list(self.pending)
         paths = {a: self._attr_file(a) for a in self.pending}
-        writes = {paths[a]: v for a, v in self.pending.items()}
+        values = dict(self.pending)
+        writes = {paths[a]: v for a, v in values.items()}
+        expected, self._values_expected = self._values_expected, None
         self.pending = {}
         handed = dict(writes)
-        failed = write_values(writes)
+        result = self._write_values(expected, values)
         # What the device holds now; it may round, e.g. vibration to tens.
+        # It never makes a write that failed or wasn't tried a written one.
         readback = {}
         for attr_id in written:
             readback[attr_id] = self.device_values[attr_id] = \
                 self._read_value(attr_id)
-        # By the exact path: a path elsewhere ending in the same name is
-        # none of these settings.
-        ids = {p: a for a, p in paths.items()}
-        failed_paths = set(failed)
+        ok = tuple(a for a in written if a in result.written)
+        not_written = tuple(a for a in written if a not in ok)
         return Written(
             paths=MappingProxyType(paths), writes=MappingProxyType(handed),
-            failed=tuple(failed),
-            failed_ids=tuple(a for a in written if paths[a] in failed_paths),
-            unmatched=tuple(p for p in failed if p not in ids),
-            ok=tuple(a for a in written if paths[a] not in failed_paths),
-            readback=MappingProxyType(readback))
+            failed=tuple(paths[a] for a in not_written),
+            failed_ids=not_written, unmatched=(), ok=ok,
+            readback=MappingProxyType(readback),
+            errors=tuple(result.failed), refused=tuple(result.refused),
+            not_tried=tuple(result.not_tried))
 
-    def _flush_pending(self, preset=False):
+    def _flush_pending(self, preset=False, written=None):
         """Write the pending changes; returns the names that failed.
+        written: a list the Written of it is put into, if any was pending.
 
         preset: Apply chosen by the user. If what is written is still the
         preset waiting for it as placed, what became of that preset is told
@@ -1348,6 +1549,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         result = self._write_pending()
         if result is None:
             return []
+        if written is not None:
+            written.append(result)
         if result.unmatched:
             # What of it was written can't be told for certain (E9-b)
             self._drop_slot_confirmed("written with results not certain")
@@ -1358,18 +1561,64 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             return [os.path.basename(p) for p in failed]
         if failed:
             return self._report_written(result)
-        self._set_status(_("In sync with device"))
+        # Taken by the driver and read back from it: no word of the
+        # wheelbase's firmware, which nothing here can ask. A value not read
+        # back, or read back otherwise (shown as read), is named
+        unread = [a for a in result.ok if result.readback.get(a) is None]
+        otherwise = [a for a in result.ok if a not in unread
+                     and result.readback.get(a) != result.writes.get(result.paths[a])]
+        parts = []
+        if otherwise:
+            parts.append(_("Written, read back otherwise: {names}").format(
+                names=", ".join(otherwise)))
+        if unread:
+            parts.append(_("Written, not read back: {names}").format(
+                names=", ".join(unread)))
+        self._set_status("; ".join(parts) or _("In sync with the driver"))
         return []
 
     def _report_written(self, result, message=None):
-        """Tell the failed writes of result (Written): in the status line
+        """Tell the writes of result (Written) not done: in the status line
         and in a message offering a report; message: its text instead of
-        the usual one. Returns the names that failed."""
+        the usual one. Refused without a write failing: why (the first
+        reason) is told instead, also after message. Else, without
+        message: what was written before (it stays written, nothing is
+        taken back), what failed and what wasn't tried after it. A write
+        that failed holds value writes back (H1): that is told with it.
+        Returns the names not written."""
         names = ", ".join(os.path.basename(p) for p in result.failed)
+        done = ", ".join(result.ok)
+        if result.refused and not result.errors:
+            why = result.refused[0][1]
+            self._set_status(_("Not written: {names}").format(names=names))
+            log.warning("Shown to the user: not written (%s): %s; written "
+                        "before: %s", why, names, done or "none")
+            text = refusal_text(why)
+            if message:
+                text = f"{message} {text}"
+            elif done:
+                written = _("Written: {names}.").format(names=done)
+                text = f"{written} {text}"
+            self._notify_report(text)
+            return [os.path.basename(p) for p in result.failed]
         self._set_status(_("Write failed: {names}").format(names=names))
-        log.warning("Shown to the user: could not write %s", names)
-        self._notify_report(
-            message or _("Could not write: {names}").format(names=names))
+        log.warning("Shown to the user: could not write %s (failed: %s; not "
+                    "tried after it: %s; written before: %s)", names,
+                    ", ".join(f"{a} {e}" for a, e in result.errors) or "-",
+                    ", ".join(result.not_tried) or "-", done or "none")
+        if not message:
+            parts = []
+            if done:
+                parts.append(_("Written: {names}.").format(names=done))
+            failed = ", ".join(a for a, _error in result.errors) or names
+            parts.append(_("Could not write: {names}.").format(names=failed))
+            if result.not_tried:
+                parts.append(_("Not tried after that: {names}.").format(
+                    names=", ".join(result.not_tried)))
+            message = " ".join(parts)
+        if result.errors:
+            message = f"{message} {failed_write_note()}"
+        self._notify_report(message)
         return [os.path.basename(p) for p in result.failed]
 
     def _notify_report(self, message):
@@ -1382,6 +1631,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             GLib.source_remove(self._live_timer)
             self._live_timer = 0
         self.pending = {}
+        self._values_expected = None    # gone with them, never resumed
         self._update_pending_bar()
 
     def _update_pending_bar(self):
@@ -1392,7 +1642,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if waiting:
             self._set_status(_("Changes not applied yet"))
         elif self.device_path and not self._live_timer:
-            self._set_status(_("In sync with device"))
+            self._set_status(_("In sync with the driver"))
         if not self.pending:
             # Written, discarded, read again or taken back by hand: a preset
             # that waited for Apply doesn't wait any more
@@ -1437,8 +1687,17 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
 
     def _apply_values(self, values, message=None, pending_message=None):
         """Set several settings at once and write them in one go. Returns
-        what happened: "written", "pending" (to apply by hand), "failed"
-        or "no device", and the names of the settings that failed."""
+        what happened: "written", "pending" (to apply by hand), "failed",
+        "refused" (nothing shown, queued or written: told why) or "no
+        device", and the names of the settings that failed or were
+        refused. Called when the user acts (Undo, sim defaults): bound to
+        the wheelbase as it is now, or to what values pending are bound
+        to (_bind_values())."""
+        if self.device_path:
+            why = self._bind_values(values)
+            if why:
+                self._values_refused(why)
+                return "refused", list(values)
         self._place_values(values)
         outcome, failed = "written", []
         if not self.device_path:
@@ -1554,21 +1813,27 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         tuning menu moves the matching control. Values the app wrote itself
         are already in device_values, so they don't count as changes.
         """
+        # First of all: a state seen changed (slot, menu, gone, another
+        # wheelbase, not readable) makes everything acted on before stale,
+        # before anything else follows it
+        self._observe_state()
         if self._check_plugged():
             return GLib.SOURCE_CONTINUE
         self._caps_tick = (getattr(self, "_caps_tick", 0) + 1) % CAPS_TICKS
         if not self._caps_tick:
             self._check_capabilities()
+        if self._follow_switch():
+            # A switch held: only it is followed, by reading (also without
+            # a wheelbase, e.g. one plugged in again under another name)
+            return GLib.SOURCE_CONTINUE
         if not self.device_path:
             return GLib.SOURCE_CONTINUE
         self._check_wheel()
         if self._check_tuning_mode():
-            # The values were read again, or are once the slot is back;
-            # until then the old slot is no change made on the wheelbase.
-            return GLib.SOURCE_CONTINUE
+            return GLib.SOURCE_CONTINUE     # the values were read again
         if self._live_timer:
             return GLib.SOURCE_CONTINUE
-        slot = read_slot(self._attr_file("SLOT"))
+        slot = self._read_slot()
         if slot is not None and slot != self.device_values.get("SLOT"):
             discarded = bool(self.pending)
             log.info("Slot changed on the wheelbase: %s -> %s%s",
@@ -1716,35 +1981,59 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         known = self.tuning_mode.advanced is not None
         self.mode_row.set_visible(known)
         self.standard_names_group.set_visible(known)
+        # Not while a switch is held, nor for MODE_SETTLE_SECONDS after the
+        # menu was seen switched: the wheelbase ignores a request then
+        follow = self.tuning_switch
+        settling = (isinstance(follow, SwitchFollow)
+                    and time.monotonic() < follow.settle)
         self.mode_row.set_sensitive(known and feature.writable
-                                    and not self.tuning_mode.busy)
+                                    and not self._switch_held() and not settling)
         self._show_tuning_mode()
         self._update_slot_dropdown()        # the slots of the mode
+        self._update_slot_switch()
+
+    def _mode_switching(self):
+        """Whether a switch of the tuning menu is written and not read
+        back yet (ModeChange held by the guard, not done)."""
+        guard = self._guard()
+        change = guard.change if guard is not None else None
+        return isinstance(change, ModeChange) and not change.done
 
     def _show_tuning_mode(self):
         """Show the mode the wheelbase is in, unless it is just switching."""
         mode = self.tuning_mode
-        if mode.advanced is not None and not mode.switching:
+        if mode.advanced is not None and not self._mode_switching():
             with self.mode_switch.handler_block(self._mode_handler):
                 self.mode_switch.set_active(mode.advanced)
                 self.mode_switch.set_state(mode.advanced)
 
     def _on_mode_chosen(self, advanced):
-        """Switched in the app. Only the mode is written: other changes
-        are neither written along nor kept over the values of the new mode.
-        Returns True: the switch shows the mode as reached only once the
-        wheelbase has switched, and can't be used until then."""
+        """Switched in the app: bound to the wheelbase as it is now, the
+        menu is written once (ModeChange), then only read back for
+        MODE_CONFIRM_SECONDS; never asked again, no slot chosen after it.
+        Changes pending are written first, bound to what they were bound
+        to; if not all of them are written and read back, the menu isn't
+        switched. Returns True: the switch shows the mode as reached only
+        once it is read back, and can't be used until the guard lets the
+        switch go."""
         if not self.tuning_mode.path or advanced == self.tuning_mode.advanced:
             return False
-        self.flush_live()
-        self._drop_pending_preset("the tuning menu is switched")
-        self._drop_slot_confirmed("the tuning menu is switched", every=True)
+        advanced = bool(advanced)
+        expected, why = self._expect_values()       # when chosen, never later
+        if why is None and not self._flush_before_switch():
+            self._show_tuning_mode()        # back to the mode that is active
+            return True
+        permit = None
+        if why is None:
+            permit, why = check_tuning(self._guard(), expected, OP_MODE,
+                                       {"advanced_mode"}, target=advanced)
+        if why:
+            self._switch_refused(why)
+            self._show_tuning_mode()
+            return True
+        self._begin_switch("the tuning menu is switched")
         log.info("Switching the tuning menu to %s", self._mode_text(advanced))
-        if self.tuning_mode.switch(advanced):
-            self._set_status(_("Writing…"))
-            self.mode_row.set_sensitive(False)
-        else:
-            self._mode_not_switched()
+        self._switch_started(ModeChange.start(permit))
         return True
 
     def _mode_not_switched(self):
@@ -1756,38 +2045,241 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._update_pending_bar()      # ... and to the status before
 
     def _check_tuning_mode(self):
-        """Follow the mode: a switch asked for here that the wheelbase made
-        or didn't make, and one made on the wheelbase itself. The values
-        of the new mode are read again, as after switching the slot.
+        """Follow a mode changed on the wheelbase itself (one switched here
+        is followed by _follow_switch()): the values of the new mode are
+        read again, as after switching the slot; no slot is chosen.
         Returns True if the mode changed."""
         event = self.tuning_mode.poll()
         if event is None:
             if self.mode_row.get_visible() and not self.mode_row.get_sensitive():
                 self._update_mode_switch()      # ready for the next switch?
             return False
-        # Switched, not switched or changed on the wheelbase: a preset
-        # waiting for Apply was placed for the menu before, whatever is back
+        self._observe_state()       # stale from now on, whatever comes back
+        # A preset waiting for Apply was placed for the menu before
         self._drop_pending_preset("the tuning menu changed")
         self._drop_slot_confirmed("the tuning menu changed", every=True)
+        # Values pending were bound to the menu before: dropped with what
+        # they are bound to, never written into the new one
+        if self.pending:
+            log.info("Tuning menu changed: %d unapplied changes discarded",
+                     len(self.pending))
+        self._cancel_pending()
         mode = self.tuning_mode
-        if event == mode.FAILED:
-            self._mode_not_switched()
-            self._update_mode_switch()
-            return False
-        log.info("Tuning menu %s: %s", "switched" if event == mode.SWITCHED
-                 else "changed on the wheelbase", self._mode_text(mode.advanced))
+        log.info("Tuning menu changed on the wheelbase: %s",
+                 self._mode_text(mode.advanced))
+        if isinstance(self.tuning_switch, SwitchFollow):
+            self.tuning_switch.settle = time.monotonic() + MODE_SETTLE_SECONDS
         self._show_tuning_mode()
-        if self._restore_slot():
-            pass                    # the values follow once the slot is back
-        elif self.pending:          # not over changes waiting for Apply
-            self._update_pending_bar()
-        else:
-            self._load_from_device()
+        self._load_from_device()
         self._update_mode_switch()
-        if event == mode.CHANGED:
-            self._notify(_("Tuning menu changed on the wheelbase: {mode}").format(
-                mode=_("Advanced") if mode.advanced else _("Standard")))
+        text = _("Tuning menu changed on the wheelbase: {mode}").format(
+            mode=_("Advanced") if mode.advanced else _("Standard"))
+        if mode.advanced and self.device_values.get("SLOT") == 0:
+            # Nothing is switched for it: the user chooses on the wheelbase
+            text += ". " + _("In Advanced, Auto is no tuning slot to change: "
+                             "choose a manual tuning slot on the wheelbase to "
+                             "change settings.")
+        self._notify(text)
         return True
+
+    # -----------------------------------------------------------------------
+    # Switching the slot or the tuning menu (device.SlotChange, ModeChange)
+    # -----------------------------------------------------------------------
+    def _flush_before_switch(self):
+        """Before a switch: the changes pending (a live one still waiting
+        too) are written now, bound to what they were bound to. True if
+        none was pending, or each was written and read back as written;
+        else False: the switch is not made (and not made later either),
+        what became of the changes is told."""
+        if self._live_timer:
+            GLib.source_remove(self._live_timer)
+            self._live_timer = 0
+        if not self.pending:
+            return True
+        done = []
+        self._flush_pending(written=done)
+        if not done:
+            return True
+        result = done[0]
+        unread = [a for a in result.ok
+                  if result.readback.get(a) != result.writes.get(result.paths[a])]
+        if not result.failed_ids and not unread:
+            return True
+        log.warning("Not switched: changes before not all written (%s) or "
+                    "read back as written (%s)", ", ".join(result.failed_ids)
+                    or "-", ", ".join(unread) or "-")
+        if not result.failed_ids:       # a failure was told already
+            self._notify(_("Not switched: the changes made before weren't all "
+                           "read back as written. Switch again if you still "
+                           "want to."))
+        return False
+
+    def _switch_refused(self, why, slot=None):
+        """A switch not written for why (device.REFUSED_*): told."""
+        log.warning("Shown to the user: not switched (%s)", why)
+        if why == REFUSED_VALUE and slot is not None:
+            text = _("The driver can only switch to slots 1–{n}. Choose this "
+                     "slot on the wheelbase.").format(n=min(SLOTS, MAX_SLOTS))
+        else:
+            text = refusal_text(why)
+        self._notify(text)
+
+    def _begin_switch(self, why):
+        """Right before a switch is written: nothing known before holds
+        for what follows it. No changes are pending (_flush_before_switch()),
+        their expectation is gone; a preset waiting for Apply and the
+        presets known as confirmed in slots are dropped."""
+        self._cancel_pending()
+        self._drop_pending_preset(why)
+        self._drop_slot_confirmed(why, every=True)
+
+    def _switch_started(self, change, slot=None):
+        """After SlotChange/ModeChange.start(): held by the guard if it was
+        written or its write failed (it may have switched all the same),
+        followed then by _follow_switch(); else refused, told why."""
+        guard = self._guard()
+        held = guard is not None and guard.change is change
+        if held:
+            self.tuning_switch.follow(change)
+        if change.state == CHANGE_WAITING:
+            self._set_status(_("Switching: waiting for the wheelbase…"))
+        elif held:                      # failed: may have switched anyway
+            self.tuning_switch.told = True
+            log.warning("Switch failed: %s", change.result.failed)
+            self._slot_write_failed()
+            if isinstance(change, ModeChange):
+                self._mode_not_switched()
+            else:
+                self._notify_report(_("Could not switch slot"))
+        elif change.result.refused:
+            self._switch_refused(change.result.refused[0][1], slot)
+        else:
+            log.warning("Switch failed: %s", change.result.failed)
+            if isinstance(change, ModeChange):
+                self._mode_not_switched()
+            else:
+                self._notify_report(_("Could not switch slot"))
+        self._update_mode_switch()
+        self._update_slot_dropdown()    # the slot read until it is let go
+
+    def _switch_state(self):
+        """What release() of a switch depends on, read now and strictly:
+        the tuning folder, its identity, slot and tuning menu."""
+        path = self.device_path
+        if not path:
+            return None
+        return (path, tuning_identity(path),
+                read_slot_strict(self._attr_file("SLOT"), MAX_SLOTS),
+                read_mode_strict(self._attr_file("advanced_mode")))
+
+    def _follow_switch(self):
+        """Follow the switch the guard holds, reading only: read back
+        until it ended (told once), then, each time another state is read,
+        read the wheelbase anew in full and only then ask the guard to let
+        it go (release(), with the folder found now); a state without
+        folder or identity, or with its slot or tuning menu not read as
+        valid, is neither read anew nor asked for. Refused, it stays
+        held: nothing is written meanwhile, nothing let go by time, nothing
+        done before is resumed. Returns True while it is held (also in the
+        tick it is let go): nothing else is followed then."""
+        guard = self._guard()
+        if guard is None or not guard.busy:
+            return False
+        change, follow = guard.change, self.tuning_switch
+        follow.follow(change)
+        if not change.done:
+            change.poll()
+            if not change.done:
+                return True
+        if not follow.told:
+            follow.told = True
+            self._switch_ended(change)
+        state = self._switch_state()
+        if state == follow.tried:
+            return True         # nothing new read: not read anew each tick
+        follow.tried = state
+        if (state is None or state[1] is None or state[2][0] != SLOT_READY
+                or state[3][0] != SLOT_READY):
+            # No folder or identity, or its slot or tuning menu not read as
+            # valid: no new state known for certain. Nothing read anew (no
+            # Undo base taken over), release() not asked: it stays held, the
+            # slot not known; another state read later is followed as usual
+            log.info("Switch still held: the tuning folder, slot or tuning "
+                     "menu can't be read as valid")
+            self._slot_unsure = True
+            self._set_status(_("Switch held: choose a tuning slot or tuning "
+                               "menu on the wheelbase"))
+            self._update_mode_switch()
+            return True
+        self._read_after_switch()
+        why = guard.release(change, folder=self.device_path)
+        if why:
+            log.info("Switch still held: %s", why)
+            if follow.refusal is None and change.state in (CHANGE_CONFIRMED,
+                                                           CHANGE_ELSEWHERE):
+                self._notify(refusal_text(why))
+            follow.refusal = why
+            self._set_status(
+                _("Switch held: release not possible yet")
+                if change.state in (CHANGE_CONFIRMED, CHANGE_ELSEWHERE)
+                else _("Switch held: choose a tuning slot or tuning menu on "
+                       "the wheelbase"))
+            self._update_mode_switch()
+            return True
+        log.info("Switch let go: slot %s, tuning menu %s",
+                 self.device_values.get("SLOT"),
+                 self._mode_text(self.tuning_mode.advanced))
+        if isinstance(change, ModeChange):
+            follow.settle = time.monotonic() + MODE_SETTLE_SECONDS
+        mode = self.tuning_mode
+        # Read just now, before it was let go: known for certain from now
+        self._slot_unsure = not (self.device_values.get("SLOT") is not None
+                                 and (mode.path is None or mode.advanced is not None))
+        self._update_mode_switch()
+        self._update_preset_indicator()
+        return True
+
+    def _read_after_switch(self):
+        """The wheelbase read anew in full after a switch ended, before it
+        is let go: its tuning menu, slot and values; nothing pending,
+        expected or confirmed from before stays."""
+        self._cancel_pending()
+        self._drop_pending_preset("a switch ended")
+        if self.device_path:
+            self.tuning_mode.poll()     # the menu read anew: no change told
+        self._show_tuning_mode()
+        self._load_from_device()
+        self._update_mode_switch()
+
+    def _switch_ended(self, change):
+        """Tell once how a switch held by the guard ended."""
+        what = "tuning menu" if isinstance(change, ModeChange) else "slot"
+        target = change.permit.target
+        log.info("Switch of the %s to %s: %s", what, target, change.state)
+        if change.state in (CHANGE_CONFIRMED, CHANGE_NOT_WRITTEN):
+            return                      # read back as asked, or told already
+        if change.state == CHANGE_ELSEWHERE:
+            self._notify(_("The wheelbase shows another tuning slot or tuning "
+                           "menu than the one chosen: the switch wasn't seen "
+                           "as chosen. Choose again if you still want it."))
+            return
+        self._slot_write_failed()       # not read back: not known for certain
+        if (not self.device_path or os.path.realpath(self.device_path)
+                != change.permit.expectation.folder):
+            return                      # gone or replaced: told as such
+        if change.state == CHANGE_TIMED_OUT:
+            # No word that the time running out made anything safe
+            self._notify_report(_(
+                "The switch wasn't read back as chosen in time. It stays held: "
+                "no tuning settings are written until the wheelbase shows "
+                "another tuning slot or tuning menu (choose one on the "
+                "wheelbase) or is connected again."))
+            return
+        self._notify_report(_(
+            "The switch couldn't be followed: the tuning slot or tuning menu "
+            "of the wheelbase can't be read or isn't valid. It stays held: no "
+            "tuning settings are written until the wheelbase shows a valid "
+            "tuning slot and tuning menu, or is connected again."))
 
     # -----------------------------------------------------------------------
     # Text on the display of the steering wheel
@@ -1907,34 +2399,15 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         }.get(result, _("Could not write to the display")))
         self._check_capabilities()      # e.g. unplugged meanwhile
 
-    def _restore_slot(self):
-        """After switching the mode, here or on the wheelbase, go to the
-        slot last used in the new mode, or else stay on the slot from
-        before if the new mode has it: a CSL DD goes to its Auto setup
-        when switched to Standard. Returns True if a slot is being
-        selected."""
-        advanced = self.tuning_mode.advanced
-        offered = (STANDARD_SLOTS if advanced is False
-                   else range(0, SLOTS + 1))       # what the driver can select
-        before = self.device_values.get("SLOT")    # read before the switch
-        target = self._mode_slots.get(advanced)
-        if target not in offered:
-            target = before
-        if target not in offered or self.pending:
-            return False
-        if read_slot(self._attr_file("SLOT")) == target:
-            return False
-        log.info("Back to slot %s after switching the tuning menu",
-                 target or "auto")
-        if write_values({self._attr_file("SLOT"): target or "auto"}):
-            log.warning("Could not go back to slot %s", target or "auto")
-            self._slot_write_failed()
-            return False
-        self.device_values["SLOT"] = target     # not a change made on the wheel
-        GLib.timeout_add(150, lambda: self._load_from_device() and False)
-        return True
-
     def _on_slot_selected(self):
+        """Chosen in the slot menu: bound to the wheelbase as it is now,
+        the slot is written once (SlotChange: "auto" or its number, only
+        one the tuning menu offers), then only read back for
+        SLOT_CONFIRM_SECONDS; the slot shown stays the one read until the
+        guard lets the switch go, nothing goes back by itself. Changes
+        pending are written first, bound to what they were bound to; if
+        not all of them are written and read back, the slot isn't
+        switched, now or later."""
         if not self.device_path:
             return
         index = self.slot_dropdown.get_selected()
@@ -1943,19 +2416,21 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         slot = self._slot_list[index]
         if slot == self.device_values.get("SLOT"):
             return
-        self._flush_pending()
-        log.info("Switching to slot %s", slot or "auto")
-        if write_values({self._attr_file("SLOT"): slot or "auto"}):
-            self._slot_write_failed()       # it may have switched all the same
-            self._notify(
-                _("The driver can only switch to slots 1–{n}. Choose this "
-                  "slot on the wheelbase.").format(n=SLOTS)
-                if slot > SLOTS else _("Could not switch slot"))
+        expected, why = self._expect_values()       # when chosen, never later
+        if why is None and not self._flush_before_switch():
             self._update_slot_dropdown()    # back to the slot that is active
             return
-        self.device_values["SLOT"] = slot   # not a change made on the wheel
-        # Switching loads the slot's stored values into all attributes.
-        GLib.timeout_add(150, lambda: self._load_from_device() and False)
+        permit = None
+        if why is None:
+            permit, why = check_tuning(self._guard(), expected, OP_SLOT,
+                                       {"SLOT"}, target=slot)
+        if why:
+            self._switch_refused(why, slot)
+            self._update_slot_dropdown()
+            return
+        self._begin_switch("the slot is switched")
+        log.info("Switching to slot %s", slot or "auto")
+        self._switch_started(SlotChange.start(permit), slot)
 
     def _send_rumble(self):
         if not self.rumble_path:
@@ -2001,39 +2476,11 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                 log.warning("Preset %s of %s no longer exists", game["preset"],
                             game["name"])
             if game["auto"] and path is not None:
-                self._apply_preset(path, game=game["name"])
+                # Bound to the wheelbase as the start is seen; refused, it
+                # is told and never tried again for this start
+                self._apply_preset(path, game=game["name"],
+                                   bound=self._capture_values())
         return GLib.SOURCE_CONTINUE
-
-    # -----------------------------------------------------------------------
-    # Reset
-    # -----------------------------------------------------------------------
-    def _confirm_reset(self):
-        if not self.device_path:
-            return
-        dialog = Adw.AlertDialog(
-            heading=_("Reset All Tuning Slots?"),
-            body=_("All tuning slots stored on the wheelbase will be "
-                   "cleared. This cannot be undone."))
-        dialog.add_response("cancel", _("Cancel"))
-        dialog.add_response("reset", _("Reset"))
-        dialog.set_response_appearance("reset",
-                                       Adw.ResponseAppearance.DESTRUCTIVE)
-
-        dialog.connect("response", lambda d, r: r == "reset" and self._reset_slots())
-        dialog.present(self)
-
-    def _reset_slots(self):
-        path = self._attr_file("RESET")
-        if not os.path.exists(path):
-            self._error(_("Not Available"),
-                        _("This wheelbase does not support resetting."))
-            return
-        # Every slot of it set back: none known as confirmed (E9-b)
-        self._drop_slot_confirmed("the tuning slots are reset", every=True)
-        if write_values({path: 1}):
-            self._notify(_("Could not reset the tuning slots"))
-        else:
-            GLib.timeout_add(300, lambda: self._load_from_device() and False)
 
     def _error(self, heading, body):
         log.error("%s: %s", heading, body)

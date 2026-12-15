@@ -4,7 +4,8 @@ import sys
 
 from . import (APP_ICON, APP_ID, DATA_DIR, background, config, games, i18n, log,
                releases, trash, updates)
-from .ui.window import TunerWindow  # also selects the GTK version
+from .device import TuningGuard
+from .ui.window import SwitchFollow, TunerWindow  # also selects the GTK version
 from .i18n import _
 from .ui import theme, toolkit_versions
 from .ui.tray import Tray
@@ -24,13 +25,22 @@ class TunerApplication(Adw.Application):
         # Which games run; kept here so a rebuilt window doesn't apply
         # their presets again.
         self.game_watch = games.StartWatch()
+        # The one guard over writes to the tuning folder (device.TuningGuard),
+        # shared by every window: what it holds (a failed value write, a
+        # switch not settled) outlasts a rebuilt window and running in the
+        # background. In this process only: gone when Understeer ends.
+        self.tuning_guard = TuningGuard()
+        # ... and what is known of the slot or menu switch it holds, with
+        # it: followed and let go once, whatever window there is
+        self.tuning_switch = SwitchFollow()
         # Before this start saves anything: was Understeer used here before?
         # Then a first start of a new version counts as an update.
         self.used_before = releases.was_used(config.CONFIG_DIR)
         self.start_hidden = False   # --background: no window, only the tray
         self.tray = Tray(APP_ICON, self._tray_texts, self._tray_open,
                          self.quit_all, presets=self._tray_presets,
-                         apply_preset=self._tray_apply_preset)
+                         apply_preset=self._tray_apply_preset,
+                         bind_preset=self._tray_bind_preset)
         self.add_main_option(
             "background", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
             "Start without a window, in the background (used at login)", None)
@@ -125,10 +135,17 @@ class TunerApplication(Adw.Application):
                 entries.append((folder, presets))
         return entries
 
-    def _tray_apply_preset(self, key):
+    def _tray_bind_preset(self):
+        """At a click in the tray menu itself: what applying the preset is
+        bound to (TunerWindow.bind_from_tray()), None without a window."""
+        win = self._main_window()
+        return win.bind_from_tray() if win is not None else None
+
+    def _tray_apply_preset(self, key, bound=None):
+        """bound: as _tray_bind_preset() gave it at the click, unchanged."""
         win = self._main_window()
         if win is not None:
-            win.apply_from_tray(pathlib.Path(key))
+            win.apply_from_tray(pathlib.Path(key), bound)
 
     def quit_all(self, restart=None):
         """Quit for real, also when running in the background; first

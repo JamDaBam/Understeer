@@ -90,8 +90,8 @@ class LiveInputMixin:
 
     def _input_problem(self):
         if self.inputs.denied:
-            return _("No read access to the input device. Set up permissions "
-                     "in the preferences.")
+            return _("No read access to the input device. The Permissions "
+                     "row in the preferences tells what is missing.")
         return _("No Fanatec input device found.")
 
     def _rebuild_axes_list(self):

@@ -156,13 +156,16 @@ class Tray:
     FIRST_PRESET = 100
 
     def __init__(self, icon_path, texts, activate, quit, presets=None,
-                 apply_preset=None, connection=None):
+                 apply_preset=None, connection=None, bind_preset=None):
         self.icon_path = icon_path
         self.texts = texts
         self.on_activate = activate
         self.on_quit = quit
         self.presets = presets or (lambda: [])
         self.on_apply_preset = apply_preset
+        # bind_preset(): called at the click itself, before anything waits;
+        # what it returns is handed on unchanged: apply_preset(key, bound)
+        self.on_bind_preset = bind_preset
         self.connection = connection
         self._pixmaps = None
         self._token = None
@@ -432,4 +435,12 @@ class Tray:
             GLib.idle_add(lambda: self.on_quit() and False)
         elif item_id in self._preset_keys and self.on_apply_preset:
             key = self._preset_keys[item_id]
-            GLib.idle_add(lambda: self.on_apply_preset(key) and False)
+            if self.on_bind_preset is None:
+                GLib.idle_add(lambda: self.on_apply_preset(key) and False)
+                return
+            # Bound at the click, here: a method call of the bus is handled
+            # in the main context of the thread that registered the object
+            # (start(), the main thread), the one the app uses throughout;
+            # applied later with exactly this, never bound anew
+            bound = self.on_bind_preset()
+            GLib.idle_add(lambda: self.on_apply_preset(key, bound) and False)

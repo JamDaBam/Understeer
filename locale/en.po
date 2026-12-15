@@ -1364,8 +1364,8 @@ msgid "Press a pedal to see which bar moves and choose what it is. Max shows the
 msgstr "Press a pedal to see which bar moves and choose what it is. Max shows the highest value since the last reset."
 
 #: understeer/ui/live_input.py:93
-msgid "No read access to the input device. Set up permissions in the preferences."
-msgstr "No read access to the input device. Set up permissions in the preferences."
+msgid "No read access to the input device. The Permissions row in the preferences tells what is missing."
+msgstr "No read access to the input device. The Permissions row in the preferences tells what is missing."
 
 #: understeer/ui/live_input.py:95
 msgid "No Fanatec input device found."
@@ -1546,18 +1546,6 @@ msgstr "Permissions"
 #: understeer/ui/preferences.py:141
 msgid "Set Up"
 msgstr "Set Up"
-
-#: understeer/ui/preferences.py:147
-msgid "Reset All Tuning Slots"
-msgstr "Reset All Tuning Slots"
-
-#: understeer/ui/preferences.py:148
-msgid "Clears all tuning slots stored on the wheelbase."
-msgstr "Clears all tuning slots stored on the wheelbase."
-
-#: understeer/ui/preferences.py:149
-msgid "Reset…"
-msgstr "Reset…"
 
 #: understeer/ui/preferences.py:158
 msgid "Pedal Rumble Test"
@@ -1827,6 +1815,58 @@ msgstr "The import stopped partway: some of it may be imported already. The safe
 msgid "Imported (presets: {presets}, games: {games})\nCopy: {name}"
 msgstr "Imported (presets: {presets}, games: {games})\nCopy: {name}"
 
+#: understeer/ui/presets.py:54
+msgid "Not written: after a write that failed, Understeer writes no more tuning settings, for safety. The failed value may still be held by the driver and reach the wheelbase with the next change. Nothing is tried again. Choosing another tuning slot or tuning menu on the wheelbase, or connecting it again, may allow writing again, depending on what Understeer reads then. Starting Understeer again doesn't show that the driver's state is safe."
+msgstr "Not written: after a write that failed, Understeer writes no more tuning settings, for safety. The failed value may still be held by the driver and reach the wheelbase with the next change. Nothing is tried again. Choosing another tuning slot or tuning menu on the wheelbase, or connecting it again, may allow writing again, depending on what Understeer reads then. Starting Understeer again doesn't show that the driver's state is safe."
+
+#: understeer/ui/presets.py:63
+msgid "Not written: a switch of the tuning slot or tuning menu is still held. Nothing is written until the wheelbase shows the result and Understeer has read it anew."
+msgstr "Not written: a switch of the tuning slot or tuning menu is still held. Nothing is written until the wheelbase shows the result and Understeer has read it anew."
+
+#: understeer/ui/presets.py:67
+msgid "Not written: the wheelbase still shows the tuning slot and tuning menu from before the switch, so the switch isn't settled. Choose another tuning slot or tuning menu on the wheelbase, or connect it again."
+msgstr "Not written: the wheelbase still shows the tuning slot and tuning menu from before the switch, so the switch isn't settled. Choose another tuning slot or tuning menu on the wheelbase, or connect it again."
+
+#: understeer/ui/presets.py:72
+msgid "Not written: Understeer can't change the settings of the tuning slot shown in this tuning menu. In Advanced, Auto is no tuning slot to change: choose a manual tuning slot on the wheelbase."
+msgstr "Not written: Understeer can't change the settings of the tuning slot shown in this tuning menu. In Advanced, Auto is no tuning slot to change: choose a manual tuning slot on the wheelbase."
+
+#: understeer/ui/presets.py:77
+msgid "Not written: the driver doesn't offer the tuning interface Understeer writes to, or not completely (as far as can be told, that of hid-fanatecff 0.3.0 or newer is needed)."
+msgstr "Not written: the driver doesn't offer the tuning interface Understeer writes to, or not completely (as far as can be told, that of hid-fanatecff 0.3.0 or newer is needed)."
+
+#: understeer/ui/presets.py:81
+msgid "Not written: the tuning slot of the wheelbase can't be read, or isn't the one it had when this was done. Do it again if you still want it; nothing is done later by itself."
+msgstr "Not written: the tuning slot of the wheelbase can't be read, or isn't the one it had when this was done. Do it again if you still want it; nothing is done later by itself."
+
+#: understeer/ui/presets.py:85
+msgid "Not written: the tuning menu of the wheelbase can't be read (the driver may not offer it), or isn't the one it had when this was done. Do it again if you still want it; nothing is done later by itself."
+msgstr "Not written: the tuning menu of the wheelbase can't be read (the driver may not offer it), or isn't the one it had when this was done. Do it again if you still want it; nothing is done later by itself."
+
+#: understeer/ui/presets.py:90
+msgid "Not written: Understeer saw the tuning slot, tuning menu or connection of the wheelbase change since this was done, even if it is as before again. Do it again if you still want it; nothing is done later by itself."
+msgstr "Not written: Understeer saw the tuning slot, tuning menu or connection of the wheelbase change since this was done, even if it is as before again. Do it again if you still want it; nothing is done later by itself."
+
+#: understeer/ui/presets.py:95
+msgid "Not written: the wheelbase was disconnected, replaced or connected again since this was done. Do it again if you still want it; nothing is done later by itself."
+msgstr "Not written: the wheelbase was disconnected, replaced or connected again since this was done. Do it again if you still want it; nothing is done later by itself."
+
+#: understeer/ui/presets.py:99
+msgid "Not written: this change isn't bound to the wheelbase as it is now. Do it again if you still want it; nothing is done later by itself."
+msgstr "Not written: this change isn't bound to the wheelbase as it is now. Do it again if you still want it; nothing is done later by itself."
+
+#: understeer/ui/presets.py:103
+msgid "Not written: Understeer can't check the state of the wheelbase right now."
+msgstr "Not written: Understeer can't check the state of the wheelbase right now."
+
+#: understeer/ui/presets.py:105
+msgid "Not written: {reason}"
+msgstr "Not written: {reason}"
+
+#: understeer/ui/presets.py:111
+msgid "For safety, Understeer writes no more tuning settings for now: the failed value may still be held by the driver and reach the wheelbase with the next change. Nothing is tried again. Choosing another tuning slot or tuning menu on the wheelbase, or connecting it again, may allow writing again, depending on what Understeer reads then."
+msgstr "For safety, Understeer writes no more tuning settings for now: the failed value may still be held by the driver and reach the wheelbase with the next change. Nothing is tried again. Choosing another tuning slot or tuning menu on the wheelbase, or connecting it again, may allow writing again, depending on what Understeer reads then."
+
 #: understeer/ui/presets.py:24
 msgid "Preset “{name}” applied."
 msgstr "Preset “{name}” applied."
@@ -2007,21 +2047,17 @@ msgstr "“{name}” removed from the slot, its values stay"
 msgid "Could not load preset"
 msgstr "Could not load preset"
 
-#: understeer/ui/presets.py:485
-msgid "Wheelbase connected: preset “{name}” for {game} applied"
-msgstr "Wheelbase connected: preset “{name}” for {game} applied"
+#: understeer/ui/presets.py:1077
+msgid "Preset “{name}” was not applied."
+msgstr "Preset “{name}” was not applied."
 
-#: understeer/ui/presets.py:487
-msgid "Wheelbase connected: preset “{name}” for {game} loaded — click Apply to write it"
-msgstr "Wheelbase connected: preset “{name}” for {game} loaded — click Apply to write it"
+#: understeer/ui/presets.py:1079
+msgid "Not written"
+msgstr "Not written"
 
 #: understeer/ui/presets.py:495
 msgid "{game} started: preset “{name}” applied"
 msgstr "{game} started: preset “{name}” applied"
-
-#: understeer/ui/presets.py:497
-msgid "{game} started: preset “{name}” is applied once the wheelbase is connected"
-msgstr "{game} started: preset “{name}” is applied once the wheelbase is connected"
 
 #: understeer/ui/presets.py:499
 msgid "{game} started: preset “{name}” loaded — click Apply to write it"
@@ -2035,6 +2071,14 @@ msgstr "Preset “{name}” applied"
 msgid "Preset “{name}” loaded — click Apply to write it"
 msgstr "Preset “{name}” loaded — click Apply to write it"
 
+#: understeer/ui/presets.py:275
+msgid "Preset “{name}” was not applied: no wheelbase is connected."
+msgstr "Preset “{name}” was not applied: no wheelbase is connected."
+
+#: understeer/ui/presets.py:278
+msgid "{game} started: preset “{name}” was not applied because no wheelbase is connected."
+msgstr "{game} started: preset “{name}” was not applied because no wheelbase is connected."
+
 #: understeer/ui/presets.py:532
 msgid "No wheelbase is connected, so preset “{name}” was not written."
 msgstr "No wheelbase is connected, so preset “{name}” was not written."
@@ -2047,17 +2091,9 @@ msgstr "The current settings match this preset."
 msgid "Now: {value}"
 msgstr "Now: {value}"
 
-#: understeer/ui/presets.py:620
-msgid "Wheelbase connected, {game} runs"
-msgstr "Wheelbase connected, {game} runs"
-
 #: understeer/ui/presets.py:621
 msgid "{game} started"
 msgstr "{game} started"
-
-#: understeer/ui/presets.py:626
-msgid "Preset “{name}” chosen. It is applied as soon as the wheelbase is connected."
-msgstr "Preset “{name}” chosen. It is applied as soon as the wheelbase is connected."
 
 #: understeer/ui/presets.py:669
 msgid "Save as Preset"
@@ -3135,21 +3171,41 @@ msgstr "Wheelbase disconnected"
 msgid "No device"
 msgstr "No device"
 
-#: understeer/ui/window.py:1012
-msgid "In sync with device"
-msgstr "In sync with device"
+#: understeer/ui/window.py:1342
+msgid "In sync with the driver"
+msgstr "In sync with the driver"
 
 #: understeer/ui/window.py:1025
 msgid "Writing…"
 msgstr "Writing…"
 
+#: understeer/ui/window.py:1571
+msgid "Written, read back otherwise: {names}"
+msgstr "Written, read back otherwise: {names}"
+
+#: understeer/ui/window.py:1574
+msgid "Written, not read back: {names}"
+msgstr "Written, not read back: {names}"
+
+#: understeer/ui/window.py:1592
+msgid "Not written: {names}"
+msgstr "Not written: {names}"
+
+#: understeer/ui/window.py:1599
+msgid "Written: {names}."
+msgstr "Written: {names}."
+
 #: understeer/ui/window.py:1060
 msgid "Write failed: {names}"
 msgstr "Write failed: {names}"
 
-#: understeer/ui/window.py:1062
-msgid "Could not write: {names}"
-msgstr "Could not write: {names}"
+#: understeer/ui/window.py:1613
+msgid "Could not write: {names}."
+msgstr "Could not write: {names}."
+
+#: understeer/ui/window.py:1615
+msgid "Not tried after that: {names}."
+msgstr "Not tried after that: {names}."
 
 #: understeer/ui/window.py:1080
 msgid "Pending changes: {n}"
@@ -3247,6 +3303,14 @@ msgstr "Tuning menu changed on the wheelbase: {mode}"
 msgid "Advanced"
 msgstr "Advanced"
 
+#: understeer/ui/window.py:2078
+msgid "In Advanced, Auto is no tuning slot to change: choose a manual tuning slot on the wheelbase to change settings."
+msgstr "In Advanced, Auto is no tuning slot to change: choose a manual tuning slot on the wheelbase to change settings."
+
+#: understeer/ui/window.py:2111
+msgid "Not switched: the changes made before weren't all read back as written. Switch again if you still want to."
+msgstr "Not switched: the changes made before weren't all read back as written. Switch again if you still want to."
+
 #: understeer/ui/window.py:1455
 msgid "Enter up to three characters."
 msgstr "Enter up to three characters."
@@ -3299,37 +3363,37 @@ msgstr "Could not write to the display"
 msgid "The driver can only switch to slots 1–{n}. Choose this slot on the wheelbase."
 msgstr "The driver can only switch to slots 1–{n}. Choose this slot on the wheelbase."
 
+#: understeer/ui/window.py:2144
+msgid "Switching: waiting for the wheelbase…"
+msgstr "Switching: waiting for the wheelbase…"
+
 #: understeer/ui/window.py:1589
 msgid "Could not switch slot"
 msgstr "Could not switch slot"
 
+#: understeer/ui/window.py:2207
+msgid "Switch held: release not possible yet"
+msgstr "Switch held: release not possible yet"
+
+#: understeer/ui/window.py:2209
+msgid "Switch held: choose a tuning slot or tuning menu on the wheelbase"
+msgstr "Switch held: choose a tuning slot or tuning menu on the wheelbase"
+
+#: understeer/ui/window.py:2246
+msgid "The wheelbase shows another tuning slot or tuning menu than the one chosen: the switch wasn't seen as chosen. Choose again if you still want it."
+msgstr "The wheelbase shows another tuning slot or tuning menu than the one chosen: the switch wasn't seen as chosen. Choose again if you still want it."
+
+#: understeer/ui/window.py:2256
+msgid "The switch wasn't read back as chosen in time. It stays held: no tuning settings are written until the wheelbase shows another tuning slot or tuning menu (choose one on the wheelbase) or is connected again."
+msgstr "The switch wasn't read back as chosen in time. It stays held: no tuning settings are written until the wheelbase shows another tuning slot or tuning menu (choose one on the wheelbase) or is connected again."
+
+#: understeer/ui/window.py:2262
+msgid "The switch couldn't be followed: the tuning slot or tuning menu of the wheelbase can't be read or isn't valid. It stays held: no tuning settings are written until the wheelbase shows a valid tuning slot and tuning menu, or is connected again."
+msgstr "The switch couldn't be followed: the tuning slot or tuning menu of the wheelbase can't be read or isn't valid. It stays held: no tuning settings are written until the wheelbase shows a valid tuning slot and tuning menu, or is connected again."
+
 #: understeer/ui/window.py:1603
 msgid "Could not send rumble"
 msgstr "Could not send rumble"
-
-#: understeer/ui/window.py:1664
-msgid "Reset All Tuning Slots?"
-msgstr "Reset All Tuning Slots?"
-
-#: understeer/ui/window.py:1665
-msgid "All tuning slots stored on the wheelbase will be cleared. This cannot be undone."
-msgstr "All tuning slots stored on the wheelbase will be cleared. This cannot be undone."
-
-#: understeer/ui/window.py:1668
-msgid "Reset"
-msgstr "Reset"
-
-#: understeer/ui/window.py:1678
-msgid "Not Available"
-msgstr "Not Available"
-
-#: understeer/ui/window.py:1679
-msgid "This wheelbase does not support resetting."
-msgstr "This wheelbase does not support resetting."
-
-#: understeer/ui/window.py:1681
-msgid "Could not reset the tuning slots"
-msgstr "Could not reset the tuning slots"
 
 #: understeer/ui/presets.py:45
 msgid "not supported here: {ids}"
@@ -3363,10 +3427,6 @@ msgstr "taken as already set, not checked: {ids}"
 msgid "other changes could not be written: {ids}"
 msgstr "other changes could not be written: {ids}"
 
-#: understeer/ui/presets.py:65
-msgid "the results of the write are not certain"
-msgstr "the results of the write are not certain"
-
 #: understeer/ui/presets.py:121
 msgid "Preset “{name}” applied with limits."
 msgstr "Preset “{name}” applied with limits."
@@ -3394,10 +3454,6 @@ msgstr "Preset “{name}” was not applied completely."
 #: understeer/ui/presets.py:129
 msgid "Preset “{name}” is not confirmed by the wheelbase."
 msgstr "Preset “{name}” is not confirmed by the wheelbase."
-
-#: understeer/ui/presets.py:134
-msgid "Wheelbase connected, {game} runs: {message}"
-msgstr "Wheelbase connected, {game} runs: {message}"
 
 #: understeer/ui/presets.py:135
 msgid "{game} started: {message}"

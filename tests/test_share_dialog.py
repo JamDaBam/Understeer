@@ -138,7 +138,8 @@ def test_dialog_sends_and_writes_nothing():
     source = (ROOT / "understeer" / "ui" / "share_dialog.py").read_text(
         encoding="utf-8")
     for name in ("urllib", "http", "download", "refresh(", "write_preset",
-                 "write_file", "write_values", "device", "_collect_values",
+                 "write_file", "write_values", "write_tuning", "check_tuning",
+                 "expect_tuning", "device", "_collect_values",
                  "_apply", "getpass", "environ", "socket", "subprocess",
                  "webbrowser", "xdg-open", "spawn", "os.system"):
         assert name not in source, name
