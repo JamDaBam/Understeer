@@ -9729,6 +9729,49 @@ def steps(win):
             win._trash_changed()
     yield "folder deleted in part", folder_partly_deleted
 
+    def folder_move_stops_partway():
+        """A failed second move leaves the first visible and reports both."""
+        first = config.preset_path("Partial Move A")
+        second = config.preset_path("Partial Move B")
+        old, new = "Partial Move From", "Partial Move To"
+        kept = j3c_keep()
+        real_write = config.write_import_file
+
+        def fail_second(target, data, folder=None):
+            if target.path == second:
+                raise OSError("Disk full")
+            return real_write(target, data, folder)
+
+        try:
+            config.write_preset(first, "Partial Move A", {"FF": 10}, old)
+            config.write_preset(second, "Partial Move B", {"FF": 20}, old)
+            before = second.read_bytes()
+            win._presets_changed()
+            toast_before = win._toast_text.get_label()
+            config.write_import_file = fail_second
+            body = ("The folder list was saved. Presets moved: 1 of 2.\n\n"
+                    "Disk full")
+            expect_error(f"Folder change incomplete: {body}")
+            win._rename_folder(old, new)
+            dialog = win.get_visible_dialog()
+            check(dialog is not None
+                  and dialog.get_heading() == "Folder change incomplete"
+                  and dialog.get_body() == body, "folder move explains the partial result")
+            check(config.preset_folder(first) == new and second.read_bytes() == before,
+                  "first move published, second preset unchanged")
+            check(all(win.folder_flows.get(folder) is not None for folder in (old, new)),
+                  "both folders rebuilt from the stored presets")
+            check(win._toast_text.get_label() == toast_before,
+                  "no success toast after the partial move")
+        finally:
+            config.write_import_file = real_write
+            close_dialogs(win)
+            first.unlink(missing_ok=True)
+            second.unlink(missing_ok=True)
+            j3c_put_back(kept)
+            win._presets_changed()
+    yield "preset folder move stops partway", folder_move_stops_partway
+
     def no_auto():
         """A wheelbase without Auto (e.g. ClubSport V2.5) takes its largest
         angle for it."""

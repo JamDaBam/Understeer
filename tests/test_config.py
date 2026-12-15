@@ -2877,15 +2877,183 @@ def test_a_failed_write_of_the_folders_stops_a_rename(settings, monkeypatch):
     presets = _two_presets_in_wrc()
     config.APP_SETTINGS_FILE.write_text("{}")
 
-    def write_file(path, data):
-        if pathlib.Path(path) == config.APP_SETTINGS_FILE:
+    def write_file(target, data, folder=None):
+        if target.path == config.APP_SETTINGS_FILE:
             raise OSError(28, "No space left on device")
-        raise AssertionError(f"write_file was called for {path}")
-    monkeypatch.setattr(config, "write_file", write_file)
+        raise AssertionError(f"write attempted for {target.path}")
+    monkeypatch.setattr(config, "write_import_file", write_file)
     with pytest.raises(config.SettingsFileError, match="No space left"):
         config.rename_folder("WRC", "Gravel")
     assert {p: p.read_bytes() for p in presets} == presets
     assert config.APP_SETTINGS_FILE.read_text() == "{}"
+
+
+@pytest.mark.parametrize("operation", ["move", "rename", "merge", "keep"])
+def test_folder_changes_only_edit_the_folder(home, operation):
+    original = {
+        "name": "Custom name", "folder": "WRC", "values": {"FF": 52, "Future": [1]},
+        "author": {"name": "Rally driver", "badges": [None, "Club"]},
+        "wheelbase": "CSL DD", "description": "Gravel", "format": 8,
+    }
+    first = _preset_bytes_file("A", json.dumps(original))
+    second = _preset_bytes_file("B", json.dumps(dict(original, name=False)))
+    unrelated = _preset_bytes_file("C", '{"folder":"Track","values":{}}\n')
+    config.set_setting("language", "de")
+    app = config.APP_SETTINGS_FILE
+    before = _files()
+    if operation == "move":
+        assert config.set_preset_folder(first, "track")
+        moved, folder = [first], "Track"
+    elif operation == "keep":
+        assert config.delete_folder("WRC") == 2
+        moved, folder = [first, second], None
+    else:
+        folder = "Gravel" if operation == "rename" else "Track"
+        assert config.rename_folder("WRC", folder) == 2
+        moved = [first, second]
+    for path in moved:
+        expected = json.loads(before[path.name])
+        if folder is None:
+            expected.pop("folder")
+        else:
+            expected["folder"] = folder
+        assert json.loads(path.read_bytes()) == expected
+    assert unrelated.read_bytes() == before[unrelated.name]
+    if operation == "move":
+        assert second.read_bytes() == before[second.name]
+    assert json.loads(app.read_bytes())["language"] == "de"
+    assert set(_files()) == set(before) and _no_part_files()
+
+
+@pytest.mark.parametrize("operation", ["rename", "merge", "keep"])
+def test_invalid_last_folder_source_refuses_every_write(home, monkeypatch, operation):
+    _two_presets_in_wrc()
+    _preset_bytes_file("Z", '{"folder":"WRC","values":[5],"extra":true}')
+    _preset_bytes_file("Unrelated", '{"folder":"Track","values":{}}\n')
+    before = _files()
+
+    def no_write(*_args):
+        pytest.fail("an invalid visible preset reached a writer")
+
+    monkeypatch.setattr(config, "write_import_file", no_write)
+    monkeypatch.setattr(config, "make_import_folder", no_write)
+    with pytest.raises(ValueError, match="Z.json holds no preset"):
+        if operation == "keep":
+            config.delete_folder("WRC")
+        else:
+            config.rename_folder("WRC", "Gravel" if operation == "rename" else "Track")
+    assert _files() == before
+
+
+def test_unreadable_preset_stays_visible_and_is_never_moved(home, monkeypatch):
+    presets = _two_presets_in_wrc()
+    unreadable = _preset_bytes_file("Unreadable", '{"folder":"WRC","values":{}}')
+    original = unreadable.read_bytes()
+    real_open = os.open
+
+    def open_except_preset(path, *args, **kwargs):
+        if path in (unreadable, unreadable.name):
+            raise PermissionError(errno.EACCES, "cannot read test preset")
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(config.os, "open", open_except_preset)
+        assert (None, [("Unreadable", unreadable)]) in config.list_presets_by_folder()
+        with pytest.raises(PermissionError, match="cannot read test preset"):
+            config.set_preset_folder(unreadable, "New")
+        assert "New" not in config.list_folders()
+        assert config.rename_folder("WRC", "Gravel") == 2
+    assert unreadable.read_bytes() == original
+    assert all(config.preset_folder(path) == "Gravel" for path in presets)
+
+
+def test_folder_sources_changed_during_preflight_are_not_overwritten(home, monkeypatch):
+    presets = _two_presets_in_wrc()
+    changed = config.preset_path("Rally")
+    before = _files()
+    real_plan = config._plan_folder_list
+    replacement = b'{"folder":"WRC","values":{"FF":90},"new":true}'
+
+    def plan_then_edit(change):
+        plan = real_plan(change)
+        changed.write_bytes(replacement)
+        return plan
+
+    monkeypatch.setattr(config, "_plan_folder_list", plan_then_edit)
+    with pytest.raises(OSError, match="preset changed since it was checked"):
+        config.rename_folder("WRC", "Gravel")
+    before[changed.name] = replacement
+    assert _files() == before
+    assert all(config.preset_folder(path) == "WRC" for path in presets)
+
+
+@pytest.mark.parametrize("failure", ["io", "external edit", "after publish"])
+def test_folder_change_stops_after_a_partial_write(home, monkeypatch, failure):
+    _two_presets_in_wrc()
+    second = config.preset_path("Rally")
+    last = _preset_bytes_file("Z", '{"folder":"WRC","values":{},"id":"last"}')
+    unrelated = _preset_bytes_file("Track", '{"folder":"Track","values":{}}')
+    before = _files()
+    real_write = config.write_import_file
+    calls = []
+    edited = b'{"folder":"WRC","values":{"FF":87},"new":true}'
+
+    def write(target, data, folder=None):
+        calls.append(target.path)
+        if target.path == second:
+            if failure == "io":
+                raise config.WriteRefused(errno.ENOSPC, "disk full")
+            if failure == "external edit":
+                second.write_bytes(edited)
+            if failure == "after publish":
+                real_write(target, data, folder)
+                raise config.WriteUnfinished(errno.EIO, "sync failed after replace")
+        return real_write(target, data, folder)
+
+    monkeypatch.setattr(config, "write_import_file", write)
+    with pytest.raises(config.FolderChangeIncomplete) as exc:
+        config.rename_folder("WRC", "Gravel")
+    first = config.preset_path("Climb")
+    assert calls == [config.APP_SETTINGS_FILE, first, second]
+    assert (exc.value.moved, exc.value.total) == (
+        2 if failure == "after publish" else 1, 3)
+    assert config.preset_folder(first) == "Gravel"
+    if failure == "after publish":
+        assert config.preset_folder(second) == "Gravel"
+    else:
+        assert second.read_bytes() == (edited if failure == "external edit"
+                                       else before[second.name])
+    assert config.get_setting("preset_folders") == ["Gravel"]
+    assert all(path.read_bytes() == before[path.name] for path in (last, unrelated))
+    assert _no_part_files()
+
+
+def test_folder_list_published_before_io_failure_is_reported(home, monkeypatch):
+    presets = _two_presets_in_wrc()
+    real_write = config.write_import_file
+
+    def write(target, data, folder=None):
+        assert target.path == config.APP_SETTINGS_FILE
+        real_write(target, data, folder)
+        raise config.WriteUnfinished(errno.EIO, "sync failed after replace")
+
+    monkeypatch.setattr(config, "write_import_file", write)
+    with pytest.raises(config.FolderChangeIncomplete, match="sync failed") as exc:
+        config.delete_folder("WRC")
+    assert (exc.value.moved, exc.value.total) == (0, 2)
+    assert config.get_setting("preset_folders") is None
+    assert {path: path.read_bytes() for path in presets} == presets
+
+
+def test_folder_change_leaves_existing_sidecars_alone(home):
+    presets = _two_presets_in_wrc()
+    preset = config.preset_path("Climb")
+    sidecars = [path.with_suffix(".json.part")
+                for path in (preset, config.APP_SETTINGS_FILE)]
+    for path in sidecars:
+        path.write_bytes(b"already here")
+    assert config.rename_folder("WRC", "Gravel") == len(presets)
+    assert [path.read_bytes() for path in sidecars] == [b"already here"] * 2
 
 
 def test_keeping_a_folder_not_strictly_only_tells(settings):
