@@ -2986,6 +2986,97 @@ def steps(win):
             win._presets_changed()
     yield "choose and trash", choose_and_trash
 
+    def trash_skips_unusable_entries():
+        folder = scratch / "trash-unusable"
+        folder.mkdir()
+        good = folder / "good.json"
+        bad = folder / "broken.json"
+        bad_date = folder / "invalid-date.json"
+        restored = config.preset_path("Trash Smoke Restore")
+        content = '{"name":"Trash Smoke Restore","values":{"FF":40}}\n'
+        good.write_text(json.dumps({"kind": "preset", "name": "Trash Smoke Restore",
+                                    "deleted": 100, "content": content}), encoding="utf-8")
+        bad.write_bytes(b"{broken")
+        bad_date.write_text(json.dumps({"kind": "preset", "deleted": float("inf"),
+                                        "content": "{}"}), encoding="utf-8")
+        before = {p: (p.read_bytes(), config.file_seen(p)) for p in (bad, bad_date)}
+        real_folder = trash._folder
+        try:
+            trash._folder = lambda: folder
+            shown = win._show_trash("preset")
+            rows = [r for r in walk(shown.rows) if isinstance(r, Adw.ActionRow)]
+            check([r.get_title() for r in rows] == ["Trash Smoke Restore"],
+                  "only the usable trash entry has a row")
+            win._restore_from_trash(shown.items[0])
+            check(restored.is_file() and restored.read_bytes() == content.encode()
+                  and not good.exists(), "valid neighbour was restored intact")
+            check(not shown.items and not shown.empty_button.get_sensitive(),
+                  "the refreshed dialog has no remaining usable entries")
+            check(set(folder.iterdir()) == set(before)
+                  and {p: (p.read_bytes(), config.file_seen(p)) for p in before} == before,
+                  "the damaged entries remain untouched")
+        finally:
+            close_dialogs(win)
+            trash._folder = real_folder
+            restored.unlink(missing_ok=True)
+            win._presets_changed()
+    yield "trash skips unusable entries", trash_skips_unusable_entries
+
+    def trash_reports_incomplete_empty():
+        folder = scratch / "trash-refused"
+        folder.mkdir()
+        good, kept = folder / "removed.json", folder / "kept.json"
+        for path in (good, kept):
+            path.write_text(json.dumps({"kind": "preset", "deleted": 100,
+                                        "content": "{}"}), encoding="utf-8")
+        unrelated = folder / "kept.cover.png"
+        unrelated.write_bytes(b"unrelated to the selected preset")
+        before = {p: (p.read_bytes(), config.file_seen(p)) for p in (kept, unrelated)}
+        real_folder, real_unlink = trash._folder, os.unlink
+        records = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        def refuse_one(name, *, dir_fd=None):
+            if (name == kept.name and dir_fd is not None
+                    and os.path.samestat(os.fstat(dir_fd), folder.stat())):
+                raise PermissionError(errno.EACCES, "synthetic trash cleanup failure", kept)
+            return real_unlink(name, dir_fd=dir_fd)
+
+        logger = logging.getLogger("understeer.window")
+        handler = Capture()
+        logger.addHandler(handler)
+        try:
+            trash._folder = lambda: folder
+            shown = win._show_trash("preset")
+            confirm = win._ask_empty_trash("preset")
+            heading = "Trash Removal Incomplete"
+            body = "Removed: 1. Left unchanged: 1. Partly removed: 0."
+            expect_error(f"{heading}: {body}")
+            try:
+                os.unlink = refuse_one
+                confirm.emit("response", "empty")
+            finally:
+                os.unlink = real_unlink
+            dialog = win.get_visible_dialog()
+            check(isinstance(dialog, Adw.AlertDialog) and dialog.get_heading() == heading
+                  and dialog.get_body() == body, "trash removal reports the actual outcome")
+            check(not good.exists() and set(folder.iterdir()) == set(before)
+                  and {p: (p.read_bytes(), config.file_seen(p)) for p in before} == before,
+                  "only the removable entry is gone")
+            check([i["id"] for i in shown.items] == ["kept"] and shown.empty_button.get_sensitive(),
+                  "the remaining entry is still shown")
+            check([msg for msg in records if "emptied" in msg or "deleted for good" in msg]
+                  == ["Trash entries deleted for good (preset): 1"],
+                  "the cleanup did not log a false success")
+        finally:
+            close_dialogs(win)
+            trash._folder = real_folder
+            logger.removeHandler(handler)
+    yield "trash reports incomplete empty", trash_reports_incomplete_empty
+
     def long_names():
         """Very long names end in "…": they must not make tiles, menus,
         lists or messages wider, nor the window."""
@@ -9229,6 +9320,11 @@ def steps(win):
         return sorted((p.name, p.read_bytes()) for p in folder.iterdir()) \
             if folder.is_dir() else []
 
+    def j3c_bin_files():
+        folder = config.CONFIG_DIR / "trash"
+        return ({path.name: (path.read_bytes(), config.import_target(path))
+                 for path in folder.iterdir()} if folder.is_dir() else {})
+
     def games_refused():
         """games.json can't be used: nothing changes, also not in the bin or
         of the pictures; told by a dialog once and a message each time."""
@@ -9238,6 +9334,7 @@ def steps(win):
         picture.write_bytes(tiny_png())
         copied = None               # the copy of the picture made here
         covers_at_start = set(name for name, _data in j3c_covers())
+        bin_at_start = j3c_bin_files()
         try:
             close_dialogs(win)
             config.GAMES_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -9318,8 +9415,6 @@ def steps(win):
                   and j3c_toast() == "Not saved: games.json couldn't be written.",
                   f"j3c: a failed write: the game as before {page.games}")
 
-            # JSON-3b.2c.2: checked before, failing when written, with the
-            # bin and pictures: all as before, or told what is where
             def on_full_disk(action):
                 """action() while games.json can't be written."""
                 config.write_file = disk_full
@@ -9327,74 +9422,139 @@ def steps(win):
                     return action()
                 finally:
                     config.write_file = real_write
+
+            def new_bin_files(before):
+                return {name: pair for name, pair in j3c_bin_files().items()
+                        if name not in before}
+
+            def by_id(game_id):
+                return next(g for g in page.games if g["game"] == game_id)
+
             check(page.set_cover(five, str(picture)) and page._listed(five),
                   "j3c: five with a picture, saved")
-            five_cover = config.game_cover_path(five) or config.CUSTOM_COVER_DIR
-            saved = config.GAMES_FILE.read_bytes()
-            bin_before, covers_before = trash.items("game"), j3c_covers()
-            on_full_disk(lambda: page._remove_games([five]))
-            check(config.GAMES_FILE.read_bytes() == saved
-                  and trash.items("game") == bin_before
-                  and j3c_covers() == covers_before and page._listed(five)
-                  and five_cover.is_file()
-                  and j3c_toast() == "Not saved: games.json couldn't be written.",
-                  f"j3c: deleted, not written: taken back out of the bin {j3c_toast()}")
-            # Two deleted, one item can't be taken out again: that one in the
-            # bin as well (its copy of the picture), both games as before
+            five_cover = config.game_cover_path(five)
+            five_original = five_cover.read_bytes(), config.import_target(five_cover)
             page._add("j3c:5b", "J3C Five B")
-            five_b = [g for g in page.games if g["game"] == "j3c:5b"][0]
+            five_b = by_id("j3c:5b")
             saved = config.GAMES_FILE.read_bytes()
-            bin_before, covers_before = trash.items("game"), j3c_covers()
-            real_drop = trash.drop
-            trash.drop = lambda found: (found.game["game"] != "j3c:5"
-                                        and real_drop(found))
-            try:
-                on_full_disk(lambda: page._remove_games([five, five_b]))
-            finally:
-                trash.drop = real_drop
-            left = [i for i in trash.items("game") if i not in bin_before]
-            left_cover = sorted((config.CONFIG_DIR / "trash").glob(
-                f"{left[0]['id']}.cover*")) if left else []
-            check(config.GAMES_FILE.read_bytes() == saved
-                  and [i["name"] for i in left] == ["J3C Five"]
-                  and page._listed(five) and page._listed(five_b)
-                  and j3c_covers() == covers_before and five_cover.is_file()
-                  and len(left_cover) == 1
-                  and left_cover[0].read_bytes() == five_cover.read_bytes()
-                  and j3c_toast() == "Not saved: games.json couldn't be written. In "
-                                     "the trash as well: J3C Five",
-                  f"j3c: of two, one left in the bin as well: {j3c_toast()}")
-            # JSON-3b.2c.5: an item changed after it was made (here its copy
-            # of the picture, before games.json fails) isn't the one made:
-            # left in the bin as it is now, told; the other taken out
-            bin_before, covers_before = trash.items("game"), j3c_covers()
-            ids_before = {i["id"] for i in bin_before}
-            saved = config.GAMES_FILE.read_bytes()
+            bin_before, covers_before = j3c_bin_files(), j3c_covers()
+            marker = object()
+            five_b["extra"] = marker
+            expect_error("Could not delete game: can't be written: Object of type object "
+                         "is not JSON serializable")
+            page._remove_games([five])
+            check(config.GAMES_FILE.read_bytes() == saved and j3c_bin_files() == bin_before
+                  and j3c_covers() == covers_before and page._listed(five)
+                  and five_b.get("extra") is marker,
+                  "j3c: invalid remaining list stops deletion before any publication")
+            five_b.pop("extra")
+            close_dialogs(win)
 
-            def changed_then_full(path, data):
+            page._add("j3c:prefix", "J3C Prepared")
+            prefix = by_id("j3c:prefix")
+            rest = [dict(g) for g in page.games if g is not prefix]
+            before_prefix = j3c_bin_files()
+            prepare = trash.prepare_game
+
+            def prepare_prefix(game, reserved):
+                if game is five_b:
+                    raise trash.Error("synthetic preparation refusal")
+                return prepare(game, reserved)
+
+            expect_error("Could not delete game: synthetic preparation refusal")
+            trash.prepare_game = prepare_prefix
+            try:
+                page._remove_games([prefix, five_b])
+            finally:
+                trash.prepare_game = prepare
+            entries = new_bin_files(before_prefix)
+            check(page.games == rest == config.load_games()
+                  and config.GAMES_FILE.read_bytes() == config.prepare_games(rest)
+                  and len(entries) == 1
+                  and json.loads(next(iter(entries.values()))[0])["game"] == prefix
+                  and all(j3c_bin_files().get(k) == v for k, v in before_prefix.items())
+                  and (five_cover.read_bytes(), config.import_target(five_cover)) == five_original,
+                  "j3c: only the precisely prepared prefix is removed")
+            close_dialogs(win)
+
+            saved = config.GAMES_FILE.read_bytes()
+            bin_before = j3c_bin_files()
+            on_full_disk(lambda: page._remove_games([five]))
+            copies = new_bin_files(bin_before)
+            check(config.GAMES_FILE.read_bytes() == saved and page.games == config.load_games()
+                  and len(copies) == 2 and j3c_covers() == covers_before
+                  and all(j3c_bin_files().get(k) == v for k, v in bin_before.items())
+                  and [pair[0] for name, pair in copies.items() if ".cover." in name]
+                  == [five_original[0]]
+                  and (five_cover.read_bytes(), config.import_target(five_cover)) == five_original
+                  and j3c_toast().startswith("Deletion not confirmed in games.json."),
+                  "j3c: a settings refusal keeps the original and the published pair")
+            close_dialogs(win)
+
+            five, five_b = by_id("j3c:5"), by_id("j3c:5b")
+            changed = [dict(g) for g in page.games]
+            replacement = next(g for g in changed if g["game"] == "j3c:5")
+            replacement.update(name="J3C Changed", preset="Changed.json", auto=False,
+                               steamgriddb=7005)
+            changed_bytes = config.prepare_games(changed)
+
+            def save_other_data(path, data):
                 if pathlib.Path(path) == config.GAMES_FILE:
-                    for p in (config.CONFIG_DIR / "trash").glob("*.cover*"):
-                        if p.name.split(".")[0] not in ids_before:
-                            p.write_bytes(b"changed meanwhile")
-                return disk_full(path, data)
-            win._notify("Other")
-            config.write_file = changed_then_full
+                    real_write(path, changed_bytes)
+                    return disk_full(path, data)
+                return real_write(path, data)
+
+            bin_before = j3c_bin_files()
+            config.write_file = save_other_data
             try:
                 page._remove_games([five, five_b])
             finally:
                 config.write_file = real_write
-            left = [i for i in trash.items("game") if i not in bin_before]
-            left_cover = sorted((config.CONFIG_DIR / "trash").glob(
-                f"{left[0]['id']}.cover*")) if left else []
-            check(config.GAMES_FILE.read_bytes() == saved
-                  and [i["name"] for i in left] == ["J3C Five"]
-                  and page._listed(five) and page._listed(five_b)
-                  and j3c_covers() == covers_before and five_cover.is_file()
-                  and len(left_cover) == 1
-                  and left_cover[0].read_bytes() == b"changed meanwhile"
-                  and j3c_toast() == "Not saved: games.json couldn't be written. In "
-                                     "the trash as well: J3C Five",
-                  f"j3c: an item changed since it was made stays: {j3c_toast()}")
+            copies = new_bin_files(bin_before)
+            original_games = [json.loads(pair[0])["game"] for n, pair in copies.items()
+                              if n.endswith(".json")]
+            check(config.GAMES_FILE.read_bytes() == changed_bytes
+                  and page.games == config.load_games() == changed
+                  and {g["game"]: g for g in original_games} == {
+                      five["game"]: five, five_b["game"]: five_b}
+                  and len(copies) == 3 and j3c_covers() == covers_before
+                  and (five_cover.read_bytes(), config.import_target(five_cover)) == five_original
+                  and all(j3c_bin_files().get(k) == v for k, v in bin_before.items())
+                  and j3c_toast().startswith("Deletion not confirmed in games.json."),
+                  "j3c: same ID with different saved data leaves the original trash pair")
+            close_dialogs(win)
+
+            five, five_b = by_id("j3c:5"), by_id("j3c:5b")
+            before_unreadable = [dict(g) for g in page.games]
+            bin_before = j3c_bin_files()
+
+            def change_then_fail(path, data):
+                if pathlib.Path(path) == config.GAMES_FILE:
+                    for name in new_bin_files(bin_before):
+                        if ".cover." in name:
+                            (config.CONFIG_DIR / "trash" / name).write_bytes(b"changed meanwhile")
+                    real_write(path, broken)
+                    return disk_full(path, data)
+                return real_write(path, data)
+
+            config.write_file = change_then_fail
+            try:
+                page._remove_games([five, five_b])
+            finally:
+                config.write_file = real_write
+            copies = new_bin_files(bin_before)
+            check(config.GAMES_FILE.read_bytes() == broken and page.loaded == config.UNUSABLE
+                  and page.games == before_unreadable and len(copies) == 3
+                  and [pair[0] for n, pair in copies.items() if ".cover." in n]
+                  == [b"changed meanwhile"]
+                  and (five_cover.read_bytes(), config.import_target(five_cover)) == five_original
+                  and all(j3c_bin_files().get(k) == v for k, v in bin_before.items())
+                  and j3c_toast().startswith("Deletion not confirmed in games.json."),
+                  "j3c: unreadable storage and changed trash cover stop all cleanup")
+            close_dialogs(win)
+            real_write(config.GAMES_FILE, saved)
+            page.reload()
+            five, five_b = by_id("j3c:5"), by_id("j3c:5b")
             # Put back from the bin: the bin keeps it until it is saved here
             five_bytes = five_cover.read_bytes()
             bin_before = trash.items("game")
@@ -9406,36 +9566,71 @@ def steps(win):
             item = new_items[0] if new_items else "none"
 
             def bin_files():
-                return sorted((p.name, p.read_bytes()) for p in
-                              (config.CONFIG_DIR / "trash").glob(f"{item}.*"))
+                return {name: pair for name, pair in j3c_bin_files().items()
+                        if name.startswith(item + ".")}
+
             held_bin, saved = bin_files(), config.GAMES_FILE.read_bytes()
             covers_before = j3c_covers()
-            win._notify("Other")
-            done = on_full_disk(lambda: page.restore(item))
-            check(done is False and bin_files() == held_bin and len(held_bin) == 2
-                  and j3c_covers() == covers_before
-                  and config.GAMES_FILE.read_bytes() == saved
-                  and all(g["game"] != "j3c:5" for g in page.games)
-                  and j3c_toast() == "Not saved: games.json couldn't be written.",
-                  f"j3c: put back, not written: all as before {j3c_toast()}")
-            # Its copy of the picture can't be removed again: kept, told
-            real_delete = config.delete_game_cover
-            config.delete_game_cover = lambda *_a, **_k: False
-            try:
-                done = on_full_disk(lambda: page.restore(item))
-            finally:
-                config.delete_game_cover = real_delete
-            check(done is False and bin_files() == held_bin
-                  and len(j3c_covers()) == len(covers_before) + 1
-                  and config.GAMES_FILE.read_bytes() == saved
-                  and j3c_toast() == "Not saved: games.json couldn't be written. A "
-                                     "copy of the picture was left in the folder "
-                                     "of pictures.",
-                  f"j3c: put back, not written, the copy left: told {j3c_toast()}")
+            bin_before = j3c_bin_files()
+            five_b["extra"] = marker
+            expect_error("Could not restore game: can't be written: Object of type object "
+                         "is not JSON serializable")
+            check(page.restore(item) is False and j3c_bin_files() == bin_before
+                  and j3c_covers() == covers_before and config.GAMES_FILE.read_bytes() == saved
+                  and five_b.get("extra") is marker,
+                  "j3c: invalid restore list stops before the cover publication")
+            five_b.pop("extra")
+            close_dialogs(win)
 
+            done = on_full_disk(lambda: page.restore(item))
+            new_covers = dict(j3c_covers()).keys() - dict(covers_before).keys()
+            check(done is False and bin_files() == held_bin and len(held_bin) == 2
+                  and j3c_bin_files() == bin_before and len(new_covers) == 1
+                  and [dict(j3c_covers())[name] for name in new_covers] == [five_bytes]
+                  and config.GAMES_FILE.read_bytes() == saved
+                  and page.games == config.load_games()
+                  and all(g["game"] != "j3c:5" for g in page.games)
+                  and j3c_toast().startswith("Restore not confirmed in games.json.")
+                  and all(name in j3c_toast() for name in new_covers),
+                  "j3c: failed restore keeps the source and confirmed cover copy")
+            close_dialogs(win)
+
+            redirected = {}
+
+            def save_with_another_cover_reference(path, data):
+                if pathlib.Path(path) == config.GAMES_FILE:
+                    changed = json.loads(data)
+                    cover = next(g["cover"] for g in changed if g["game"] == "j3c:5")
+                    other = next(g for g in changed if g["game"] == "j3c:5b")
+                    other["cover"] = cover
+                    remaining = [g for g in changed if g["game"] != "j3c:5"]
+                    file = config.CUSTOM_COVER_DIR / cover
+                    redirected.update(file=file, identity=config.import_target(file),
+                                      data=config.prepare_games(remaining))
+                    real_write(path, redirected["data"])
+                    return disk_full(path, data)
+                return real_write(path, data)
+
+            config.write_file = save_with_another_cover_reference
+            try:
+                done = page.restore(item)
+            finally:
+                config.write_file = real_write
+            file = redirected["file"]
+            check(done is False and j3c_bin_files() == bin_before
+                  and file.read_bytes() == five_bytes and config.import_target(file) == redirected["identity"]
+                  and config.GAMES_FILE.read_bytes() == redirected["data"]
+                  and page.games == config.load_games()
+                  and by_id("j3c:5b").get("cover") == file.name
+                  and all(g["game"] != "j3c:5" for g in page.games)
+                  and file.name in j3c_toast(),
+                  "j3c: a cover referenced by the actual saved list is kept after failure")
+            close_dialogs(win)
+            real_write(config.GAMES_FILE, saved)
+            page.reload()
             def stored(game_id):
                 return [g for g in config.load_games() if g["game"] == game_id]
-            check(page.restore(item) and bin_files() == []
+            check(page.restore(item) and bin_files() == {}
                   and [g.get("cover") for g in stored("j3c:5")]
                   == [g.get("cover") for g in page.games if g["game"] == "j3c:5"]
                   and config.game_cover_path(stored("j3c:5")[0]).read_bytes()
@@ -9446,11 +9641,12 @@ def steps(win):
             bin_before = trash.items("game")
             page._remove_games([back])
             new_items = [i["id"] for i in trash.items("game") if i not in bin_before]
-            trash.drop = lambda _found: False
+            real_drop_item = trash.drop_item
+            trash.drop_item = lambda _found: trash.Removal.KEPT
             try:
                 done = bool(new_items) and page.restore(new_items[0])
             finally:
-                trash.drop = real_drop
+                trash.drop_item = real_drop_item
             check(done is True and len(stored("j3c:5")) == 1
                   and new_items[0] in [i["id"] for i in trash.items("game")]
                   and settle(lambda: j3c_toast() == "“J3C Five” is back, and in "
@@ -9458,12 +9654,229 @@ def steps(win):
                   f"j3c: back, not out of the bin: told {j3c_toast()}")
             # Without a picture
             bin_before = trash.items("game")
+            five_b = by_id("j3c:5b")
             page._remove_games([five_b])
             new_items = [i["id"] for i in trash.items("game") if i not in bin_before]
             check(len(new_items) == 1 and page.restore(new_items[0])
                   and "cover" not in stored("j3c:5b")[0]
                   and new_items[0] not in [i["id"] for i in trash.items("game")],
                   "j3c: put back without a picture")
+            # BETA5-4b.3b: a game that can't be stored is refused before
+            # anything is made: it stays, the bin and the pictures as they were
+            odd = {"game": "j3c:odd", "name": "J3C Odd" + chr(0xD800),
+                   "preset": None, "auto": True}
+            page.games.append(odd)
+            saved, bin_before = config.GAMES_FILE.read_bytes(), trash.items("game")
+            covers_before = j3c_covers()
+            expect_error("Could not delete game: the game's data is incomplete "
+                         "or can't be stored")
+            page._remove_games([odd])
+            check(page._listed(odd) and config.GAMES_FILE.read_bytes() == saved
+                  and trash.items("game") == bin_before
+                  and j3c_covers() == covers_before
+                  and j3c_heading() == "Could not delete game",
+                  f"j3c: a game that can't be stored: refused, nothing made {j3c_heading()}")
+            close_dialogs(win)
+            page.games.remove(odd)
+            # A picture that is a link is never read, copied or removed
+            link = config.CUSTOM_COVER_DIR / "j3c-link.png"
+            page._add("j3c:link", "J3C Link")
+            linked = [g for g in page.games if g["game"] == "j3c:link"][0]
+            linked["cover"] = link.name
+            link.symlink_to(picture)
+            held = picture.read_bytes()
+            saved, bin_before = config.GAMES_FILE.read_bytes(), trash.items("game")
+            covers_before = j3c_covers()
+            expect_error("Could not delete game: the picture j3c-link.png is a "
+                         "link or no regular file; the game was kept")
+            page._remove_games([linked])
+            check(page._listed(linked) and link.is_symlink() and link.readlink() == picture
+                  and picture.read_bytes() == held
+                  and config.GAMES_FILE.read_bytes() == saved
+                  and trash.items("game") == bin_before
+                  and j3c_covers() == covers_before
+                  and j3c_heading() == "Could not delete game",
+                  f"j3c: a picture that is a link: refused, nothing touched {j3c_heading()}")
+            close_dialogs(win)
+            link.unlink()
+            linked.pop("cover")
+            # Both deletions were written. A dependent trash copy changed after saving.
+            page._add("j3c:pic", "J3C Pic")
+            page._add("j3c:picb", "J3C Pic B")
+            pic, dependent = by_id("j3c:pic"), by_id("j3c:picb")
+            page.set_cover(pic, str(picture))
+            dependent["cover"] = pic["cover"]
+            page._save()
+            pic_cover = config.CUSTOM_COVER_DIR / pic["cover"]
+            pic_held = pic_cover.read_bytes(), config.import_target(pic_cover)
+            before_shared = j3c_bin_files()
+            real_save = config.save_prepared_games
+
+            def save_then_tamper(*args, **kwargs):
+                written = real_save(*args, **kwargs)
+                for name, pair in new_bin_files(before_shared).items():
+                    if name.endswith(".json"):
+                        entry = json.loads(pair[0])
+                        if entry["game"]["game"] == dependent["game"]:
+                            damaged = config.CONFIG_DIR / "trash" / entry["cover"]
+                            damaged.write_bytes(b"changed after the save")
+                            error = OSError(errno.ESTALE, "the observed file changed", str(damaged))
+                            expect_error("Deletion Not Confirmed: The games are no longer listed. "
+                                         "Their original pictures were left in place where "
+                                         f"available, and no Undo was offered: {error}")
+                return written
+
+            win._notify("Other")
+            config.save_prepared_games = save_then_tamper
+            try:
+                page._remove_games([pic, dependent])
+            finally:
+                config.save_prepared_games = real_save
+            shared_copies = new_bin_files(before_shared)
+            check(page.games == config.load_games()
+                  and all(g["game"] not in ("j3c:pic", "j3c:picb") for g in page.games)
+                  and len(shared_copies) == 4
+                  and sorted(pair[0] for n, pair in shared_copies.items() if ".cover." in n)
+                  == sorted([pic_held[0], b"changed after the save"])
+                  and (pic_cover.read_bytes(), config.import_target(pic_cover)) == pic_held
+                  and all(j3c_bin_files().get(k) == v for k, v in before_shared.items())
+                  and j3c_toast() == "Other"
+                  and j3c_heading() == "Deletion Not Confirmed",
+                  "j3c: one uncertain dependent copy keeps the shared original and disables Undo")
+            close_dialogs(win)
+
+            def delete_with_undo(game):
+                """The messages _remove_games() gave instead of showing them."""
+                told, real_notify = [], win._notify
+                win._notify = lambda *a, **k: told.append(a)
+                try:
+                    page._remove_games([game])
+                finally:
+                    win._notify = real_notify
+                return told
+            # Undo is bound to the very entry made: that one is put back; another
+            # one there by then (same text, another file) is refused
+            page._add("j3c:undo", "J3C Undo")
+            um = [g for g in page.games if g["game"] == "j3c:undo"][0]
+            page.set_cover(um, str(picture))
+            told = delete_with_undo(um)
+            check(len(told) == 1 and tuple(told[0][:2]) == ("“J3C Undo” deleted", "Undo")
+                  and not page._listed(um),
+                  f"j3c: deleted: Undo offered {[t[0] for t in told]}")
+            told[0][2]()
+            came_back = [g for g in page.games if g["game"] == "j3c:undo"]
+            check(len(came_back) == 1 and config.game_cover_path(came_back[0]) is not None
+                  and config.game_cover_path(came_back[0]).read_bytes() == picture.read_bytes()
+                  and all(i["name"] != "J3C Undo" for i in trash.items("game")),
+                  "j3c: Undo of the very entry made: put back with its picture")
+
+            done_before = config.GAMES_FILE.read_bytes(), j3c_bin_files(), j3c_covers()
+            restore = page.restore
+
+            def should_not_restore(_item):
+                raise AssertionError("an Undo action can only be used once")
+
+            page.restore = should_not_restore
+            try:
+                told[0][2]()
+            finally:
+                page.restore = restore
+            check((config.GAMES_FILE.read_bytes(), j3c_bin_files(), j3c_covers()) == done_before,
+                  "j3c: a second invocation of Undo does nothing")
+
+            told = delete_with_undo(came_back[0])
+            [undo_id] = [i["id"] for i in trash.items("game") if i["name"] == "J3C Undo"]
+            undo_entry = config.CONFIG_DIR / "trash" / f"{undo_id}.json"
+
+            row = next(i for i in trash.items("game") if i["id"] == undo_id)
+            config.write_file(undo_entry, undo_entry.read_bytes())    # another file
+            held_entry = undo_entry.read_bytes(), config.file_seen(undo_entry)
+            saved, covers_before = config.GAMES_FILE.read_bytes(), j3c_covers()
+            changed_selection = "Could not restore game: the observed trash entry or its picture changed"
+            expect_error(changed_selection)
+            told[0][2]()
+            check(all(g["game"] != "j3c:undo" for g in page.games)
+                  and config.GAMES_FILE.read_bytes() == saved
+                  and (undo_entry.read_bytes(), config.file_seen(undo_entry)) == held_entry
+                  and j3c_covers() == covers_before
+                  and j3c_heading() == "Could not restore game",
+                  f"j3c: Undo of another entry: refused, nothing changed {j3c_heading()}")
+            close_dialogs(win)
+            held = j3c_bin_files()
+            expect_error(changed_selection)
+            win._restore_from_trash(row)
+            check(j3c_bin_files() == held and j3c_covers() == covers_before
+                  and config.GAMES_FILE.read_bytes() == saved
+                  and all(g["game"] != "j3c:undo" for g in page.games),
+                  "j3c: a replaced entry cannot be restored from its stale dialog row")
+            close_dialogs(win)
+
+            for change in ("replaced", "removed", "mtime restored"):
+                game_id = f"j3c:{change}"
+                page._add(game_id, f"J3C {change}")
+                candidate = by_id(game_id)
+                page.set_cover(candidate, str(picture))
+                before = j3c_bin_files()
+                told = delete_with_undo(candidate)
+                new = new_bin_files(before)
+                cover_name = next(name for name in new if ".cover." in name)
+                cover = config.CONFIG_DIR / "trash" / cover_name
+                prior = cover.stat()
+                if change == "replaced":
+                    config.write_file(cover, cover.read_bytes())
+                    assert cover.stat().st_ino != prior.st_ino
+                elif change == "removed":
+                    cover.unlink()
+                else:
+                    raw = cover.read_bytes()
+                    cover.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+                    os.utime(cover, ns=(prior.st_atime_ns, prior.st_mtime_ns))
+                    now = cover.stat()
+                    assert (now.st_ino, now.st_size, now.st_mtime_ns) == (
+                        prior.st_ino, prior.st_size, prior.st_mtime_ns)
+                unchanged = config.GAMES_FILE.read_bytes(), j3c_bin_files(), j3c_covers()
+                expect_error(changed_selection)
+                told[0][2]()
+                check(all(g["game"] != game_id for g in page.games)
+                      and (config.GAMES_FILE.read_bytes(), j3c_bin_files(), j3c_covers())
+                      == unchanged,
+                      f"j3c: Undo refuses its {change} cover and preserves all files")
+                close_dialogs(win)
+
+            # A picture already gone from the bin: back without one, told
+            page._add("j3c:gone", "J3C Gone")
+            gone = [g for g in page.games if g["game"] == "j3c:gone"][0]
+            page.set_cover(gone, str(picture))
+            bin_before = trash.items("game")
+            page._remove_games([gone])
+            [gone_id] = [i["id"] for i in trash.items("game") if i not in bin_before]
+            for p in (config.CONFIG_DIR / "trash").glob(f"{gone_id}.cover*"):
+                p.unlink()
+            check(page.restore(gone_id) and [g.get("cover") for g in stored("j3c:gone")] == [None]
+                  and gone_id not in [i["id"] for i in trash.items("game")]
+                  and settle(lambda: j3c_toast() == "“J3C Gone” is back without its "
+                                                    "picture: it was missing in the trash", 2),
+                  f"j3c: back without the picture it lacked: told {j3c_toast()}")
+            # A picture another game still uses stays; the bin holds its copy
+            page._add("j3c:sa", "J3C Share A")
+            page._add("j3c:sb", "J3C Share B")
+            share_a = [g for g in page.games if g["game"] == "j3c:sa"][0]
+            share_b = [g for g in page.games if g["game"] == "j3c:sb"][0]
+            page.set_cover(share_a, str(picture))
+            share_b["cover"] = share_a["cover"]
+            page._save()
+            shared_name = share_a["cover"]
+            shared = config.CUSTOM_COVER_DIR / shared_name
+            before = j3c_bin_files()
+            told = delete_with_undo(share_a)
+            copies = [pair[0] for n, pair in new_bin_files(before).items() if ".cover." in n]
+            check(len(told) == 1 and told[0][1] == "Undo"
+                  and told[0][0] == ("“J3C Share A” deleted Pictures still used by other games "
+                                     f"were kept: {shared_name}.")
+                  and shared.is_file() and shared.read_bytes() == picture.read_bytes()
+                  and [g["game"] for g in page.games if g.get("cover") == shared_name]
+                  == ["j3c:sb"] and copies == [picture.read_bytes()],
+                  f"j3c: a picture still used stays, its copy in the bin {[t[0] for t in told]}")
             # Missing when read, still missing, writing fails: not read again
             config.GAMES_FILE.unlink()
             page.reload()
@@ -9540,6 +9953,105 @@ def steps(win):
             check(page._remove_cover(nine) is None and not new.exists()
                   and "cover" not in nine_stored(),
                   "j3c: removed and written: the picture gone")
+
+            # BETA5-4b.3d.1: what the bin tells after a restore whose cleanup
+            # is not complete. restore(), drop_item() and the message are the
+            # product's own; only a file system operation is made to fail.
+            def restore_with_picture(game_id, name):
+                """A game with a picture, deleted into the bin: its item id,
+                the bin as it was then, the picture's bytes, the game."""
+                page._add(game_id, name)
+                added = by_id(game_id)
+                check(page.set_cover(added, str(picture)), f"j3c: {name}: a picture")
+                cover_bytes = config.game_cover_path(added).read_bytes()
+                game_before = dict(added)
+                before = trash.items("game")
+                page._remove_games([added])
+                made = [i["id"] for i in trash.items("game") if i not in before]
+                item_id = made[0] if len(made) == 1 else "none"
+                files = {n: v for n, v in j3c_bin_files().items()
+                         if n.startswith(item_id + ".")}
+                check(len(made) == 1 and len(files) == 2 and not page._listed(added)
+                      and sum(".cover." in n for n in files) == 1,
+                      f"j3c: {name}: deleted, the entry and its picture in the bin")
+                return item_id, j3c_bin_files(), cover_bytes, game_before
+
+            def back_with_picture(game_id, game_before, cover_bytes):
+                """Whether the game is stored and listed as before, with its
+                picture's bytes: its data, memory and file."""
+                kept_game = [g for g in config.load_games() if g["game"] == game_id]
+                data = {k: v for k, v in game_before.items() if k != "cover"}
+                return (len(kept_game) == 1 and kept_game[0].get("cover") is not None
+                        and {k: v for k, v in kept_game[0].items() if k != "cover"} == data
+                        and page.games == config.load_games()
+                        and by_id(game_id).get("cover") == kept_game[0]["cover"]
+                        and config.game_cover_path(kept_game[0]).read_bytes() == cover_bytes)
+
+            # A: the picture of the entry is removed, then the entry's own
+            # unlink fails (the relative unlink in the bin folder): PARTIAL
+            part_id, all_before, part_bytes, part_game = restore_with_picture(
+                "j3c:partial", "J3C Partial")
+            envelope = [n for n in all_before
+                        if n.startswith(part_id + ".") and ".cover." not in n]
+            refused = []
+            real_unlink = os.unlink
+
+            def refuse_entry(name, *, dir_fd=None):
+                if dir_fd is not None and name in envelope:
+                    refused.append((name, os.path.samestat(
+                        os.fstat(dir_fd), (config.CONFIG_DIR / "trash").stat())))
+                    raise OSError(errno.EIO, "synthetic entry unlink failure")
+                return real_unlink(name, dir_fd=dir_fd)
+
+            os.unlink = refuse_entry
+            try:
+                done = page.restore(part_id)
+            finally:
+                os.unlink = real_unlink
+            check(done is True and len(envelope) == 1
+                  and refused == [(envelope[0], True)]
+                  and back_with_picture("j3c:partial", part_game, part_bytes)
+                  and j3c_bin_files() == {n: v for n, v in all_before.items()
+                                          if ".cover." not in n or not
+                                          n.startswith(part_id + ".")}
+                  and settle(lambda: j3c_toast() == "“J3C Partial” is back. The "
+                                     "trash picture was removed, but cleanup of "
+                                     "the entry could not be confirmed.", 2),
+                  f"j3c: restored, the entry not removed: told as partial {j3c_toast()}")
+            close_dialogs(win)
+
+            # B: cleanup can't be confirmed: the picture in the bin changed
+            # just before drop_item() looked at it (the closest that can be
+            # made without replacing it: between the last confirmation of the
+            # restore and the cleanup's own check); nothing is removed
+            kept_id, all_before, kept_bytes, kept_game = restore_with_picture(
+                "j3c:unconfirmed", "J3C Unconfirmed")
+            kept_cover = [n for n in all_before
+                          if n.startswith(kept_id + ".") and ".cover." in n]
+            real_drop = trash.drop_item
+            changed_bytes = b"changed before the cleanup"
+
+            def change_then_drop(found):
+                found.reference.cover.path.write_bytes(changed_bytes)
+                return real_drop(found)
+
+            trash.drop_item = change_then_drop
+            try:
+                done = page.restore(kept_id)
+            finally:
+                trash.drop_item = real_drop
+            after = j3c_bin_files()
+            check(done is True and len(kept_cover) == 1
+                  and back_with_picture("j3c:unconfirmed", kept_game, kept_bytes)
+                  and after.keys() == all_before.keys()
+                  and after[kept_cover[0]][0] == changed_bytes
+                  and all(after[n] == v for n, v in all_before.items()
+                          if n != kept_cover[0])
+                  and settle(lambda: j3c_toast() == "“J3C Unconfirmed” is back. "
+                                     "Trash cleanup could not be confirmed.", 2)
+                  and "in the trash as well" not in j3c_toast(),
+                  f"j3c: restored, cleanup not confirmed: told so {j3c_toast()}")
+            close_dialogs(win)
         finally:
             j3c_put_back(kept)
             if copied is not None:
@@ -9547,9 +10059,8 @@ def steps(win):
             for name, _data in j3c_covers():        # the pictures made here
                 if name not in covers_at_start:
                     (config.CUSTOM_COVER_DIR / name).unlink(missing_ok=True)
-            for item in trash.items("game"):
-                if item["name"].startswith("J3C"):
-                    trash.remove(item["id"])
+            for name in j3c_bin_files().keys() - bin_at_start.keys():      # only this fixture's files
+                (config.CONFIG_DIR / "trash" / name).unlink()
             win._trash_changed()
     yield "games.json can't be saved", games_refused
 
@@ -9691,43 +10202,325 @@ def steps(win):
 
     def not_utf8():
         bad = config.CONFIG_DIR / "Latin.json"
-        bad.write_bytes(b'{"name": "N\xfcrburgring", "values": {"FF": 50}}')
-        win._presets_changed()
-        win._delete_presets([bad])
-        check(not bad.exists(), "a preset file that is no UTF-8 can be deleted")
-        trash.empty()
-        win._trash_changed()
+        raw = b'{"name": "N\xfcrburgring", "values": {"FF": 50}}\r\n'
+        before = trash.items("preset")
+        bad.write_bytes(raw)
+        try:
+            win._presets_changed()
+            win._delete_presets([bad])
+            check(not bad.exists(), "a preset file that is no UTF-8 can be deleted")
+            added = [i for i in trash.items("preset") if i not in before]
+            check(len(added) == 1 and added[0]["name"] == "Latin"
+                  and added[0]["reference"].path.suffix == ".preset-trash",
+                  "Latin-1 preset in a concrete byte envelope")
+            check(callable(win._toast_action), "Undo is offered for the removed source")
+            win._on_toast_button(win._toast)
+            check(bad.is_file() and bad.read_bytes() == raw and trash.items("preset") == before
+                  and j3c_toast() == "Preset restored as “Latin.json”",
+                  "Undo restores the exact Latin-1 bytes and names the file")
+        finally:
+            bad.unlink(missing_ok=True)
+            win._presets_changed()
+            win._trash_changed()
     yield "delete a file that is no UTF-8", not_utf8
 
     def folder_partly_deleted():
-        """Delete with Presets, but one can't go: its folder stays."""
-        first, second = config.preset_path("Part A"), config.preset_path("Part B")
-        config.write_preset(first, "Part A", {"FF": 10}, "Partly")
-        config.write_preset(second, "Part B", {"FF": 20}, "Partly")
+        """One confirmed removal, one refusal, and one unattempted member."""
+        first, second, third = (config.preset_path(name) for name in ("Part A", "Part B", "Part C"))
+        for path, value in ((first, 10), (second, 20), (third, 30)):
+            config.write_preset(path, path.stem, {"FF": value}, "Partly")
+        saved = {path: path.read_bytes() for path in (first, second, third)}
+        before = trash.items("preset")
         win._presets_changed()
-        real = trash.put_preset
+        real_put, real_restore = trash.put_preset, trash.restore_preset
+        attempted, undone = [], []
 
-        def fail_second(path):
-            if pathlib.Path(path) == second:
-                raise OSError("Disk full")
-            return real(path)
-        trash.put_preset = fail_second
+        def fail_second(path, **kwargs):
+            attempted.append(path)
+            if path == second:
+                return trash.PresetDeletion(path, path.stem, trash.DeleteState.FAILED, True,
+                                            error=OSError("Disk full"))
+            return real_put(path, **kwargs)
+
+        def restore(reference):
+            undone.append(reference)
+            return real_restore(reference)
+
         try:
-            win._delete_presets([first, second], folder="Partly")
+            trash.put_preset = fail_second
+            win._delete_presets([first, second, third], folder="Partly")
             check(config.preset_folder(second) == "Partly"
                   and "Partly" in config.list_folders(),
                   "the folder stays with the preset that could not be deleted")
+            check(attempted == [first, second] and not first.exists()
+                  and all(path.read_bytes() == saved[path] for path in (second, third)),
+                  "the remaining members and their bytes are preserved")
+            check(j3c_heading() == "Could not delete preset"
+                  and win.get_visible_dialog().get_body() == "Disk full",
+                  "the attempted failure is shown")
             check(win._toast_text.get_label() == "“Part A” deleted",
                   f"told what was deleted: {win._toast_text.get_label()!r}")
-        finally:
-            trash.put_preset = real
+            added = [i for i in trash.items("preset") if i not in before]
+            check(len(added) == 1 and added[0]["name"] == "Part A",
+                  "only the removed file has an entry")
             close_dialogs(win)
-            second.unlink(missing_ok=True)
+            undo = win._toast_action
+            check(callable(undo), "the successful part has an Undo")
+            trash.restore_preset = restore
+            win._on_toast_button(win._toast)
+            if callable(undo):
+                undo()
+            check(undone == [i["reference"] for i in added] and first.read_bytes() == saved[first]
+                  and trash.items("preset") == before, "Undo consumed the concrete entry once")
+        finally:
+            trash.put_preset, trash.restore_preset = real_put, real_restore
+            close_dialogs(win)
+            for path in saved:
+                path.unlink(missing_ok=True)
             config.delete_folder("Partly")
             trash.empty()
             win._presets_changed()
             win._trash_changed()
     yield "folder deleted in part", folder_partly_deleted
+
+    def preset_restore_name_collision():
+        path = config.preset_path("Trash Collision")
+        alternate = config.preset_path("Trash Collision (2)")
+        raw = b'{\r\n"name":"Trash Collision", "values":{"FF":11}, "future":99\r\n}\r\n'
+        occupied = b'{"name":"Trash Collision","values":{"FF":22}}\n'
+        before = trash.items("preset")
+        path.write_bytes(raw)
+        try:
+            win._delete_presets([path])
+            check(not path.exists(), "original name vacated")
+            path.write_bytes(occupied)
+            occupant = config.import_target(path)
+            win._on_toast_button(win._toast)
+            check(path.read_bytes() == occupied and config.import_target(path) == occupant
+                  and alternate.is_file() and alternate.read_bytes() == raw,
+                  "both complete byte sequences survive the restore collision")
+            check(config.read_preset(alternate)[0] == config.read_preset(path)[0] == "Trash Collision"
+                  and j3c_toast() == "Preset restored as “Trash Collision (2).json”"
+                  and trash.items("preset") == before,
+                  "the embedded names agree and the toast names the alternate file")
+        finally:
+            path.unlink(missing_ok=True)
+            alternate.unlink(missing_ok=True)
+            win._presets_changed()
+            win._trash_changed()
+    yield "preset restore keeps bytes under an alternate name", preset_restore_name_collision
+
+    def preset_delete_keeps_source():
+        first = config.preset_path("Trash Kept Source")
+        second = config.preset_path("Trash Untouched Source")
+        first.write_bytes(b'{"name":"Trash Kept Source","values":{"FF":50}}\n')
+        second.write_bytes(b'{"name":"Trash Untouched Source","values":{"FF":40}}')
+        files = {path: (path.read_bytes(), config.import_target(path)) for path in (first, second)}
+        kept_active = (win.active_preset, win.active_values, win.preset_state, win.preset_adjusted,
+                       win._pending_preset, win._confirmed_here, win._preset_unwritten)
+        old_slots = win._slot_presets
+        key = (False, "1")
+        old_games = win.games_page.games
+        game = dict(game="smoke:trash-source", name="Trash Test Game", auto=False, preset=first.name)
+        cfg_games = config.GAMES_FILE
+        disk_games = cfg_games.read_bytes() if cfg_games.exists() else None
+        real_unlink, real_id, real_refresh = os.unlink, trash._new_id, win.games_page.refresh
+        id_ = "smoke-source-kept"
+        entry = config.CONFIG_DIR / "trash" / f"{id_}.preset-trash"
+        detail = "Synthetic source unlink refusal"
+        body = f"Original kept at “{first}”. Trash copy at “{entry}”. {detail}"
+        refreshed = []
+
+        def unlink(name, *, dir_fd=None):
+            if name == first.name and dir_fd is not None:
+                check(os.path.samestat(os.fstat(dir_fd), first.parent.stat()),
+                      "unlink bound to the source directory")
+                raise PermissionError(detail)
+            return real_unlink(name, dir_fd=dir_fd)
+
+        def refresh():
+            refreshed.append(True)
+            return real_refresh()
+
+        try:
+            close_dialogs(win)
+            win.games_page.games = old_games + [game]
+            win._set_active_preset(first, {"FF": 50})
+            win._slot_presets = {**old_slots, key: first}
+            win._drop_message_actions()
+            shown = win._show_trash("preset")
+            win.games_page.refresh = refresh
+            trash._new_id, os.unlink = lambda: id_, unlink
+            expect_error(f"Could not delete preset: {body}")
+            try:
+                win._delete_presets([first, second])
+            finally:
+                trash._new_id, os.unlink = real_id, real_unlink
+            check(j3c_heading() == "Could not delete preset"
+                  and win.get_visible_dialog().get_body() == body,
+                  "the two observed locations are reported")
+            check({path: (path.read_bytes(), config.import_target(path)) for path in files} == files
+                  and entry.is_file() and any(i["id"] == id_ for i in shown.items),
+                  "both originals and the new visible trash copy are present")
+            check(first in win._preset_names and second in win._preset_names and refreshed
+                  and win.active_preset == first and win._slot_presets.get(key) == first
+                  and win._toast_action is None, "lists refreshed without clearing or offering Undo")
+            check(win.games_page.games == old_games + [game]
+                  and game["preset"] == first.name
+                  and (cfg_games.read_bytes() if cfg_games.exists() else None) == disk_games,
+                  "game assignment stays file-based and unchanged")
+        finally:
+            trash._new_id, os.unlink = real_id, real_unlink
+            win.games_page.refresh = real_refresh
+            close_dialogs(win)
+            entry.unlink(missing_ok=True)
+            for path in files:
+                path.unlink(missing_ok=True)
+            (win.active_preset, win.active_values, win.preset_state, win.preset_adjusted,
+             win._pending_preset, win._confirmed_here, win._preset_unwritten) = kept_active
+            win._slot_presets, win.games_page.games = old_slots, old_games
+            win._presets_changed()
+            win._trash_changed()
+    yield "preset copy kept after the first source removal fails", preset_delete_keeps_source
+
+    def preset_restore_keeps_trash():
+        source = config.preset_path("Trash Partial Restore")
+        raw = b'{\r"name":"Trash Partial Restore","values":{"FF":11}}\r'
+        source.write_bytes(raw)
+        deleted = trash.put_preset(source)
+        check(deleted.state is trash.DeleteState.DELETED, "created the restore fixture")
+        entry = deleted.entry.path
+        held = entry.read_bytes(), config.import_target(entry)
+        real_unlink = os.unlink
+        detail = "Synthetic restored entry unlink refusal"
+        body = f"Preset saved at “{source}”. Trash entry kept at “{entry}”. {detail}"
+
+        def refuse(name, *, dir_fd=None):
+            if name == entry.name and dir_fd is not None:
+                check(os.path.samestat(os.fstat(dir_fd), entry.parent.stat()),
+                      "cleanup bound to the observed trash directory")
+                raise PermissionError(detail)
+            return real_unlink(name, dir_fd=dir_fd)
+
+        try:
+            close_dialogs(win)
+            shown = win._show_trash("preset")
+            [selected] = [i for i in shown.items if i["reference"] == deleted.entry]
+            win._drop_message_actions()
+            before_toast = j3c_toast()
+            expect_error(f"Could not restore presets: {body}")
+            try:
+                os.unlink = refuse
+                win._restore_from_trash(selected)
+            finally:
+                os.unlink = real_unlink
+            check(j3c_heading() == "Could not restore presets"
+                  and win.get_visible_dialog().get_body() == body,
+                  "restore reports the two surviving copies")
+            check(source.read_bytes() == raw and (entry.read_bytes(), config.import_target(entry)) == held
+                  and source in win._preset_names
+                  and any(i["reference"] == deleted.entry for i in shown.items)
+                  and j3c_toast() == before_toast, "both lists refreshed without a success toast")
+        finally:
+            close_dialogs(win)
+            source.unlink(missing_ok=True)
+            entry.unlink(missing_ok=True)
+            win._presets_changed()
+            win._trash_changed()
+    yield "preset restore reports retained trash entry", preset_restore_keeps_trash
+
+    def preset_folder_confirmation_binds_members():
+        kept = j3c_keep()
+        first = config.preset_path("Trash Confirmed")
+        late = config.preset_path("Trash Late")
+        moved = config.preset_path("Trash Moved")
+        old_bin = trash.items("preset")
+        kept_active = (win.active_preset, win.active_values, win.preset_state, win.preset_adjusted,
+                       win._pending_preset, win._confirmed_here, win._preset_unwritten)
+        old_slots, slot_key = win._slot_presets, (False, "1")
+        try:
+            close_dialogs(win)
+            config.write_preset(first, first.stem, {"FF": 11}, "Trash Fixed")
+            win._ask_delete_folder("Trash Fixed", 1)
+            dialog = win.get_visible_dialog()
+            late.write_bytes(b'{"name":"Trash Late","folder":"Trash Fixed","future":1}\r\n')
+            late_before = late.read_bytes(), config.import_target(late)
+            dialog.emit("response", "all")
+            check(not first.exists() and "Trash Fixed" in win.folder_flows
+                  and (late.read_bytes(), config.import_target(late)) == late_before,
+                  "a new member stays byte-identical and the kept folder stays")
+            check("It may still contain presets." in j3c_toast(), "the kept folder is reported")
+
+            close_dialogs(win)
+            config.write_preset(moved, moved.stem, {"FF": 22}, "Trash Moving")
+            win._set_active_preset(moved, {"FF": 22})
+            win._slot_presets = {**old_slots, slot_key: moved}
+            win._drop_message_actions()
+            win._ask_delete_folder("Trash Moving", 1)
+            dialog = win.get_visible_dialog()
+            config.set_preset_folder(moved, "Trash Moved Out")
+            before = moved.read_bytes(), config.import_target(moved)
+            body = "the preset changed since confirmation"
+            expect_error(f"Could not delete preset: {body}")
+            dialog.emit("response", "all")
+            check(j3c_heading() == "Could not delete preset" and win.get_visible_dialog().get_body() == body
+                  and (moved.read_bytes(), config.import_target(moved)) == before
+                  and config.preset_folder(moved) == "Trash Moved Out",
+                  "a preset moved after confirmation is neither rewritten nor removed")
+            check(win.active_preset == moved and win._slot_presets.get(slot_key) == moved
+                  and win._toast_action is None,
+                  "a refused deletion keeps the active and slot associations and offers no Undo")
+            check([i["name"] for i in trash.items("preset") if i not in old_bin] == [first.stem],
+                  "only the originally confirmed preset in the first dialog went to the trash")
+        finally:
+            close_dialogs(win)
+            for item in trash.items("preset"):
+                if item not in old_bin and item["name"] == first.stem:
+                    trash.remove(item["id"], selected=item)
+            for path in (first, late, moved):
+                path.unlink(missing_ok=True)
+            j3c_put_back(kept)
+            (win.active_preset, win.active_values, win.preset_state, win.preset_adjusted,
+             win._pending_preset, win._confirmed_here, win._preset_unwritten) = kept_active
+            win._slot_presets = old_slots
+            win._presets_changed()
+            win._trash_changed()
+    yield "preset folder delete uses the confirmed membership", preset_folder_confirmation_binds_members
+
+    def preset_undo_rejects_replaced_entry():
+        source = config.preset_path("Trash Stale Undo")
+        source.write_bytes(b'{"name":"Trash Stale Undo","values":{"FF":17}}\n')
+        entry = None
+        try:
+            close_dialogs(win)
+            win._delete_presets([source])
+            [item] = [i for i in trash.items("preset") if i["name"] == source.stem]
+            entry = item["reference"].path
+            undo = win._toast_action
+            check(not source.exists() and callable(undo), "the actual Undo was offered")
+            replacement = entry.with_suffix(".replacement")
+            raw = entry.read_bytes()
+            replacement.write_bytes(raw)
+            replacement.replace(entry)
+            held = config.import_target(entry)
+            body = "the trash entry changed since it was selected"
+            expect_error(f"Could not restore presets: {body}")
+            win._on_toast_button(win._toast)
+            check(j3c_heading() == "Could not restore presets" and win.get_visible_dialog().get_body() == body
+                  and not source.exists() and entry.read_bytes() == raw
+                  and config.import_target(entry) == held, "stale Undo did not act on the replacement")
+            if callable(undo):
+                undo()
+            check(config.import_target(entry) == held and not source.exists(),
+                  "even a refused Undo consumes its action")
+        finally:
+            close_dialogs(win)
+            source.unlink(missing_ok=True)
+            if entry is not None:
+                entry.unlink(missing_ok=True)
+            win._presets_changed()
+            win._trash_changed()
+    yield "preset Undo rejects a replaced entry", preset_undo_rejects_replaced_entry
 
     def folder_move_stops_partway():
         """A failed second move leaves the first visible and reports both."""
@@ -11981,6 +12774,9 @@ def steps(win):
                  ("config", "save_games"), ("config", "set_setting"),
                  ("config", "copy_game_cover"), ("config", "delete_game_cover"),
                  ("trash", "put_game"), ("trash", "read_game"), ("trash", "drop"),
+                 ("trash", "bin_game"), ("trash", "drop_item"),
+                 ("trash", "prepare_game"), ("trash", "publish_game"),
+                 ("config", "save_prepared_games"), ("config", "publish_game_bytes"),
                  ("tasks", "in_thread"), ("cover_search", "CoverSearch"),
                  ("window", "write_values"), ("window", "write_tuning"),
                  ("display", "write"))

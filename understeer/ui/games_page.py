@@ -423,155 +423,246 @@ class GamesPage:
         game["auto"] = auto
         self._save(before)
 
+    @staticmethod
+    def _relevant(game):
+        """What of a game counts when games.json is read back."""
+        return (game["game"], game["name"], game["preset"], game["auto"],
+                game.get("cover"), game.get("steamgriddb"))
+
+    def _prepare_games(self, games):
+        checked = [trash.check_game(game) for game in games]
+        return config.prepare_games(checked), [self._relevant(game) for game in checked]
+
+    def _confirm_trash_save(self, intended, expected):
+        """Use the best readable games-list state, even after a write error."""
+        listed, state = config.read_games()
+        confirmed = (state == config.OK
+                     and [self._relevant(game) for game in listed] == expected)
+        if confirmed:
+            self.games = intended
+        elif state in (config.OK, config.MISSING):
+            self.games = listed
+        self.loaded = state
+        return confirmed
+
+    @staticmethod
+    def _trash_paths(paths):
+        return _("Copies may remain in the trash folder: {files}.").format(
+            files=", ".join(path.name for path in paths))
+
+    def _refresh_trash_change(self):
+        GLib.idle_add(lambda: self.refresh() and False)
+        self.window._trash_changed()
+
     def _remove_games(self, removed):
-        """Put games in the bin, with their preset and picture; the message
-        offers Undo, and they stay in the bin (the Trash button). Nothing
-        happens if games.json can't be saved, as far as that is known
-        before (_can_save()). Only games listed here, these very objects
-        (_listed()): nothing of one held from before goes to the bin."""
+        """Prepare the exact remaining list, then publish and confirm its copies."""
         if self._retired("delete games"):
             return
-        removed = [g for g in removed if self._listed(g)]
+        removed = [game for game in removed if self._listed(game)]
         if not removed or not self._can_save():
             return
-        before = self._copy()
-        # (game, its item in the bin, its picture, file_seen() of that,
-        # the item's files as made): the picture stays in its folder
-        # (copied into the bin) until the games are saved without the game
-        put = []
+
+        prepared = []
+        reserved = set()
         for game in removed:
-            cover = config.game_cover_path(game)
-            seen = config.file_seen(cover) if cover is not None else None
-            made = {}
             try:
-                put.append((game, trash.put_game(game, keep_cover=True,
-                                                 made=made),
-                            cover, seen, made))
-            except OSError as e:
+                plan = trash.prepare_game(game, reserved)
+            except trash.CoverError as e:
+                self.window._error(_("Could not delete game"), str(e))
+                return
+            except (trash.Error, OSError, ValueError, TypeError, RecursionError, MemoryError) as e:
                 self.window._error(_("Could not delete game"), str(e))
                 break
-            log.info("Removed game %s (%s)", game["name"], game["game"])
-        if not put:
+            prepared.append((game, plan))
+            reserved.add(plan.item_id)
+        if not prepared:
             return
-        items = [item for _game, item, _cover, _seen, _made in put]
-        gone = set(id(g) for g, _item, _cover, _seen, _made in put)
-        self.games = [g for g in self.games if id(g) not in gone]
-        if self._write_games():
-            self.loaded = config.OK
-        else:
-            self._not_deleted(before, put)
-            self.window._trash_changed()
-            return
-        for _game, _item, cover, seen, _made in put:
-            if cover is not None:       # its copy is in the bin
-                config.delete_game_cover(cover, self.games, seen)
-        GLib.idle_add(lambda: self.refresh() and False)
-        self.window._trash_changed()
-        text = (_("“{name}” deleted").format(name=short(removed[0]["name"]))
-                if len(items) == 1 else
-                _("Games deleted: {n}").format(n=len(items)))
 
-        def undo():
-            for item in items:
-                if not self.restore(item):
+        removed_objects = {id(game) for game, _plan in prepared}
+        removed_ids = {game["game"] for game, _plan in prepared}
+        remaining = [game for game in self.games if id(game) not in removed_objects]
+        try:
+            data, expected = self._prepare_games(remaining)
+            if len(removed_ids) != len(prepared) or removed_ids.intersection(
+                    game_id for game_id, *_fields in expected):
+                raise trash.Error("a game ID is listed more than once")
+            for _game, plan in prepared:
+                plan.verify_source()
+        except (trash.Error, OSError, ValueError, TypeError, RecursionError, MemoryError) as e:
+            self.window._error(_("Could not delete game"), str(e))
+            return
+
+        copies = []
+        paths = []
+        for game, plan in prepared:
+            result = trash.publish_game(plan)
+            if result.state is not trash.GameState.COPIED:
+                paths.extend(result.left)
+                text = str(result.error) if result.error is not None else _(
+                    "The game could not be put in the trash.")
+                if paths:
+                    text += " " + self._trash_paths(paths)
+                self._refresh_trash_change()
+                self.window._error(_("Could not delete game"), text)
+                return
+            copies.append((game, result))
+            paths.extend(result.reference.seen)
+        try:
+            for _game, copy in copies:
+                copy.verify()
+                if copy.original is not None:
+                    copy.original.verify()
+        except (OSError, MemoryError) as e:
+            self._refresh_trash_change()
+            self.window._error(_("Deletion Not Confirmed"),
+                               f"{e}. {self._trash_paths(paths)}")
+            return
+
+        saved = config.save_prepared_games(data, self.loaded)
+        confirmed = self._confirm_trash_save(remaining, expected)
+        if not saved or not confirmed:
+            self._refresh_trash_change()
+            self.window._notify(_("Deletion not confirmed in {file}. {copies}").format(
+                file=config.GAMES_FILE.name, copies=self._trash_paths(paths)))
+            return
+
+        shared = {}
+        try:
+            for _game, copy in copies:
+                copy.verify()
+                if copy.original is not None:
+                    copy.original.verify()
+                if copy.cover is not None:
+                    shared.setdefault(copy.cover, []).append(copy)
+        except (OSError, MemoryError) as e:
+            self._refresh_trash_change()
+            self.window._error(_("Deletion Not Confirmed"), _(
+                "The games are no longer listed. Their original pictures were "
+                "left in place where available, and no Undo was offered: {why}").format(why=e))
+            return
+
+        used = {game.get("cover") for game in self.games}
+        kept = []
+        for path, dependent in shared.items():
+            if path.name in used:
+                kept.append(path.name)
+                continue
+            try:
+                for copy in dependent:
+                    copy.verify()
+                if not self._confirm_trash_save(remaining, expected):
+                    raise trash.Error("the saved games list changed before picture cleanup")
+                dependent[0].original.remove()
+            except (OSError, MemoryError) as e:
+                self._refresh_trash_change()
+                self.window._error(_("Deletion Not Confirmed"), _(
+                    "Picture cleanup stopped at {file}: {why}").format(file=path.name, why=e))
+                return
+
+        self._refresh_trash_change()
+        undo = [copy.reference for _game, copy in copies]
+        text = (_("“{name}” deleted").format(name=short(copies[0][0]["name"]))
+                if len(undo) == 1 else _("Games deleted: {n}").format(n=len(undo)))
+        if kept:
+            text += " " + _("Pictures still used by other games were kept: {files}.").format(
+                files=", ".join(kept))
+
+        def run_undo():
+            pending = tuple(undo)
+            undo.clear()
+            for index, reference in enumerate(pending):
+                if not self.restore(reference):
+                    if index:
+                        self.window._notify(_("Restored {n} of {total} games.").format(
+                            n=index, total=len(pending)))
                     break
 
-        self.window._notify(text, _("Undo"), undo)
-
-    def _not_deleted(self, before, put):
-        """games.json wasn't written after the games of put went to the
-        bin (_remove_games(); their pictures are where they were): the
-        games here are all as before. The item of each comes out of the
-        bin again (trash.read_game(), trash.drop()), but only if it is the
-        one put there, unchanged since it was made (its file and its copy
-        of the picture, as put_game() made them; not known: changed),
-        games.json lists the game and its picture is still the one
-        copied: else the item may be the only copy, and stays (a
-        copy, as the game is here too; nothing is tried again). Told what
-        is where (also after an automatic refusal: this was asked for)."""
-        listed, state = config.read_games()
-        on_disk = {g["game"] for g in listed} if state == config.OK else set()
-        left = []
-        for game, item, cover, seen, made in put:
-            if game["game"] not in on_disk:
-                why = f"{config.GAMES_FILE.name} doesn't list it"
-            elif cover is not None and config.file_seen(cover) != seen:
-                why = f"its picture {cover.name} changed or went"
-            else:
-                try:
-                    found = trash.read_game(item, [])
-                except (trash.Error, OSError) as e:
-                    found, why = None, f"it can't be read again: {e}"
-                if found is not None and found.game.get("game") != game["game"]:
-                    why = "it holds another game"
-                elif found is not None and (not made or found.seen != made):
-                    why = "it changed since it was put there"
-                elif found is not None and not trash.drop(found):
-                    why = "it couldn't be taken out"
-                elif found is not None:
-                    log.info("Game %s taken back out of the bin: %s wasn't "
-                             "written", game["game"], config.GAMES_FILE.name)
-                    continue
-            log.warning("Game %s left in the bin as well (%s): %s wasn't "
-                        "written", game["game"], why, config.GAMES_FILE.name)
-            left.append(game)
-        self._put_back(before)
-        if state == config.UNUSABLE:
-            self.loaded = config.UNUSABLE
-        GLib.idle_add(lambda: self.refresh() and False)
-        name = config.GAMES_FILE.name
-        if not left:
-            self.window._notify(_("Not saved: {file} couldn't be written.")
-                                .format(file=name))
-            return
-        self.window._notify(_(
-            "Not saved: {file} couldn't be written. In the trash as well: "
-            "{games}").format(
-                file=name, games=", ".join(short(g["name"]) for g in left)))
+        self.window._notify(text, _("Undo"), run_undo)
 
     def restore(self, item):
-        """Put a game back from the bin; returns whether it is back. Not if
-        games.json can't be saved, as far as that is known before
-        (_can_save()). The bin keeps it until it is saved here: its picture
-        is copied back under a name of its own first (replacing nothing),
-        then the games are saved with it, and only then the item and its
-        picture leave the bin (trash.read_game(), trash.drop()). Not saved:
-        the games as before, the copy gone again (kept and told if it can't
-        be), the item untouched. Not taken out of the bin: the game is
-        back all the same, which is told. Never from a page retired
-        (retire()), e.g. by the Undo of a message shown before."""
+        """Restore the concrete selection and clean up only after readback."""
         if self._retired("restore a game") or not self._can_save():
             return False
+        back = None
         try:
+            for current in self.games:
+                trash.check_game(current)
             found = trash.read_game(item, self.games)
-            copy = seen = None
-            if found.cover is not None:
-                copy, seen = config.copy_game_cover(found.game, found.cover)
-                found.game["cover"] = copy.name
-        except (trash.Error, OSError) as e:
-            self.window._error(_("Could not restore game"), str(e))
+            game = found.game
+            listed, state = config.read_games()
+            if state == config.UNUSABLE:
+                raise trash.Error("the stored games list could not be read")
+            if any(other["game"] == game["game"] for other in listed):
+                raise trash.Error("the game is there already")
+            destination = trash.cover_restore_destination(found)
+            if destination is not None:
+                game["cover"] = destination.name
+            intended = sorted([*self.games, game], key=lambda entry: entry["name"].lower())
+            data, expected = self._prepare_games(intended)
+            if destination is not None:
+                back = trash.copy_cover_back(found, destination)
+                back.verify()
+            found.reference.verify()
+        except trash.CoverUnconfirmed as e:
+            self._refresh_trash_change()
+            self.window._error(_("Could not restore game"), _(
+                "{why} It may be at “{path}”, and stays there.").format(
+                    why=e.strerror, path=e.path))
             return False
-        game = found.game
-        before = self._copy()
-        self.games.append(game)
-        self.games.sort(key=lambda g: g["name"].lower())
-        if not self._write_games():
-            left = copy is not None and not config.delete_game_cover(
-                copy, [held for _g, held in before], seen)
-            self._not_saved(before, partly=_(
-                "Not saved: {file} couldn't be written. A copy of the picture "
-                "was left in the folder of pictures.") if left else None)
-            self.window._trash_changed()
+        except (trash.Error, OSError, ValueError, TypeError, RecursionError, MemoryError) as e:
+            text = str(e)
+            if back is not None:
+                self._refresh_trash_change()
+                text += " " + _("A copy of the picture may remain at “{path}”.").format(
+                    path=back.path)
+            self.window._error(_("Could not restore game"), text)
             return False
-        self.loaded = config.OK
-        log.info("Game %s put back from the bin", game["game"])
-        taken_out = trash.drop(found)
-        self.refresh()
-        self.window._trash_changed()
-        if not taken_out:
-            # After the message of whoever asked (e.g. "restored")
-            text = _("“{name}” is back, and in the trash as well").format(
-                name=short(game["name"]))
+
+        saved = config.save_prepared_games(data, self.loaded)
+        confirmed = self._confirm_trash_save(intended, expected)
+        if not saved or not confirmed:
+            self._refresh_trash_change()
+            text = _("Restore not confirmed in {file}. The trash was left untouched.").format(
+                file=config.GAMES_FILE.name)
+            if back is not None:
+                text += " " + _("A copy of the picture may remain at “{path}”.").format(
+                    path=back.path)
+            self.window._notify(text)
+            return False
+
+        try:
+            if back is not None:
+                back.verify()
+            found.reference.verify()
+            if not self._confirm_trash_save(intended, expected):
+                raise trash.Error("the saved games list changed before trash cleanup")
+        except (trash.Error, OSError, MemoryError) as e:
+            self._refresh_trash_change()
+            self.window._error(_("Restore Not Confirmed"), _(
+                "The restored game or its copies could not be confirmed. "
+                "The trash was left untouched: {why}").format(why=e))
+            return False
+
+        result = trash.drop_item(found)
+        self._refresh_trash_change()
+        text = None
+        name = short(game["name"])
+        if result is trash.Removal.KEPT:
+            try:
+                found.reference.verify()
+            except (OSError, MemoryError):
+                text = _("“{name}” is back. Trash cleanup could not be confirmed.").format(
+                    name=name)
+            else:
+                text = _("“{name}” is back, and in the trash as well").format(name=name)
+        elif result is trash.Removal.PARTIAL:
+            text = _("“{name}” is back. The trash picture was removed, "
+                     "but cleanup of the entry could not be confirmed.").format(name=name)
+        if found.cover_missing:
+            text = (f"{text} " + _("Its picture was missing in the trash.")
+                    if text else _("“{name}” is back without its picture: it was "
+                                   "missing in the trash").format(name=name))
+        if text is not None:
             GLib.idle_add(lambda: self.window._notify(text) and False)
         return True
 
