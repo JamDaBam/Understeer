@@ -205,11 +205,15 @@ class _FakeDriver:
     before (a value the driver rejects: its copy stays); otherwise
     {attribute: text}: such a write() goes well, but the driver's copy
     holds text then (a driver that rounds or limits it); opened:
-    (attribute, flags) of every open to write it passed on."""
+    (attribute, flags) of every open to write it passed on; fail_open
+    {attribute: errno}: that open to write fails (before any write(), so
+    none is recorded in writes), each such open noted in open_failed."""
 
     def __init__(self):
         self.writes, self.fail, self.opened, self.fds = [], {}, [], {}
         self.otherwise = {}
+        self.fail_open, self.open_failed = {}, []
+        self.spoil = {}
 
     def switches(self):
         """The writes of SLOT and advanced_mode: (attribute, text)."""
@@ -287,6 +291,11 @@ class _DeviceOs:
             guard.violations.append(f"device.py opened to write outside the "
                                     f"fake tuning folders: {path!r}")
             raise PermissionError(errno.EACCES, "refused (test)", path)
+        if where[1] in drv.fail_open:
+            # Synthetic: the open fails before any write() (BETA5-5b.2b)
+            code = drv.fail_open[where[1]]
+            drv.open_failed.append(where[1])
+            raise OSError(code, os.strerror(code))
         drv.opened.append((where[1], flags))
         fd = os.open(path, flags, mode, dir_fd=dir_fd)
         # Bound once it is open: the descriptor to the path _confined()
@@ -321,6 +330,10 @@ class _DeviceOs:
             os.write(fd, (data if copy is None else copy.encode("ascii")) + b"\n")
         if name in drv.fail:
             code = drv.fail[name]
+            if name in drv.spoil:
+                # Synthetic: the folder can't be read right after the failure
+                other, text = drv.spoil[name]
+                pathlib.Path(os.path.join(os.path.dirname(full), other)).write_text(text)
             raise OSError(code, os.strerror(code))
         return len(data)
 
@@ -709,10 +722,51 @@ def close_dialogs(win):
         d.force_close()
 
 
+# The safety texts as binding (BETA5-5b.2b, V-1 to V-6b), written out here on
+# purpose: what is told is compared to these, never to the function that
+# makes the text, so a change of that text can't make a check pass by itself.
+V1_HOLD_NOTE = (
+    "For safety, further tuning value writes are blocked. The failed value "
+    "may still be held by the driver and reach the wheelbase with a later "
+    "change. Nothing is retried automatically. This restriction does not "
+    "itself block slot or tuning menu changes. Writing values may become "
+    "possible again if the required state checks pass.")
+V2_DESKTOP_NOTE = ("Further tuning value writes are blocked for safety. Open "
+                   "Understeer for details.")
+V3_LOCKED = (
+    "Not written: tuning value writes are blocked for safety after an "
+    "earlier write failure. The failed value may still be held by the "
+    "driver. This restriction does not itself block slot or tuning menu "
+    "changes. Restarting Understeer does not establish that the driver's "
+    "state is safe.")
+V4_BUSY = (
+    "Not written: a tuning slot or tuning menu change is still held. Tuning "
+    "value writes and further changes are blocked until the required state "
+    "checks pass. Tuning value writes may still be refused afterwards.")
+V5A_SLOT_HELD = (
+    "Could not switch slot. The change may still have occurred. Tuning value "
+    "writes and further slot or tuning menu changes are blocked until the "
+    "required state checks pass.")
+V5B_MODE_HELD = (
+    "Could not switch the tuning menu. The change may still have occurred. "
+    "Tuning value writes and further slot or tuning menu changes are blocked "
+    "until the required state checks pass.")
+V6A_TIMED_OUT = (
+    "The requested change was not observed in the driver values in time. "
+    "Tuning value writes and further slot or tuning menu changes remain "
+    "blocked until the required state checks pass. A timeout does not "
+    "establish that the device state is safe.")
+V6B_UNREADABLE = (
+    "The tuning slot or tuning menu could not be read reliably from the "
+    "driver. Tuning value writes and further slot or tuning menu changes "
+    "remain blocked until the required state checks pass.")
+
+
 def with_hold(text):
-    """text of a value write that failed, as told with what follows from
-    it: further tuning writes held back (H1), nothing tried again."""
-    return f"{text} {window_module.failed_write_note()}"
+    """text of a value write that failed from write() on, as told with what
+    follows from it: further tuning value writes blocked (H1), nothing tried
+    again (V-1, the binding text above)."""
+    return f"{text} {V1_HOLD_NOTE}"
 
 
 def walk(widget):
@@ -1112,9 +1166,8 @@ def steps(win):
         check(held(), "not read back in time: still held, never let go by time")
         check(shown() == (True, True),
               f"switch back at the mode of the wheelbase: {shown()}")
-        check(toast().startswith("The switch wasn't read back as chosen in "
-                                 "time. It stays held"),
-              f"told: {toast()!r}")
+        check(toast() == V6A_TIMED_OUT,
+              f"told, V-6a: {toast()!r}")
         check(not win.mode_row.get_sensitive()
               and not win.slot_dropdown.get_sensitive()
               and win.status_label.get_label() == i18n._(
@@ -1292,8 +1345,8 @@ def steps(win):
         win.rows["FF"].set(other_ff(), silent=False)
         win.flush_live()
         check(since(mark) == one and not win.pending
-              and toast().startswith("Not written"),
-              f"no value while held: {since(mark)} {toast()!r}")
+              and toast().startswith("Not written") and toast() == V4_BUSY,
+              f"no value while held (V-4): {since(mark)} {toast()!r}")
         win._apply_preset(p, bound=win._capture_values())
         check(since(mark) == one and win.active_preset != p and not_applied("Held Smoke"),
               f"no preset while held: {since(mark)} {toast()!r}")
@@ -1375,8 +1428,8 @@ def steps(win):
         """C4: changes pending before a slot or menu switch, not all
         written and read back as written: failed (the driver rejects
         FF), refused (bound to a state seen to change since), partly (FF
-        written, SHO rejected) or read back otherwise (the driver's copy
-        holds another value than written). Each time: the switch isn't
+        written, SHO rejected), read back otherwise or not read back.
+        Each time: the switch isn't
         written, the slot or menu shown stays the one read, it isn't
         tried again later, nothing tells of a switch, and what was written
         stays (not set back)."""
@@ -1384,7 +1437,8 @@ def steps(win):
         choices = {"slot": lambda: win.slot_dropdown.set_selected(1),     # slot 2
                    "menu": lambda: win.mode_switch.set_active(False)}     # Standard
         for how, choose in choices.items():
-            for case in ("failed", "refused", "partly", "read back otherwise"):
+            for case in ("failed", "refused", "partly", "read back otherwise",
+                         "not read back"):
                 ff = other_ff()
                 sho = next(v for v in (30, 50, 70, 90)
                            if v != win.device_values.get("SHO"))
@@ -1402,6 +1456,8 @@ def steps(win):
                     drv.fail["SHO"] = errno.EINVAL
                 elif case == "read back otherwise":
                     drv.otherwise["FF"] = str(other)
+                elif case == "not read back":
+                    drv.otherwise["FF"] = "unreadable"
                 pending = dict(win.pending)
                 mark = drv.mark()
                 try:
@@ -1413,20 +1469,25 @@ def steps(win):
                 switched = [(a, t) for _f, a, t in drv.writes[mark:] if a in _SWITCHES]
                 expected = {"failed": [("FF", str(ff))], "refused": [],
                             "partly": [("FF", str(ff)), ("SHO", str(sho))],
-                            "read back otherwise": [("FF", str(ff))]}[case]
+                            "read back otherwise": [("FF", str(ff))],
+                            "not read back": [("FF", str(ff))]}[case]
+                not_switched = ("Not switched: the changes made before weren't all "
+                                "read back as written. Switch again if you still "
+                                "want to.")
                 told = {"failed": with_hold("Could not write: FF."),
                         "partly": with_hold("Written: FF. Could not write: SHO."),
                         "refused": window_module.refusal_text(
                             device.REFUSED_GENERATION),
-                        "read back otherwise": "Not switched: the changes made "
-                        "before weren't all read back as written. Switch again "
-                        "if you still want to."}[case]
+                        "read back otherwise": not_switched,
+                        "not read back": not_switched}[case]
                 on_file = (dev / "FF").read_text().strip()
                 kept = {"failed": on_file != str(ff), "refused": on_file != str(ff),
                         "partly": on_file == str(ff)
                         and win.device_values["FF"] == ff,
                         "read back otherwise": on_file == str(other)
-                        and win.device_values["FF"] == other}[case]
+                        and win.device_values["FF"] == other,
+                        "not read back": on_file == "unreadable"
+                        and win.device_values["FF"] is None}[case]
                 check(switched == [] and values == expected and not held()
                       and win.device_values["SLOT"] == 1
                       and win.slot_dropdown.get_selected() == 0
@@ -1442,6 +1503,8 @@ def steps(win):
                 check(drv.writes[again:] == [] and not held()
                       and win.device_values["SLOT"] == 1 and shown() == (True, True),
                       f"C4 {how}, {case}: not tried again later: {drv.writes[again:]}")
+                if case == "not read back":
+                    wb_report(FF=other)
                 why = release_lock()
                 check(why is None and win.device_values["SLOT"] == 1,
                       f"C4 {how}, {case}: let go by another slot: {why}")
@@ -1583,6 +1646,22 @@ def steps(win):
             return real_write(permit, values)
         window_module.write_tuning = recording
         try:
+            mark = drv.mark()
+            drv.otherwise["FF"] = "65"
+            try:
+                button.emit("clicked")
+            finally:
+                drv.otherwise.pop("FF")
+            asked = [(a, str(win.rows[a].get()) if a != "FF" else str(v))
+                     for a, v in SIM_DEFAULTS.items()
+                     if a in win.rows and win.rows[a].row.get_sensitive()]
+            check(since(mark) == [(dev.name, a, v) for a, v in asked]
+                  and permits == [(True, True, 1, {a: int(v) for a, v in asked})]
+                  and win.device_values["FF"] == win.rows["FF"].get() == 65
+                  and not win.pending and not win._live_timer
+                  and toast() == "Sim Racing Defaults — Written, read back otherwise: FF",
+                  f"C1: mismatch at the real Apply button: {since(mark)} {toast()!r}")
+            permits.clear()
             # A valid click: written as bound, read back as written
             mark = drv.mark()
             button.emit("clicked")
@@ -1592,7 +1671,8 @@ def steps(win):
                   and permits == [(True, True, 1, {a: int(v) for a, v in asked})]
                   and all((dev / a).read_text().strip() == v for a, v in asked)
                   and all(win.device_values[a] == int(v) for a, v in asked)
-                  and not win.pending and toast() == "Sim racing defaults applied",
+                  and not win.pending and toast() == (
+                      "Sim Racing Defaults — The driver accepted the changes and readback matched."),
                   f"C1: sim defaults written under the guard: {since(mark)} "
                   f"{permits} {toast()!r}")
             # While a switch is held: refused, told, never caught up
@@ -1603,8 +1683,16 @@ def steps(win):
             button.emit("clicked")
             check(held() and since(mark) == [(dev.name, "SLOT", "2")]
                   and len(permits) == n and not win.pending
-                  and toast() == window_module.refusal_text(device.REFUSED_BUSY),
+                  and toast() == window_module.refusal_text(device.REFUSED_BUSY)
+                  and toast() == V4_BUSY,
                   f"C1: refused while held: {since(mark)} {toast()!r}")
+            # The slot can't be read meanwhile: the switch can't be followed,
+            # told once (V-6b), still held, nothing written
+            wb_report(SLOT="unreadable")
+            win._follow_switch()
+            check(held() and since(mark) == [(dev.name, "SLOT", "2")]
+                  and len(permits) == n and toast() == V6B_UNREADABLE,
+                  f"C1: held, not readable (V-6b): {since(mark)} {toast()!r}")
             wb_report(SLOT=2)
             win._follow_switch()
             win.slot_dropdown.set_selected(0)               # slot 1
@@ -1617,23 +1705,223 @@ def steps(win):
                   f"C1: not applied once let go: {since(mark)}")
             # While a failed write may linger (H1): refused, told, never
             # applied once the lock is let go
+            from understeer.ui import presets as presets_module
+            check(window_module.failed_write_note() == V1_HOLD_NOTE
+                  and presets_module.desktop_hold_note() == V2_DESKTOP_NOTE
+                  and window_module.refusal_text(device.REFUSED_LOCKED) == V3_LOCKED
+                  and window_module.refusal_text(device.REFUSED_BUSY) == V4_BUSY,
+                  "C1: the texts of the guard are the binding ones (V-1 to V-4)")
+            mark = drv.mark()
+            failed_ff = other_ff()
             drv.fail["FF"] = errno.EINVAL
             try:
-                win.rows["FF"].set(other_ff(), silent=False)
+                win.rows["FF"].set(failed_ff, silent=False)
                 win.flush_live()
             finally:
                 drv.fail.clear()
+            check(since(mark) == [(dev.name, "FF", str(failed_ff))]
+                  and toast() == "Could not write: FF. " + V1_HOLD_NOTE,
+                  f"C1: failed from write() on, V-1: {since(mark)} {toast()!r}")
             n = len(permits)
             mark = drv.mark()
             button.emit("clicked")
             check(since(mark) == [] and len(permits) == n and not win.pending
-                  and toast() == window_module.refusal_text(device.REFUSED_LOCKED),
+                  and toast() == window_module.refusal_text(device.REFUSED_LOCKED)
+                  and toast() == V3_LOCKED,
                   f"C1: refused while locked: {since(mark)} {toast()!r}")
+            # Both locks (E2, G3): the lock of the values doesn't block a
+            # slot switch itself; while that switch is held every value write
+            # is refused as held (V-4); let go as it is regularly (the
+            # wheelbase reports it), the lock stays while slot and menu are as
+            # they were when the write failed (V-3); nothing is written
+            win.tuning_switch.settle = 0
+            win.slot_dropdown.set_selected(1)               # slot 2
+            check(held() and since(mark) == [(dev.name, "SLOT", "2")],
+                  f"C1: a slot switch under the lock of the values: {since(mark)}")
+            button.emit("clicked")
+            check(held() and since(mark) == [(dev.name, "SLOT", "2")]
+                  and len(permits) == n and toast() == V4_BUSY,
+                  f"C1: lock and switch held, V-4: {since(mark)} {toast()!r}")
+            wb_report(SLOT=2)
+            win._follow_switch()
+            win.slot_dropdown.set_selected(0)               # slot 1
+            wb_report(SLOT=1)
+            win._follow_switch()
+            win._check_device()
+            button.emit("clicked")
+            check(not held() and win.device_values["SLOT"] == 1
+                  and since(mark) == [(dev.name, "SLOT", "2"), (dev.name, "SLOT", "1")]
+                  and len(permits) == n and toast() == V3_LOCKED,
+                  f"C1: the lock stays after the switch let go, V-3: "
+                  f"{since(mark)} {toast()!r}")
+            mark = drv.mark()
             why = release_lock()
             win._follow_switch()
             win._check_device()
             check(why is None and since(mark) == [] and len(permits) == n,
                   f"C1: not applied once the lock is let go: {why} {since(mark)}")
+            # --- BETA5-5b.2b. A value write that failed before write() (the
+            # open to write fails, nothing reaches the driver): told as
+            # failed, but without V-1, and no lock is set: the next write
+            # is made (a value write of its own, no lock lifted before)
+            mark = drv.mark()
+            opened = len(drv.open_failed)
+            drv.fail_open["FF"] = errno.EACCES
+            try:
+                win.rows["FF"].set(other_ff(), silent=False)
+                win.flush_live()
+            finally:
+                drv.fail_open.clear()
+            check(since(mark) == [] and drv.open_failed[opened:] == ["FF"]
+                  and not win.pending and toast() == "Could not write: FF.",
+                  f"C1: failed before write(): no V-1: {since(mark)} "
+                  f"{drv.open_failed[opened:]} {toast()!r}")
+            next_ff = other_ff()
+            win.rows["FF"].set(next_ff, silent=False)
+            win.flush_live()
+            check(since(mark) == [(dev.name, "FF", str(next_ff))]
+                  and drv.open_failed[opened:] == ["FF"]
+                  and V1_HOLD_NOTE not in toast()
+                  and (dev / "FF").read_text().strip() == str(next_ff),
+                  f"C1: no lock after a failure before write(): {since(mark)} "
+                  f"{toast()!r}")
+            # A batch of two: FF written (write() called), SHO fails before
+            # write(): no V-1 for it, the write of FF as it was
+            mark = drv.mark()
+            opened = len(drv.open_failed)
+            sho_a = next(v for v in (30, 50, 70, 90)
+                         if v != win.device_values.get("SHO"))
+            ff_a = other_ff()
+            drv.fail_open["SHO"] = errno.EACCES
+            try:
+                win.rows["FF"].set(ff_a, silent=False)
+                win.rows["SHO"].set(sho_a, silent=False)
+                win.flush_live()
+            finally:
+                drv.fail_open.clear()
+            check(since(mark) == [(dev.name, "FF", str(ff_a))]
+                  and drv.open_failed[opened:] == ["SHO"] and not win.pending
+                  and toast() == "Written: FF. Could not write: SHO.",
+                  f"C1: FF written, SHO before write(): no V-1: {since(mark)} "
+                  f"{drv.open_failed[opened:]} {toast()!r}")
+            sho_b = next(v for v in (30, 50, 70, 90)
+                         if v not in (win.device_values.get("SHO"), sho_a))
+            win.rows["SHO"].set(sho_b, silent=False)
+            win.flush_live()
+            check(since(mark) == [(dev.name, "FF", str(ff_a)),
+                                  (dev.name, "SHO", str(sho_b))]
+                  and V1_HOLD_NOTE not in toast(),
+                  f"C1: no lock after that either: {since(mark)} {toast()!r}")
+            # No readable baseline (synthetic: the slot of the folder can't be
+            # read right after the failed write): the lock stays for good,
+            # also after a regular switch (V-3), while a switch stays allowed
+            # and holds as usual (V-4). A guard of its own, so that the app's
+            # isn't locked for the rest of the run; real device functions
+            lone = device.TuningGuard()
+            exp, why_e = device.expect_tuning(lone, str(dev), win.slot_count)
+            permit, why_p = (device.check_tuning(lone, exp, device.OP_VALUES, {"FF"})
+                             if exp is not None else (None, why_e))
+            mark = drv.mark()
+            lone_ff = other_ff()
+            drv.fail["FF"] = errno.EINVAL
+            drv.spoil["FF"] = ("SLOT", "unreadable\n")
+            try:
+                lone_result = device.write_tuning(permit, {"FF": lone_ff})
+            finally:
+                drv.fail.clear()
+                drv.spoil.clear()
+                wb_report(SLOT=1)
+            check(why_e is None and why_p is None and lone_result.failed
+                  and lone_result.attempted == ("FF",)
+                  and since(mark) == [(dev.name, "FF", str(lone_ff))],
+                  f"C1: no baseline: failed from write() on: {why_e} {why_p} "
+                  f"{lone_result} {since(mark)}")
+            exp2, why_e2 = device.expect_tuning(lone, str(dev), win.slot_count)
+            _p, locked = (device.check_tuning(lone, exp2, device.OP_VALUES, {"FF"})
+                          if exp2 is not None else (None, why_e2))
+            slot_permit, why_s = (device.check_tuning(lone, exp2, device.OP_SLOT,
+                                                      {"SLOT"}, 2)
+                                  if exp2 is not None else (None, why_e2))
+            change = device.SlotChange.start(slot_permit)
+            _p, busy = (device.check_tuning(lone, exp2, device.OP_VALUES, {"FF"})
+                        if exp2 is not None else (None, why_e2))
+            wb_report(SLOT=2)
+            change.poll()
+            let_go = lone.release(change, folder=str(dev))
+            exp3, why_e3 = device.expect_tuning(lone, str(dev), win.slot_count)
+            _p, locked_after = (device.check_tuning(lone, exp3, device.OP_VALUES,
+                                                    {"FF"})
+                                if exp3 is not None else (None, why_e3))
+            wb_report(SLOT=1)
+            win._check_device()
+            check(locked == device.REFUSED_LOCKED
+                  and window_module.refusal_text(locked) == V3_LOCKED
+                  and why_s is None and change.result.written == ("SLOT",)
+                  and busy == device.REFUSED_BUSY
+                  and window_module.refusal_text(busy) == V4_BUSY
+                  and let_go is None and change.state == device.CHANGE_CONFIRMED
+                  and locked_after == device.REFUSED_LOCKED
+                  and window_module.refusal_text(locked_after) == V3_LOCKED
+                  and since(mark) == [(dev.name, "FF", str(lone_ff)),
+                                      (dev.name, "SLOT", "2")],
+                  f"C1: no baseline: {locked} {why_s} {busy} {let_go} "
+                  f"{locked_after} {since(mark)}")
+            # A switch whose write failed: before write() it isn't held and
+            # the words stay as they were; from write() on it is held and
+            # told so (V-5a, V-5b), let go as it is regularly
+            win.tuning_switch.settle = 0
+            mark = drv.mark()
+            opened = len(drv.open_failed)
+            drv.fail_open["SLOT"] = errno.EACCES
+            try:
+                win.slot_dropdown.set_selected(1)           # slot 2
+            finally:
+                drv.fail_open.clear()
+            check(not held() and since(mark) == []
+                  and drv.open_failed[opened:] == ["SLOT"]
+                  and toast() == "Could not switch slot",
+                  f"C1: slot switch failed before write(): not held, as told "
+                  f"before: {held()} {since(mark)} {toast()!r}")
+            win.tuning_switch.settle = 0
+            drv.fail_open["advanced_mode"] = errno.EACCES
+            try:
+                win.mode_switch.set_active(False)
+            finally:
+                drv.fail_open.clear()
+            check(not held() and since(mark) == []
+                  and drv.open_failed[opened:] == ["SLOT", "advanced_mode"]
+                  and toast() == "Could not switch the tuning menu"
+                  and shown() == (True, True),
+                  f"C1: menu switch failed before write(): not held, as told "
+                  f"before: {held()} {since(mark)} {toast()!r} {shown()}")
+            for attr, choose, told in (
+                    ("SLOT", lambda: win.slot_dropdown.set_selected(1),
+                     V5A_SLOT_HELD),
+                    ("advanced_mode", lambda: win.mode_switch.set_active(False),
+                     V5B_MODE_HELD)):
+                win.tuning_switch.settle = 0
+                mark = drv.mark()
+                drv.fail[attr] = errno.EIO
+                try:
+                    choose()
+                finally:
+                    drv.fail.clear()
+                asked = "2" if attr == "SLOT" else "0"
+                check(held() and since(mark) == [(dev.name, attr, asked)]
+                      and toast() == told,
+                      f"C1: {attr} switch failed from write() on: held, "
+                      f"V-5: {held()} {since(mark)} {toast()!r}")
+                wb_report(SLOT=2)
+                win._follow_switch()
+                wb_report(SLOT=1)
+                win._check_device()
+                win._check_tuning_mode()
+                win.tuning_switch.settle = 0
+                check(not held() and win.device_values["SLOT"] == 1
+                      and shown() == (True, True)
+                      and since(mark) == [(dev.name, attr, asked)],
+                      f"C1: {attr} switch failed: let go as usual, nothing "
+                      f"else written: {held()} {since(mark)} {shown()}")
         finally:
             window_module.write_tuning = real_write
     yield "sim defaults under the guard", sim_defaults_guarded
@@ -3198,7 +3486,7 @@ def steps(win):
             check(not win.pending and not win.pending_bar.get_revealed(),
                   f"nothing left to apply after Discard: {win.pending}")
             outcome, _failed = win._apply_values(values)
-            check(outcome == "written" and not win.pending,
+            check(outcome == "unchanged" and not win.pending,
                   f"nothing waits for what the wheelbase has: {outcome} {win.pending}")
             # The preset of a game that starts while the window is closed
             config.write_preset(waiting, "Waiting", {"FF": ff - 10})
@@ -3391,8 +3679,9 @@ def steps(win):
             return (dev / attr_id).read_text().strip() == str(value)
 
         synced = ("status", i18n._("In sync with the driver"))
+        incomplete = ("status", i18n._(
+            "Some tuning values or the slot could not be read reliably"))
         waiting = ("status", i18n._("Changes not applied yet"))
-        written_twice = [synced, synced]    # pending bar, then the result
         put = []                            # the stand-ins in place
         try:
             window_module.write_tuning = write
@@ -3410,7 +3699,8 @@ def steps(win):
             check(result == ("written", []), f"1: {result}")
             check(events == [("write", [(path("FF"), ff1), (path("SHO"), sho1)]),
                              ("read", "FF", ff1), ("read", "SHO", sho1),
-                             *written_twice, ("notify", "one", None)],
+                             synced, ("notify", "one — The driver accepted the "
+                                      "changes and readback matched.", None)],
                   f"1: written in one go, then read back: {events}")
             placed, written = facts
             check(dict(placed.queued) == {"FF": ff1, "SHO": sho1}
@@ -3439,14 +3729,15 @@ def steps(win):
             result = run(win._apply_values, {"FF": ff1})
             check(result == ("written", []) and events == [
                 ("write", [(path("FF"), ff1)]), ("read", "FF", ff1),
-                *written_twice], f"2: written again: {result} {events}")
+                synced], f"2: written again: {result} {events}")
             check(dict(facts[0].queued) == {"FF": ff1}, f"2: {facts[0]}")
 
             # 3. The value the wheelbase has, no write access
             win.writable = False
-            result = run(win._apply_values, {"FF": ff1}, "three", "wait")
-            check(result == ("written", []) and events == [
-                synced, ("notify", "three", None)],
+            result = run(win._apply_values, {"FF": ff1}, "three")
+            check(result == ("unchanged", []) and events == [
+                synced, ("notify", "three — Values match the last readings "
+                         "from the driver.", None)],
                 f"3: nothing to write, nothing asked: {result} {events}")
             placed, = facts
             check(placed.left_out == ("FF",) and not placed.queued
@@ -3454,9 +3745,10 @@ def steps(win):
                   f"3: left out: {placed}")
 
             # 4. Another value, no write access: waits for Apply
-            result = run(win._apply_values, {"FF": ff2}, "four", "wait")
+            result = run(win._apply_values, {"FF": ff2}, "four")
             check(result == ("pending", []) and events == [
-                waiting, ("notify", "wait", None)] and win.pending == {"FF": ff2}
+                waiting, ("notify", "four — Changes not applied yet", None)]
+                and win.pending == {"FF": ff2}
                 and is_file("FF", ff1), f"4: waits: {result} {events}")
             check(facts[0].change("FF") == "added"
                   and dict(facts[0].pending_after) == {"FF": ff2}, f"4: {facts[0]}")
@@ -3476,7 +3768,7 @@ def steps(win):
                   and dict(facts[0].pending_before) == dict(facts[0].pending_after),
                   f"10: again: {result} {facts[0]}")
             result = run(win._apply_values, {"FF": ff1})
-            check(result == ("written", []) and events == [synced]
+            check(result == ("unchanged", []) and events == [synced]
                   and not win.pending and facts[0].change("FF") == "removed",
                   f"10: taken out of pending: {result} {events} {facts[0]}")
 
@@ -3494,7 +3786,7 @@ def steps(win):
             result = run(win._flush_pending)
             check(result == [] and events == [
                 ("write", [(path("FOR"), fo1), (path("FF"), ff2)]),
-                ("read", "FOR", fo1), ("read", "FF", ff2), *written_twice],
+                ("read", "FOR", fo1), ("read", "FF", ff2), synced],
                 f"15: Apply: {result} {events}")
             check(dict(facts[0].readback) == {"FOR": fo1, "FF": ff2}
                   and facts[0].ok == ("FOR", "FF") and not win.pending,
@@ -3508,18 +3800,21 @@ def steps(win):
             # 5. Partly not supported, and an id without a tile
             win.writable = True
             win.rows["SHO"].set_supported(False)
-            result = run(win._apply_values, {"FF": ff1, "SHO": sho2, "XYZ": 5})
+            result = run(win._apply_values, {"FF": ff1, "SHO": sho2, "XYZ": 5}, "five")
             placed = facts[0]
             check(result == ("written", []) and events == [
-                ("write", [(path("FF"), ff1)]), ("read", "FF", ff1), *written_twice]
+                ("write", [(path("FF"), ff1)]), ("read", "FF", ff1), synced,
+                ("notify", "five — The driver accepted the changes and readback "
+                 "matched. Skipped settings: SHO, XYZ.", None)]
                 and win.rows["SHO"].get() == sho1,
                 f"5: only FF written: {result} {events}")
             check(dict(placed.skipped) == {"SHO": "not supported", "XYZ": "no control"}
                   and dict(placed.queued) == {"FF": ff1}, f"5: skipped: {placed}")
 
-            # 6. Nothing supported: as before told as written (U-007, c3)
+            # 6. No applicable values: no batch and no success message
             result = run(win._apply_values, {"SHO": sho2, "XYZ": 5}, "six")
-            check(result == ("written", []) and events == [("notify", "six", None)]
+            check(result == ("skipped", []) and events == [
+                ("notify", "six — No applicable settings. Skipped settings: SHO, XYZ.", None)]
                   and facts[1] is None and not facts[0].shown,
                   f"6: nothing written: {result} {events} {facts}")
             win.rows["SHO"].set_supported(True)
@@ -3546,7 +3841,8 @@ def steps(win):
                 win.device_path = device_path
             placed, = facts
             check(result == ("no device", []) and events == [
-                ("notify", "twelve", None)] and win.rows["FF"].get() == ff3
+                ("notify", "twelve — Changes shown locally. No device is connected.", None)]
+                and win.rows["FF"].get() == ff3
                 and dict(placed.shown) == {"FF": ff3} and not placed.queued
                 and placed.left_out == () and is_file("FF", ff1),
                 f"12: without a wheelbase: {result} {events} {placed}")
@@ -3570,7 +3866,7 @@ def steps(win):
                   and written.errors == (("SHO", os.strerror(errno.EINVAL)),)
                   and written.refused == () and written.not_tried == ()
                   and dict(written.readback) == {"FF": ff3, "SHO": sho1}
-                  and is_file("SHO", sho1),
+                  and is_file("SHO", sho1) and win.rows["SHO"].get() == sho1,
                   f"13: by the exact id: {written}")
             # 13a. Held back after it: nothing placed, queued or written
             mark = drv.mark()
@@ -3633,17 +3929,96 @@ def steps(win):
 
             # 14. A value that can't be read back
             unread.add("SHO")
-            result = run(win._apply_values, {"FF": ff2, "SHO": sho2})
+            result = run(win._apply_values, {"FF": ff2, "SHO": sho2}, "fourteen")
             unread.clear()
-            check(result == ("written", []) and events == [
+            check(result == ("unconfirmed", []) and events == [
                 ("write", [(path("FF"), ff2), (path("SHO"), sho2)]),
-                ("read", "FF", ff2), ("read", "SHO", None), synced,
+                ("read", "FF", ff2), ("read", "SHO", None), incomplete,
                 ("status", i18n._("Written, not read back: {names}").format(
-                    names="SHO"))]
+                    names="SHO")),
+                ("notify", "fourteen — Written, not read back: SHO", None)]
                 and dict(facts[1].readback) == {"FF": ff2, "SHO": None}
                 and facts[1].ok == ("FF", "SHO")
                 and win.device_values["SHO"] is None,
                 f"14: written, not read back: {result} {events} {facts}")
+
+            # 17/18. The live path shows an exact reading and leaves a raw
+            # value off the steps visible in the warning. The next poll
+            # must neither undo the display decision nor write anything.
+            for back, shown in ((70, 70), (35, sho1)):
+                mark = drv.mark()
+                drv.otherwise["SHO"] = str(back)
+                try:
+                    win.rows["SHO"].set(sho1, silent=False)
+                    win.flush_live()
+                finally:
+                    drv.otherwise.pop("SHO")
+                line = "Written, read back otherwise: SHO"
+                if back != shown:
+                    line += f"; Readback values cannot be shown: SHO={back}"
+                check(win.status_label.get_label() == line
+                      and win.device_values["SHO"] == back
+                      and win.rows["SHO"].get() == shown,
+                      f"17/18: live readback {back}: {win.status_label.get_label()}")
+                win._check_device()
+                check(since(mark) == [(dev.name, "SHO", str(sho1))]
+                      and not win.pending and not win._live_timer
+                      and win.device_values["SHO"] == back
+                      and win.rows["SHO"].get() == shown
+                      and win.status_label.get_label() == line,
+                      f"17/18: next poll after {back}: {since(mark)}")
+
+            # 19. A later write rejects the value. The report still names
+            # the earlier accepted write with its missing or changed reading.
+            for missing in (False, True):
+                mark = drv.mark()
+                if missing:
+                    unread.add("FF")
+                else:
+                    drv.otherwise["FF"] = str(ff1)
+                failing["SHO"] = errno.EINVAL
+                try:
+                    result = run(win._apply_values, {"FF": ff3, "SHO": sho2}, "mixed")
+                finally:
+                    failing.clear()
+                    unread.clear()
+                    drv.otherwise.pop("FF", None)
+                detail = ("Written, not read back: FF" if missing
+                          else "Written, read back otherwise: FF")
+                check(result == ("failed", ["SHO"])
+                      and since(mark) == [(dev.name, "FF", str(ff3)),
+                                         (dev.name, "SHO", str(sho2))]
+                      and facts[1].ok == ("FF",) and facts[1].failed_ids == ("SHO",)
+                      and win.device_values["FF"] == (None if missing else ff1)
+                      and win.rows["FF"].get() == (ff3 if missing else ff1)
+                      and win.status_label.get_label() == "Write failed: SHO"
+                      and events[-1] == ("notify", with_hold(
+                          f"Written: FF. Could not write: SHO. Details: {detail}; "
+                          "Readback values cannot be shown: SHO=35."),
+                          "Report…")
+                      and not win.pending and not win._live_timer,
+                      f"19: mixed batch, unread={missing}: {result} {events}")
+                check(lift_lock() is None, "19: lock released by another observed slot")
+
+            # 20. Use the actual Undo All entry point and retain its original
+            # target value. A different reading cannot produce a success toast.
+            for row in win.rows.values():
+                row.set_baseline(row.get())
+            win.rows["FF"].set_baseline(ff1)
+            win.rows["FF"].set(ff3)
+            mark = drv.mark()
+            drv.otherwise["FF"] = str(ff2)
+            try:
+                run(win._undo_all)
+            finally:
+                drv.otherwise.pop("FF")
+            check(since(mark) == [(dev.name, "FF", str(ff1))]
+                  and win.rows["FF"].baseline == ff1
+                  and win.device_values["FF"] == win.rows["FF"].get() == ff2
+                  and events[-1] == ("notify",
+                                     "Undo All — Written, read back otherwise: FF", None)
+                  and not win.pending and not win._live_timer,
+                  f"20: Undo All: {since(mark)} {events}")
         finally:
             # The stand-ins first, each one that was put in place, so that
             # what follows runs on the window's own code again
@@ -4035,7 +4410,7 @@ def steps(win):
             grey.update(g)
 
         report = i18n._("Report…")
-        not_confirmed = ("status", i18n._("Not confirmed by the wheelbase"))
+        not_confirmed = ("status", "Not confirmed by the driver's readback")
         put = []
         logging.getLogger("understeer.window").addHandler(untold_handler)
         try:
@@ -4082,9 +4457,7 @@ def steps(win):
                   and len(of("display")) == 1,
                   f"2: with limits: {win.preset_state} {toast()} {tray()}")
 
-            # 3. None supported (the generic _apply_values() still says
-            # "written", see "write core" 6): not applied, the preset
-            # before stays as it was
+            # 3. None supported: not applied, the preset before stays as it was.
             apply({"SHO": sho2}, name="C3 None")
             check(not of("write") and io_as_before() and win.active_preset == p
                   and win.preset_state == "limited" and not of("display")
@@ -4139,8 +4512,8 @@ def steps(win):
                   and tray().get("C3 Result (not confirmed)") is False
                   and not_confirmed in events and not of("display")
                   and toast() == ("Preset “C3 Result” is not confirmed by the "
-                                  "wheelbase. Details: taken as already set, not "
-                                  "checked: FF, SHO.", None)
+                                  "driver's readback. Details: taken as already "
+                                  "set, not checked: FF, SHO.", None)
                   and {a: win.rows[a].baseline for a in ("FF", "SHO")} == baselines,
                   f"8: unverified: {win.preset_state} {toast()}")
 
@@ -4232,7 +4605,8 @@ def steps(win):
             apply({"FF": ff2, "SHO": sho2})
             check(win.preset_state == "unconfirmed" and not_confirmed in events
                   and toast() == ("Preset “C3 Result” is not confirmed by the "
-                                  "wheelbase. Details: not read back: SHO.", None)
+                                  "driver's readback. Details: not read back: "
+                                  "SHO.", None)
                   and win.rows["FF"].baseline == ff2 and not of("display"),
                   f"13: unread: {toast()}")
             # 14. Read back as another value: shown so, compared to that (c4)
@@ -4300,8 +4674,8 @@ def steps(win):
             faults(u=["FF"])
             win._in_background = True
             try:
-                text = ("Preset “C3 Result” is not confirmed by the wheelbase. "
-                        "Details: not read back: FF.")
+                text = ("Preset “C3 Result” is not confirmed by the driver's "
+                        "readback. Details: not read back: FF.")
                 apply({"FF": ff2})
                 check(of("desktop") == [("desktop", "tray-preset", "Understeer", text)]
                       and toast() == (text, None), f"32: tray: {events}")
@@ -4310,6 +4684,64 @@ def steps(win):
                                          text)]
                       and toast() == ("C3 Game started: " + text, None),
                       f"32: game: {events}")
+                # 32b. A value write that failed from write() on: the desktop
+                # tells it with what became of the preset, and that value
+                # writes are blocked (V-2), last; the window as before (V-1)
+                base = ("Preset “C3 Fail” could not be written. Details: "
+                        "could not write: FF.")
+                ways = (({}, "tray-preset", "Understeer", ""),
+                        (dict(game="C3 Game"), "game-preset",
+                         "C3 Game started", "C3 Game started: "))
+                for how, kind, title, lead in ways:
+                    fresh()
+                    faults(f=[path("FF")])
+                    mark = drv.mark()
+                    apply({"FF": ff1}, name="C3 Fail", **how)
+                    check(drv.writes[mark:] == [(dev.name, "FF", str(ff1))]
+                          and of("desktop") == [("desktop", kind, title,
+                                                 base + " " + V2_DESKTOP_NOTE)]
+                          and toast() == (with_hold(lead + base), report),
+                          f"32b: failed from write() on, {kind}: {events}")
+                # 32c. ... one that failed before write() (the open fails):
+                # no V-2 and no V-1, nothing written for it, and no lock: the
+                # next write goes (nothing lifted a lock before it)
+                for how, kind, title, lead in ways:
+                    fresh()
+                    faults()
+                    mark = drv.mark()
+                    opened = len(drv.open_failed)
+                    drv.fail_open["FF"] = errno.EACCES
+                    try:
+                        apply({"FF": ff1}, name="C3 Fail", **how)
+                    finally:
+                        drv.fail_open.clear()
+                    check(drv.writes[mark:] == [] and drv.open_failed[opened:] == ["FF"]
+                          and of("desktop") == [("desktop", kind, title, base)]
+                          and toast() == (lead + base, report),
+                          f"32c: failed before write(), {kind}: {events}")
+                    apply({"FF": ff2}, name="C3 Fail", **how)
+                    check(drv.writes[mark:] == [(dev.name, "FF", str(ff2))]
+                          and len(of("desktop")) == 1
+                          and V2_DESKTOP_NOTE not in of("desktop")[0][3]
+                          and V1_HOLD_NOTE not in toast()[0],
+                          f"32c: the next write goes, {kind}: {events}")
+                # 32d. A batch of two: SHO written (write() called), FF fails
+                # before write(): the one attempted doesn't make a hold of it
+                fresh()
+                faults()
+                mark = drv.mark()
+                opened = len(drv.open_failed)
+                drv.fail_open["FF"] = errno.EACCES
+                try:
+                    apply({"SHO": sho2, "FF": ff2}, name="C3 Fail")
+                finally:
+                    drv.fail_open.clear()
+                check(drv.writes[mark:] == [(dev.name, "SHO", str(sho2))]
+                      and drv.open_failed[opened:] == ["FF"]
+                      and len(of("desktop")) == 1
+                      and V2_DESKTOP_NOTE not in of("desktop")[0][3]
+                      and toast() is not None and V1_HOLD_NOTE not in toast()[0],
+                      f"32d: SHO attempted, FF before write(): no hold told: {events}")
             finally:
                 win._in_background = kept["background"]
             faults()
@@ -4436,7 +4868,8 @@ def steps(win):
                                                  WRITE_FAILED)
             tile_set = type(win.rows["SHO"]).set
             partly = "Preset “C3 Result” was not applied completely. Details: "
-            unsure = "Preset “C3 Result” is not confirmed by the wheelbase. Details: "
+            unsure = ("Preset “C3 Result” is not confirmed by the driver's "
+                      "readback. Details: ")
             cut = "Preset “C3 Result” could not be written completely. Failed: "
             not_shown = "read back as a value that can't be shown here: "
 
@@ -4465,6 +4898,122 @@ def steps(win):
 
             def known(*attr_ids):
                 return [win.device_values.get(a) for a in attr_ids]
+
+            # C4-0. What the messages say about a preset not confirmed: the
+            # driver's readback is the source, not the wheelbase. A text of
+            # every outcome, made from facts alone: nothing is written or
+            # read; the expected words are written out here, not taken from
+            # the code under test
+            from understeer.apply_result import PresetApply
+            fact = {"FF": 40}
+            both = {"FF": 40, "SHO": 50}
+            cname = "C3 Result"
+            unread_ff = PresetApply(requested=fact, queued=fact,
+                                    written=("FF",))
+            sure = PresetApply(requested=fact, queued=fact, written=("FF",),
+                               readback={"FF": 40})
+            # (case, facts, exact text in a window, exact text for the
+            # desktop, or a start of it where the rest is of no concern)
+            matrix = [
+                ("empty", PresetApply(),
+                 "Preset “C3 Result” not applied: it holds no settings.",
+                 "Preset “C3 Result” not applied: it holds no settings."),
+                ("not known", PresetApply(ignored=("XYZ",)),
+                 "Preset “C3 Result” not applied: this version can use none "
+                 "of its settings. Details: entries this version can't use: "
+                 "1.",
+                 "Preset “C3 Result” not applied: this version can use none "
+                 "of its settings. Details: entries this version can't use: "
+                 "1."),
+                ("no wheelbase", PresetApply(requested=fact, device=False),
+                 "No wheelbase is connected, so preset “C3 Result” was not "
+                 "written.",
+                 "No wheelbase is connected, so preset “C3 Result” was not "
+                 "written."),
+                ("none applicable",
+                 PresetApply(requested=fact, skipped=("FF",)),
+                 "Preset “C3 Result” not applied: the wheelbase supports "
+                 "none of its settings. Details: not supported here: FF.",
+                 "Preset “C3 Result” not applied: the wheelbase supports "
+                 "none of its settings. Details: not supported here: FF."),
+                ("pending",
+                 PresetApply(requested=fact, queued=fact, deferred=True),
+                 "Preset “C3 Result” loaded — click Apply to write it",
+                 "Preset “C3 Result” loaded, but not written: open "
+                 "Understeer and click Apply."),
+                ("failed",
+                 PresetApply(requested=fact, queued=fact, failed=("FF",)),
+                 "Preset “C3 Result” could not be written.",
+                 "Preset “C3 Result” could not be written."),
+                ("partly",
+                 PresetApply(requested=both, queued=both, written=("SHO",),
+                             failed=("FF",), readback={"SHO": 50}),
+                 "Preset “C3 Result” could not be written completely.",
+                 "Preset “C3 Result” could not be written completely."),
+                ("not confirmed: not read back", unread_ff,
+                 "Preset “C3 Result” is not confirmed by the driver's "
+                 "readback. Details: not read back: FF.",
+                 "Preset “C3 Result” is not confirmed by the driver's "
+                 "readback. Details: not read back: FF."),
+                ("not confirmed: taken as set",
+                 PresetApply(requested=fact, assumed=("FF",)),
+                 "Preset “C3 Result” is not confirmed by the driver's "
+                 "readback. Details: taken as already set, not checked: FF.",
+                 "Preset “C3 Result” is not confirmed by the driver's "
+                 "readback. Details: taken as already set, not checked: FF."),
+                ("not confirmed: batch not matched",
+                 PresetApply(requested=fact, queued=fact, written=("FF",),
+                             readback={"FF": 40}, batch_reliable=False),
+                 "Preset “C3 Result” is not confirmed by the driver's "
+                 "readback.",
+                 "Preset “C3 Result” is not confirmed by the driver's "
+                 "readback."),
+                ("applied", sure,
+                 "Preset “C3 Result” applied",
+                 "Preset “C3 Result” applied."),
+                ("applied with limits",
+                 PresetApply(requested=both, skipped=("SHO",), queued=fact,
+                             written=("FF",), readback={"FF": 40}),
+                 "Preset “C3 Result” applied with limits. Details: not "
+                 "supported here: SHO.",
+                 "Preset “C3 Result” applied with limits. Details: not "
+                 "supported here: SHO."),
+            ]
+            said = []
+            for case, facts, _w, _d in matrix:
+                said.append((case, presets_module._preset_text(cname, facts),
+                             presets_module._preset_text(cname, facts,
+                                                         desktop=True)))
+            check(all(w.startswith(ew) and d.startswith(ed)
+                      for (_c, w, d), (_k, _f, ew, ed) in zip(said, matrix)),
+                  f"C4-0a: the words of every outcome: {said}")
+            check(all(w == ew and d == ed
+                      for (c, w, d), (_k, _f, ew, ed) in zip(said, matrix)
+                      if c not in ("failed", "partly")),
+                  f"C4-0b: exact words: {said}")
+            check(not [t for _c, w, d in said for t in (w, d)
+                       if "by the wheelbase" in t.lower()],
+                  f"C4-0c: nothing is told to be confirmed by the "
+                  f"wheelbase: {said}")
+            game_said = [
+                presets_module._preset_text(cname, unread_ff, game="BeamNG"),
+                presets_module._preset_text(cname, unread_ff, game="BeamNG",
+                                            desktop=True)]
+            check(game_said == [
+                "BeamNG started: Preset “C3 Result” is not confirmed by the "
+                "driver's readback. Details: not read back: FF.",
+                "Preset “C3 Result” is not confirmed by the driver's "
+                "readback. Details: not read back: FF."],
+                f"C4-0d: not confirmed, for a game: {game_said}")
+
+            class _Marked(presets_module.PresetsMixin):
+                active_preset = "p"
+                preset_state = "unconfirmed"
+                pending = {}
+
+            check(_Marked()._preset_mark() == (
+                "?", "Preset “{name}” is not confirmed by the driver's "
+                "readback."), f"C4-0e: tooltip: {_Marked()._preset_mark()}")
 
             # C4-1. Read back as written: as before, shown as it was
             fresh()
@@ -4809,6 +5358,11 @@ def steps(win):
             # --- c4b-R2: the last status line, values not shown (R1a), tiles
             # that show the value read back already (R1b)
             in_sync = i18n._("In sync with the driver")
+            # D1: C4-24 left DRI unread (not read back); the global status
+            # keeps telling so after every later preset, until a regular
+            # observation (a write read back) of DRI is made again
+            unreliable = i18n._("Some tuning values or the slot could not be "
+                                "read reliably")
             unshowable = i18n._("Some values of the wheelbase can't be shown here")
 
             def status_line():
@@ -4832,7 +5386,8 @@ def steps(win):
                 ("write", [(path("FF"), ff2), (path("SHO"), sho1)])]
                   and calls == [ff2] and cls == (APPLIED, False)
                   and tiles("FF") == [ff2] and win.rows["FF"].baseline == ff2
-                  and status_line() == in_sync and "set" not in vars(ff_row),
+                  and known("DRI") == [None]
+                  and status_line() == unreliable and "set" not in vars(ff_row),
                   f"R1b-1: shown already, not set: {calls} {status_line()!r}")
             # R1b-2. An angle at a largest value off the steps (1075): shown
             # as read back, though not in the steps the look-up wants
@@ -4849,7 +5404,7 @@ def steps(win):
                       and tiles("SEN") == known("SEN") == [1075]
                       and win.preset_adjusted == {"SEN": (1080, 1075)}
                       and undo_to() == dict(base, SEN=1075, FF=ff2)
-                      and label() == "C3 Result ≈" and status_line() == in_sync
+                      and label() == "C3 Result ≈" and status_line() == unreliable
                       and toast() == ("Preset “C3 Result” applied with limits. "
                                       "Details: adjusted to the wheelbase: SEN.", None),
                       f"R1b-2: off the steps: {cls} {toast()} {status_line()!r}")
@@ -4867,9 +5422,52 @@ def steps(win):
                   and win.preset_state == "applied" and tray().get("C3 Result") is True
                   and of("display") == [("display", "C3 Result", True)]
                   and undo_to() == dict(base, FF=ff2) and win.preset_adjusted == {}
-                  and status_line() == in_sync
+                  and status_line() == unreliable
                   and toast() == ("Preset “C3 Result” applied", None),
                   f"R2-A: other change confirmed: {toast()} {status_line()!r}")
+            # D1: DRI observed again by a regular write read back (the fake
+            # wheelbase gives it now): the global status is lifted, the
+            # preset's own result is told as before, exactly one write
+            check(known("DRI") == [None] and status_line() == unreliable,
+                  f"D1: DRI still unknown before: {known('DRI')} {status_line()!r}")
+            faults()
+            apply({"DRI": -1})
+            result, cls = last()
+            check(quiet() and of("write") == [("write", [(path("DRI"), -1)])]
+                  and cls == (APPLIED, False) and result.confirmed == ("DRI",)
+                  and tiles("DRI") == known("DRI") == [-1]
+                  and win.preset_state == "applied" and status_line() == in_sync
+                  and toast() == ("Preset “C3 Result” applied", None),
+                  f"D1: DRI observed again lifts the warning: {toast()} "
+                  f"{status_line()!r} {of('write')}")
+            # The additional value was accepted, but only the preset's
+            # own value was read back. Tell both results in both channels.
+            fresh()
+            fo_hand = other_for()
+            by_hand("FOR", fo_hand)
+            base = undo_to()
+            mark = drv.mark()
+            faults(u=["FOR"])
+            win._in_background = True
+            try:
+                apply({"FF": ff2})
+            finally:
+                faults()
+                win._in_background = kept["background"]
+            result, cls = last()
+            text = "Preset “C3 Result” applied. Details: other changes not read back: FOR."
+            check(quiet() and of("write") == [
+                ("write", [(path("FOR"), fo_hand), (path("FF"), ff2)])]
+                  and since(mark) == [(dev.name, "FOR", str(fo_hand)),
+                                      (dev.name, "FF", str(ff2))]
+                  and cls == (APPLIED, False) and result.confirmed == ("FF",)
+                  and win.preset_state == "applied" and tray().get("C3 Result") is True
+                  and undo_to() == dict(base, FF=ff2) and known("FOR") == [None]
+                  and of("display") == [("display", "C3 Result", True)]
+                  and status_line() == "Written, not read back: FOR"
+                  and toast() == (text, None)
+                  and of("desktop") == [("desktop", "tray-preset", "Understeer", text)],
+                  f"R2-A: other change unread: {toast()} {status_line()!r} {events}")
             # R2-C. ... read back as a value its tile can't show, and not as
             # written: not confirmed, but the preset stays applied
             fresh()
@@ -5685,6 +6283,54 @@ def steps(win):
                     win._in_background = kept["background"]
                 check(not of("display write") and untold_logged[logged:] == [True] * 4,
                       f"R1: nothing on the display, each logged: {untold_logged}")
+                # E. A write that failed, the result not told: from write()
+                # on the desktop adds that value writes are blocked (V-2),
+                # last, and the window V-1; before write() neither does
+                # Each of the four cases below makes PresetApply fail on
+                # purpose (untold()), which logs one ERROR; with the four
+                # of the step table, eight in this step
+                expect_error(
+                    "What became of the values of a preset can't be told",
+                    4,
+                )
+                logged = len(untold_logged)
+                detail = " Details: could not write: FF."
+                for how, kind, title, lead in (
+                        ({}, "tray-preset", "Understeer", ""),
+                        (dict(game="C3 Game"), "game-preset", "C3 Game started",
+                         "C3 Game started: ")):
+                    for attempted in (True, False):
+                        fresh()
+                        mark = drv.mark()
+                        opened = len(drv.open_failed)
+                        if attempted:
+                            faults(f=[path("FF")])
+                        else:
+                            faults()
+                            drv.fail_open["FF"] = errno.EACCES
+                        win._in_background = True
+                        try:
+                            done = untold({"FF": ff2}, **how)
+                        finally:
+                            win._in_background = kept["background"]
+                            drv.fail_open.clear()
+                            faults()
+                        sent = [("desktop", kind, title,
+                                 told + detail + (" " + V2_DESKTOP_NOTE
+                                                  if attempted else ""))]
+                        shown_toast = ((with_hold(lead + told + detail), report)
+                                       if attempted
+                                       else (lead + told + detail, report))
+                        check(done and of("desktop") == sent
+                              and toast() == shown_toast
+                              and drv.writes[mark:] == (
+                                  [(dev.name, "FF", str(ff2))] if attempted else [])
+                              and drv.open_failed[opened:] == (
+                                  [] if attempted else ["FF"]),
+                              f"R1-E: failed write, not told, {kind}, "
+                              f"attempted {attempted}: {events}")
+                check(untold_logged[logged:] == [True] * 4,
+                      f"R1-E: each logged: {untold_logged}")
             finally:
                 display_results.clear()
                 win.preset_display_row.set_active(bool(kept["display"][0]))
@@ -6158,7 +6804,8 @@ def steps(win):
             plug(fake_glob)
             check(win.preset_state == "offline" and win._preset_unwritten
                   and tray().get("C5 O (not written)") is False
-                  and win._slot_presets == {} and reload_only(io()),
+                  and win._slot_presets == {} and reload_only(io())
+                  and not win.pending and not win._live_timer,
                   f"c5b-12: offline, connected: {win.preset_state} {label()}")
             to_slot(second)
             to_slot(first)
@@ -6890,7 +7537,7 @@ def steps(win):
 
         report = i18n._("Report…")
         in_sync = i18n._("In sync with the driver")
-        not_confirmed = i18n._("Not confirmed by the wheelbase")
+        not_confirmed = "Not confirmed by the driver's readback"
 
         def write_failed(names):
             return i18n._("Write failed: {names}").format(names=names)
@@ -7007,7 +7654,8 @@ def steps(win):
             # stays there, shown to be there before each try
             cut = "Preset “C5c P” could not be written completely. Failed: "
             partly = "Preset “C5c P” was not applied completely. Details: "
-            unsure = "Preset “C5c P” is not confirmed by the wheelbase. Details: "
+            unsure = ("Preset “C5c P” is not confirmed by the driver's "
+                      "readback. Details: ")
             told = ("Preset “C5c P”: what became of it could not be told for "
                     "certain.")
             # (10., a batch whose results are not certain: gone with
@@ -8091,9 +8739,33 @@ def steps(win):
                     "read", "write", "finish", "notify", "display", "display write"))
 
             ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
+            incomplete_status = "Some tuning values or the slot could not be read reliably"
+            original_slot = on_file("SLOT")
+            mark = drv.mark()
+            set_file("SLOT", "0")    # numeric 0 is invalid, distinct from "auto"
+            try:
+                win._load_from_device()
+                incomplete_slot = (win.device_values["SLOT"] is None
+                                   and win.status_label.get_label() == incomplete_status)
+                win._update_pending_bar()
+                check(incomplete_slot and win.status_label.get_label() == incomplete_status
+                      and since(mark) == [] and not win.pending and not win._live_timer,
+                      f"E9b-9b: invalid slot on refresh: {win.status_label.get_label()}")
+            finally:
+                set_file("SLOT", original_slot)
+                win._load_from_device()
+            check(win.status_label.get_label() == "In sync with the driver"
+                  and since(mark) == [],
+                  f"E9b-9b: full refresh: {win.status_label.get_label()}")
             faults(u=["SHO"])
             try:
                 win._load_from_device()             # SHO not supported now
+                incomplete_value = win.status_label.get_label() == incomplete_status
+                win._update_pending_bar()
+                check(incomplete_value and win.status_label.get_label() == incomplete_status
+                      and win.device_values["SHO"] is None and since(mark) == []
+                      and not win.pending and not win._live_timer,
+                      f"E9b-9b: unread value on refresh: {win.status_label.get_label()}")
                 take()
                 full = dict(win._collect_values(), FF=ff, SHO=sho)
                 f = preset("C5d F", full)
@@ -8659,7 +9331,7 @@ def steps(win):
             got = take()
             failed_ok = (ready and [e[0] for e in got] == ["notify"]
                          and drv.writes[mark:] == [(dev.name, "SLOT", str(second))]
-                         and of(got, "notify") == [(i18n._("Could not switch slot"),
+                         and of(got, "notify") == [(V5A_SLOT_HELD,
                                                     i18n._("Report…"))]
                          and win.tuning_guard.busy
                          and on_file("SLOT") == first

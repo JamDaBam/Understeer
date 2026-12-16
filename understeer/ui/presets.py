@@ -32,7 +32,7 @@ log = logging.getLogger("understeer.window")
 # it was applied: as classify() gave it, so in a reliable batch.
 APPLIED_STATE = "applied"           # applied, every setting confirmed
 LIMITED_STATE = "limited"           # applied, some left out or adjusted
-UNCONFIRMED_STATE = "unconfirmed"   # not (all) confirmed by the wheelbase
+UNCONFIRMED_STATE = "unconfirmed"   # not (all) confirmed by the driver's readback
 PENDING_STATE = "pending"           # waits for Apply
 OFFLINE_STATE = "offline"           # loaded without a wheelbase
 SAVED_STATE = "saved"               # saved from the settings shown
@@ -51,18 +51,16 @@ def refusal_text(why):
     anything was written or confirmed, nor that it is done later: what was
     refused is never tried again by itself."""
     if why == REFUSED_LOCKED:
-        return _("Not written: after a write that failed, Understeer writes no "
-                 "more tuning settings, for safety. The failed value may still "
-                 "be held by the driver and reach the wheelbase with the next "
-                 "change. Nothing is tried again. Choosing another tuning slot "
-                 "or tuning menu on the wheelbase, or connecting it again, may "
-                 "allow writing again, depending on what Understeer reads then. "
-                 "Starting Understeer again doesn't show that the driver's "
-                 "state is safe.")
+        return _("Not written: tuning value writes are blocked for safety "
+                 "after an earlier write failure. The failed value may still "
+                 "be held by the driver. This restriction does not itself "
+                 "block slot or tuning menu changes. Restarting Understeer "
+                 "does not establish that the driver's state is safe.")
     if why == REFUSED_BUSY:
-        return _("Not written: a switch of the tuning slot or tuning menu is "
-                 "still held. Nothing is written until the wheelbase shows the "
-                 "result and Understeer has read it anew.")
+        return _("Not written: a tuning slot or tuning menu change is still "
+                 "held. Tuning value writes and further changes are blocked "
+                 "until the required state checks pass. Tuning value writes "
+                 "may still be refused afterwards.")
     if why == REFUSED_UNCHANGED:
         return _("Not written: the wheelbase still shows the tuning slot and "
                  "tuning menu from before the switch, so the switch isn't "
@@ -105,15 +103,33 @@ def refusal_text(why):
     return _("Not written: {reason}").format(reason=why)
 
 
+def failed_write_attempted(written):
+    """Whether a value write of written (Written, or None) failed from
+    write() on, as its attempted tells (device.TuningWriteResult): only
+    then the guard holds value writes back (H1, device.TuningGuard.
+    _values_lock()). A failure before write() sets no hold, whatever else
+    of the batch was attempted."""
+    if written is None:
+        return False
+    attempted = tuple(getattr(written, "attempted", ()) or ())
+    return any(attr_id in attempted for attr_id, _error in written.errors)
+
+
 def failed_write_note():
-    """Told with every value write that failed (the H1 hold of the guard,
-    device.TuningGuard._values_lock()): what follows from it."""
-    return _("For safety, Understeer writes no more tuning settings for now: "
-             "the failed value may still be held by the driver and reach the "
-             "wheelbase with the next change. Nothing is tried again. Choosing "
-             "another tuning slot or tuning menu on the wheelbase, or "
-             "connecting it again, may allow writing again, depending on what "
-             "Understeer reads then.")
+    """Told with a value write that failed from write() on
+    (failed_write_attempted()): what follows from it."""
+    return _("For safety, further tuning value writes are blocked. The failed "
+             "value may still be held by the driver and reach the wheelbase "
+             "with a later change. Nothing is retried automatically. This "
+             "restriction does not itself block slot or tuning menu changes. "
+             "Writing values may become possible again if the required state "
+             "checks pass.")
+
+
+def desktop_hold_note():
+    """The short form of failed_write_note() for a desktop notification."""
+    return _("Further tuning value writes are blocked for safety. Open "
+             "Understeer for details.")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -182,7 +198,7 @@ def _told(ids, asked, read, always=False):
 
 
 def _details(result, foreign, skip_failed=False, uncertain=(), unshown=(),
-             otherwise=(), other_unshown=()):
+             otherwise=(), other_unshown=(), other_unread=()):
     """What else became of the settings of a preset (PresetApply), beyond
     its outcome: short parts of a sentence, in a fixed order. foreign:
     settings pending before, not of the preset, whose write failed;
@@ -190,7 +206,8 @@ def _details(result, foreign, skip_failed=False, uncertain=(), unshown=(),
     weren't read back as written; otherwise: others again, read back as
     another value. unshown: settings of the preset read back as a value
     their tile can't show (it shows what was written), other_unshown such
-    others. Settings of the preset as written and read back where these
+    others, other_unread additional accepted writes without readback.
+    Settings of the preset as written and read back where these
     differ, the others as told (_told()). Without a wheelbase only what
     was left out when it was read: what the controls show of the last
     wheelbase says nothing about any."""
@@ -233,11 +250,15 @@ def _details(result, foreign, skip_failed=False, uncertain=(), unshown=(),
     if other_unshown:
         parts.append(_("other changes read back as a value that can't be shown "
                        "here: {ids}").format(ids=ids(other_unshown)))
+    if other_unread:
+        parts.append(_("other changes not read back: {ids}").format(
+            ids=ids(other_unread)))
     return parts
 
 
 def _preset_text(name, result, foreign=(), game=None, desktop=False,
-                 uncertain=(), unshown=(), otherwise=(), other_unshown=()):
+                 uncertain=(), unshown=(), otherwise=(), other_unshown=(),
+                 other_unread=()):
     """What became of a preset (PresetApply), as one message, for a preset
     applied by hand, from the tray or for a game: the same outcome in the
     same words everywhere. desktop: for a notification of the desktop,
@@ -249,7 +270,7 @@ def _preset_text(name, result, foreign=(), game=None, desktop=False,
     partly = outcome == PARTLY and bool(failed)
     details = _details(result, foreign, skip_failed=partly, uncertain=uncertain,
                        unshown=unshown, otherwise=otherwise,
-                       other_unshown=other_unshown)
+                       other_unshown=other_unshown, other_unread=other_unread)
     wrap = bool(game) and not desktop       # "BeamNG started: ..."
     if outcome == APPLIED and not cls.limited:
         wrap = False
@@ -293,7 +314,8 @@ def _preset_text(name, result, foreign=(), game=None, desktop=False,
                                "supports none of its settings."),
             FAILED: _("Preset “{name}” could not be written."),
             PARTLY: _("Preset “{name}” was not applied completely."),
-            UNCONFIRMED: _("Preset “{name}” is not confirmed by the wheelbase."),
+            UNCONFIRMED: _("Preset “{name}” is not confirmed by the "
+                           "driver's readback."),
         }[outcome]
     text = text.format(name=short(name), game=short(game) if game else "",
                        names=", ".join(_told(failed, result.queued,
@@ -581,7 +603,7 @@ class PresetsMixin:
         apply_btn = Gtk.Button(label=_("Apply"))
         apply_btn.add_css_class("suggested-action")
         apply_btn.connect("clicked", lambda b: self._apply_values(
-            SIM_DEFAULTS, _("Sim racing defaults applied")))
+            SIM_DEFAULTS, _("Sim Racing Defaults")))
         for w in (title, sub, apply_btn):
             tile.append(w)
         return tile
@@ -682,7 +704,7 @@ class PresetsMixin:
                                    "some of its settings are not supported "
                                    "here or were adjusted.")),
             UNCONFIRMED_STATE: ("?", _("Preset “{name}” is not confirmed by "
-                                       "the wheelbase.")),
+                                       "the driver's readback.")),
             PENDING_STATE: ("…", _("Preset “{name}” waits for Apply.")),
             OFFLINE_STATE: ("○", _("Preset “{name}” was loaded without a "
                                    "wheelbase: nothing was written.")),
@@ -1238,6 +1260,8 @@ class PresetsMixin:
                  if written is not None else {})
         read = written.readback if written is not None else {}
         others = tuple(a for a in asked if a not in own)
+        other_unread = tuple(a for a in others if a not in foreign
+                             and a not in uncertain and read.get(a) is None)
         otherwise = tuple(a for a in others if a not in foreign
                           and a not in uncertain and a not in unshown
                           and read.get(a) is not None and read[a] != asked[a])
@@ -1246,7 +1270,8 @@ class PresetsMixin:
                    unshown=tuple(a for a in placed.queued if a in unshown),
                    otherwise=_told(otherwise, asked, read),
                    other_unshown=_told(tuple(a for a in others if a in unshown),
-                                       asked, read, always=True))
+                                       asked, read, always=True),
+                   other_unread=other_unread)
         # Others not shown that were read back otherwise: not confirmed
         # either, whatever the tile shows (the preset's own: in outcome)
         deviates = any(a in unshown and unshown[a] != asked[a] for a in others)
@@ -1254,15 +1279,19 @@ class PresetsMixin:
         if written is not None and written.failed:
             self._report_written(written, text)
         else:
-            # "In sync with device" only stays where nothing tells otherwise
             if (outcome in (UNCONFIRMED, PARTLY) or uncertain or otherwise
                     or deviates or unreliable):
-                self._set_status(_("Not confirmed by the wheelbase"))
+                self._set_status(_("Not confirmed by the driver's readback"))
+            elif other_unread:
+                self._set_status(_("Written, not read back: {names}").format(
+                    names=", ".join(other_unread)))
             elif unshown:
                 self._set_status(_("Some values of the wheelbase can't be "
                                    "shown here"))
             self._notify(text)
         desktop = _preset_text(name, result, game=game, desktop=True, **how)
+        if failed_write_attempted(written):
+            desktop = f"{desktop} {desktop_hold_note()}"
         if game:
             self._notify_game_preset(game, name, outcome, desktop)
         elif self._in_background:           # chosen in the tray menu
@@ -1416,13 +1445,15 @@ class PresetsMixin:
         if parts:
             text += " " + _("Details: {details}.").format(details="; ".join(parts))
         desktop = text
+        if failed_write_attempted(written):
+            desktop = f"{desktop} {desktop_hold_note()}"
         if game:
             text = _("{game} started: {message}").format(game=short(game),
                                                          message=text)
         if written is not None and written.failed:
             self._report_written(written, text)
         else:
-            self._set_status(_("Not confirmed by the wheelbase"))
+            self._set_status(_("Not confirmed by the driver's readback"))
             self._notify_report(text)
         if game:
             self._notify_game_preset(game, name, "untold", desktop)
