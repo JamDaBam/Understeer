@@ -38,7 +38,7 @@ from .games_page import GamesPage
 from .live_input import LiveInputMixin
 from .preferences import LAYOUTS, PRESET_ON_DISPLAY, PreferencesMixin
 from .presets import (NO_EXPECTATION, NO_GUARD, OTHER_BATCH, PresetsMixin,
-                      failed_write_note, refusal_text)
+                      failed_write_attempted, failed_write_note, refusal_text)
 from .update_check import UpdateCheckMixin
 from .diagnostics_page import DiagnosticsPage
 from .report_dialog import ReportDialog
@@ -128,8 +128,10 @@ class Placed(namedtuple("Placed", "requested skipped shown queued left_out "
 # error), the one write that failed: the batch ended there), refused ((id,
 # why), not tried: the permit didn't hold, see device.REFUSED_* and
 # presets.refusal_text()) and not_tried (ids after a failure or refusal).
+# attempted: the ids whose write() was called (device.TuningWriteResult).
 Written = namedtuple("Written", "paths writes failed failed_ids unmatched ok "
-                                "readback errors refused not_tried")
+                                "readback errors refused not_tried attempted",
+                     defaults=((),))
 
 
 class SwitchFollow:
@@ -1339,8 +1341,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                           if a != "SLOT" and v is not None))
         missing = [a for a, v in self.device_values.items() if v is None]
         if missing:
-            log.info("Not supported by this wheelbase: %s", ", ".join(missing))
-        self._set_status(_("In sync with the driver"))
+            log.info("Could not read from the driver: %s", ", ".join(missing))
         self._follow_slot(fresh=True)       # every value read just now
         # Known for certain again only once read and followed, in a tuning
         # menu known (or none) and no switch held by the guard (none
@@ -1348,6 +1349,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._slot_unsure = not (self.device_values["SLOT"] is not None
                                  and (mode.path is None or mode.advanced is not None)
                                  and not self._switch_held())
+        self._set_driver_status()
         self._update_preset_indicator()
 
     # -----------------------------------------------------------------------
@@ -1533,7 +1535,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             failed_ids=not_written, unmatched=(), ok=ok,
             readback=MappingProxyType(readback),
             errors=tuple(result.failed), refused=tuple(result.refused),
-            not_tried=tuple(result.not_tried))
+            not_tried=tuple(result.not_tried),
+            attempted=tuple(result.attempted))
 
     def _flush_pending(self, preset=False, written=None):
         """Write the pending changes; returns the names that failed.
@@ -1559,11 +1562,21 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if ctx is not None:
             self._finish_pending_preset(ctx, result)    # also tells failures
             return [os.path.basename(p) for p in failed]
+        _shown, unshown = self._show_read_back(result, result.paths)
+        self._update_preset_indicator()
+        parts = self._value_readback_notes(result)
+        if unshown:
+            parts.append(_("Readback values cannot be shown: {values}").format(
+                values=", ".join(f"{a}={v}" for a, v in unshown.items())))
         if failed:
-            return self._report_written(result)
-        # Taken by the driver and read back from it: no word of the
-        # wheelbase's firmware, which nothing here can ask. A value not read
-        # back, or read back otherwise (shown as read), is named
+            return self._report_written(result, readback_notes=parts)
+        if parts:
+            self._set_status("; ".join(parts))
+        return []
+
+    @staticmethod
+    def _value_readback_notes(result):
+        """Report differences and missing readings for accepted writes."""
         unread = [a for a in result.ok if result.readback.get(a) is None]
         otherwise = [a for a in result.ok if a not in unread
                      and result.readback.get(a) != result.writes.get(result.paths[a])]
@@ -1574,18 +1587,22 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if unread:
             parts.append(_("Written, not read back: {names}").format(
                 names=", ".join(unread)))
-        self._set_status("; ".join(parts) or _("In sync with the driver"))
-        return []
+        return parts
 
-    def _report_written(self, result, message=None):
+    def _report_written(self, result, message=None, *, readback_notes=()):
         """Tell the writes of result (Written) not done: in the status line
         and in a message offering a report; message: its text instead of
         the usual one. Refused without a write failing: why (the first
         reason) is told instead, also after message. Else, without
         message: what was written before (it stays written, nothing is
         taken back), what failed and what wasn't tried after it. A write
-        that failed holds value writes back (H1): that is told with it.
+        that failed from write() on holds value writes back (H1): that is
+        told with it (failed_write_attempted()), not for one that failed
+        before write().
+        readback_notes describes additional observations from this batch.
         Returns the names not written."""
+        details = (_("Details: {details}.").format(details="; ".join(readback_notes))
+                   if readback_notes else "")
         names = ", ".join(os.path.basename(p) for p in result.failed)
         done = ", ".join(result.ok)
         if result.refused and not result.errors:
@@ -1599,7 +1616,11 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             elif done:
                 written = _("Written: {names}.").format(names=done)
                 text = f"{written} {text}"
-            self._notify_report(text)
+            if not message and result.not_tried:
+                skipped = _("Not tried after that: {names}.").format(
+                    names=", ".join(result.not_tried))
+                text = f"{text} {skipped}"
+            self._notify_report(f"{text} {details}" if details else text)
             return [os.path.basename(p) for p in result.failed]
         self._set_status(_("Write failed: {names}").format(names=names))
         log.warning("Shown to the user: could not write %s (failed: %s; not "
@@ -1616,7 +1637,9 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                 parts.append(_("Not tried after that: {names}.").format(
                     names=", ".join(result.not_tried)))
             message = " ".join(parts)
-        if result.errors:
+        if details:
+            message = f"{message} {details}"
+        if failed_write_attempted(result):
             message = f"{message} {failed_write_note()}"
         self._notify_report(message)
         return [os.path.basename(p) for p in result.failed]
@@ -1642,11 +1665,22 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if waiting:
             self._set_status(_("Changes not applied yet"))
         elif self.device_path and not self._live_timer:
-            self._set_status(_("In sync with the driver"))
+            self._set_driver_status()
         if not self.pending:
             # Written, discarded, read again or taken back by hand: a preset
             # that waited for Apply doesn't wait any more
             self._pending_preset_gone()
+
+    def _set_driver_status(self):
+        """Summarize the observations already available to the window."""
+        slot = self.device_values.get("SLOT")
+        if (self._slot_unsure or slot is None or slot > self.slot_count
+                or (self.tuning_mode.advanced is False and slot not in STANDARD_SLOTS)
+                or any(self.device_values.get(a) is None for a in self.rows)):
+            self._set_status(_("Some tuning values or the slot could not be "
+                               "read reliably"))
+        else:
+            self._set_status(_("In sync with the driver"))
 
     def _set_status(self, text):
         self.window_title.set_subtitle(text)
@@ -1685,44 +1719,59 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if row and row.get() != value:
             row.set(value, silent=False)
 
-    def _apply_values(self, values, message=None, pending_message=None):
-        """Set several settings at once and write them in one go. Returns
-        what happened: "written", "pending" (to apply by hand), "failed",
-        "refused" (nothing shown, queued or written: told why) or "no
-        device", and the names of the settings that failed or were
-        refused. Called when the user acts (Undo, sim defaults): bound to
-        the wheelbase as it is now, or to what values pending are bound
-        to (_bind_values())."""
+    def _apply_values(self, values, action=None):
+        """Set several settings and report what happened when an action is named.
+
+        Return the outcome and the IDs that failed or were refused.
+        The writes are bound when the user acts or to the existing pending batch.
+        """
         if self.device_path:
             why = self._bind_values(values)
             if why:
                 self._values_refused(why)
                 return "refused", list(values)
-        self._place_values(values)
-        outcome, failed = "written", []
-        if not self.device_path:
-            outcome = "no device"
-        elif self.writable:
-            failed = self._flush_pending()
-            if failed:
-                outcome = "failed"
-                message = None          # _flush_pending told already
-        else:
+        placed = self._place_values(values)
+        written = []
+        failed = []
+        if self.device_path and self.writable:
+            failed = self._flush_pending(written=written)
+        elif self.device_path:
             self._update_pending_bar()
-            if self.pending:
-                message = pending_message or message
-                outcome = "pending"
-        self._update_preset_indicator()
-        if message:
-            self._notify(message)
-        return outcome, failed
+        if not written:
+            self._update_preset_indicator()
+        if failed:
+            return "failed", failed     # _flush_pending told the batch result
+
+        if not placed.shown:
+            outcome, message = "skipped", _("No applicable settings.")
+        elif not self.device_path:
+            outcome = "no device"
+            message = _("Changes shown locally. No device is connected.")
+        elif placed.queued and self.pending:
+            outcome, message = "pending", _("Changes not applied yet")
+        elif not placed.queued:
+            outcome = "unchanged"
+            message = _("Values match the last readings from the driver.")
+        else:
+            notes = self._value_readback_notes(written[0])
+            if notes:
+                outcome, message = "unconfirmed", "; ".join(notes)
+            else:
+                outcome = "written"
+                message = _("The driver accepted the changes and readback matched.")
+        if action:
+            if placed.skipped:
+                message = " ".join((message, _("Skipped settings: {names}.").format(
+                    names=", ".join(placed.skipped))))
+            self._notify(_("{action} — {result}").format(action=action, result=message))
+        return outcome, []
 
     def _undo_all(self):
         self._cancel_pending()
         changed = {a: r.baseline for a, r in self.rows.items()
                    if r.baseline is not None and r.get() != r.baseline}
         if changed:
-            self._apply_values(changed, _("Changes undone"))
+            self._apply_values(changed, _("Undo All"))
 
     def _notify(self, text, button=None, action=None):
         """Show a message right away.
@@ -2036,9 +2085,17 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._switch_started(ModeChange.start(permit))
         return True
 
-    def _mode_not_switched(self):
+    def _mode_not_switched(self, held=False):
+        """held: the guard holds the switch that failed (it may have
+        switched all the same)."""
         log.warning("Shown to the user: tuning menu not switched")
-        message = _("Could not switch the tuning menu")
+        if held:
+            message = _("Could not switch the tuning menu. The change may "
+                        "still have occurred. Tuning value writes and further "
+                        "slot or tuning menu changes are blocked until the "
+                        "required state checks pass.")
+        else:
+            message = _("Could not switch the tuning menu")
         self._notify(message, _("Report…"),
                      lambda: ReportDialog(self, title=message))
         self._show_tuning_mode()        # back to the mode that is active
@@ -2148,9 +2205,13 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             log.warning("Switch failed: %s", change.result.failed)
             self._slot_write_failed()
             if isinstance(change, ModeChange):
-                self._mode_not_switched()
+                self._mode_not_switched(held=True)
             else:
-                self._notify_report(_("Could not switch slot"))
+                self._notify_report(_(
+                    "Could not switch slot. The change may still have "
+                    "occurred. Tuning value writes and further slot or tuning "
+                    "menu changes are blocked until the required state checks "
+                    "pass."))
         elif change.result.refused:
             self._switch_refused(change.result.refused[0][1], slot)
         else:
@@ -2235,6 +2296,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         # Read just now, before it was let go: known for certain from now
         self._slot_unsure = not (self.device_values.get("SLOT") is not None
                                  and (mode.path is None or mode.advanced is not None))
+        self._set_driver_status()
         self._update_mode_switch()
         self._update_preset_indicator()
         return True
@@ -2270,16 +2332,15 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if change.state == CHANGE_TIMED_OUT:
             # No word that the time running out made anything safe
             self._notify_report(_(
-                "The switch wasn't read back as chosen in time. It stays held: "
-                "no tuning settings are written until the wheelbase shows "
-                "another tuning slot or tuning menu (choose one on the "
-                "wheelbase) or is connected again."))
+                "The requested change was not observed in the driver values "
+                "in time. Tuning value writes and further slot or tuning menu "
+                "changes remain blocked until the required state checks pass. "
+                "A timeout does not establish that the device state is safe."))
             return
         self._notify_report(_(
-            "The switch couldn't be followed: the tuning slot or tuning menu "
-            "of the wheelbase can't be read or isn't valid. It stays held: no "
-            "tuning settings are written until the wheelbase shows a valid "
-            "tuning slot and tuning menu, or is connected again."))
+            "The tuning slot or tuning menu could not be read reliably from "
+            "the driver. Tuning value writes and further slot or tuning menu "
+            "changes remain blocked until the required state checks pass."))
 
     # -----------------------------------------------------------------------
     # Text on the display of the steering wheel
