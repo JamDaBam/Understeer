@@ -5,7 +5,7 @@ import logging
 
 from gi.repository import Adw, Gtk
 
-from .. import trash
+from .. import config, trash
 from ..i18n import _
 from .dates import date_text
 from .names import cap_row, short
@@ -75,6 +75,7 @@ class TrashMixin:
         while (row := rows.get_first_child()) is not None:
             rows.remove(row)
         items = trash.items(dialog.kind)
+        dialog.items = items
         dialog.empty_button.set_sensitive(bool(items))
         if not items:
             row = Adw.ActionRow(title=_("The trash is empty"))
@@ -82,7 +83,11 @@ class TrashMixin:
             rows.append(row)
             return
         for item in items:
-            parts = [_("Deleted on {date}").format(date=date_text(item["deleted"]))]
+            try:
+                date = date_text(item["deleted"])
+            except (TypeError, ValueError, OverflowError):
+                date = _("Unknown date")
+            parts = [_("Deleted on {date}").format(date=date)]
             if item.get("folder"):
                 parts.insert(0, _("Folder: {folder}").format(folder=short(item["folder"])))
             row = cap_row(Adw.ActionRow(title=item["name"], subtitle=" · ".join(parts),
@@ -107,25 +112,66 @@ class TrashMixin:
 
     def _restore_from_trash(self, item):
         if item["kind"] == "game":
-            if self.games_page.restore(item["id"]):
+            if self.games_page.restore(item.get("reference")):
                 self._notify(_("“{name}” restored").format(name=short(item["name"])))
             return
-        try:
-            path = trash.restore_preset(item["id"])
-        except (trash.Error, OSError) as e:
-            self._error(_("Could not restore presets"), str(e))
-            return
+        self._restore_presets((item["reference"],))
+
+    def _restore_presets(self, references):
+        restored, failure = [], None
+        for reference in references:
+            result = trash.restore_preset(reference)
+            if not result.restored:
+                failure = result
+                break
+            restored.append(result.path.name)
         self._presets_changed()
         self._trash_changed()
-        name = self._preset_names.get(path, item["name"])
-        self._notify(_("“{name}” restored").format(name=short(name)))
+        if failure is not None:
+            self._preset_restore_error(failure)
+        if len(restored) == 1:
+            self._notify(_("Preset restored as “{file}”").format(file=restored[0]))
+        elif restored:
+            self._notify(_("Restored preset files: {files}").format(files=", ".join(restored)))
+
+    def _preset_restore_error(self, result):
+        parts = []
+        if result.target_kept:
+            parts.append(_("Preset saved at “{file}”.").format(file=result.path))
+        elif result.publication is not None and result.publication.state in (
+                config.PublicationState.CONFIRMED, config.PublicationState.UNFINISHED,
+                config.PublicationState.UNKNOWN):
+            parts.append(_("Could not verify the restored file at “{file}”.").format(file=result.path))
+        if result.entry_kept:
+            parts.append(_("Trash entry kept at “{entry}”.").format(entry=result.entry))
+        elif result.publication is not None and result.entry is not None:
+            parts.append(_("Could not verify the trash entry at “{entry}”.").format(entry=result.entry))
+        if result.folder is trash.RestoreFolder.FAILED:
+            parts.append(_("The preset folder could not be saved."))
+        if result.error is not None:
+            parts.append(str(result.error))
+        self._error(_("Could not restore presets"), " ".join(parts))
 
     def _delete_from_trash(self, item):
-        trash.remove(item["id"])
-        log.info("%s %r deleted for good", item["kind"], item["name"])
+        result = trash.remove(item["id"], selected=item)
+        if result is trash.Removal.REMOVED:
+            log.info("%s %r deleted for good", item["kind"], item["name"])
         self._trash_changed()
+        if result is not trash.Removal.REMOVED:
+            counts = dict.fromkeys(trash.Removal, 0)
+            counts[result] = 1
+            self._trash_removal_error(counts)
+
+    def _trash_removal_error(self, counts):
+        self._error(_("Trash Removal Incomplete"), _(
+            "Removed: {removed}. Left unchanged: {kept}. Partly removed: {partial}."
+        ).format(removed=counts[trash.Removal.REMOVED],
+                 kept=counts[trash.Removal.KEPT],
+                 partial=counts[trash.Removal.PARTIAL]))
 
     def _ask_empty_trash(self, kind):
+        shown = getattr(self, "_trash_dialog", None)
+        selected = shown.items if shown is not None and shown.kind == kind else trash.items(kind)
         dialog = Adw.AlertDialog(
             heading=_("Empty Trash?"),
             body=_("The presets in it are deleted for good.") if kind == "preset"
@@ -137,9 +183,13 @@ class TrashMixin:
 
         def on_response(d, response):
             if response == "empty":
-                trash.empty(kind)
-                log.info("Trash of %ss emptied", kind)
+                counts = trash.empty(kind, selected=selected)
+                removed = counts[trash.Removal.REMOVED]
+                if removed:
+                    log.info("Trash entries deleted for good (%s): %d", kind, removed)
                 self._trash_changed()
+                if counts[trash.Removal.KEPT] or counts[trash.Removal.PARTIAL]:
+                    self._trash_removal_error(counts)
 
         dialog.connect("response", on_response)
         dialog.present(self)

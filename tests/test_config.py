@@ -4405,3 +4405,448 @@ def test_a_close_failing_after_an_error_doesnt_hide_it(importing, opened, monkey
     assert sum(m.startswith("Could not close") for m in caplog.messages) == 2
     monkeypatch.undo()
     assert _listing(importing) == before
+
+
+def _unexpected_replace(*_args, **_kwargs):
+    raise AssertionError("an exclusive preset publication must not replace a path")
+
+
+@pytest.mark.parametrize("place", ["restore", "existing-trash", "new-trash"])
+def test_publish_preset_bytes_syncs_and_records_final_identity(home, monkeypatch, place):
+    root = config.CONFIG_DIR
+    root.mkdir(parents=True)
+    folder = root if place == "restore" else root / "trash"
+    path = folder / ("A.json" if place == "restore" else "A.preset-trash")
+    if place == "existing-trash":
+        folder.mkdir()
+    raw = b"\xff\nall bytes"
+    calls = []
+    real_fsync, real_link = os.fsync, os.link
+
+    def fsync(fd):
+        st = os.fstat(fd)
+        calls.append(("sync", st.st_dev, st.st_ino))
+        return real_fsync(fd)
+
+    def link(source, target, *, src_dir_fd, dst_dir_fd, follow_symlinks):
+        assert src_dir_fd == dst_dir_fd and not follow_symlinks
+        assert os.path.samestat(os.fstat(dst_dir_fd), folder.stat())
+        own = os.stat(source, dir_fd=src_dir_fd, follow_symlinks=False)
+        assert stat.S_IMODE(own.st_mode) == 0o600 and own.st_nlink == 1
+        assert source.endswith(".part") and target == path.name and "/" not in source
+        calls.append(("link", own.st_dev, own.st_ino))
+        return real_link(source, target, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd,
+                         follow_symlinks=follow_symlinks)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", fsync)
+        m.setattr(os, "link", link)
+        m.setattr(os, "replace", _unexpected_replace)
+        result = config.publish_preset_bytes(path, raw)
+    st = path.stat()
+    assert result.state is config.PublicationState.CONFIRMED and result.error is None
+    assert result.target == config.import_target(path)
+    assert st.st_nlink == 1 and path.read_bytes() == raw
+    assert set(folder.iterdir()) == {path}
+    directory = folder.stat()
+    expected = [("sync", st.st_dev, st.st_ino), ("link", st.st_dev, st.st_ino),
+                ("sync", directory.st_dev, directory.st_ino)]
+    if place == "new-trash":
+        parent = root.stat()
+        expected.append(("sync", parent.st_dev, parent.st_ino))
+    assert calls == expected
+
+
+@pytest.mark.parametrize("occupied", ["existing", "dangling-symlink", "at-link"])
+def test_publish_preset_bytes_preserves_occupied_targets(home, monkeypatch, occupied):
+    root = config.CONFIG_DIR
+    root.mkdir(parents=True)
+    path, missing = root / "A.json", root / "missing"
+    if occupied == "existing":
+        path.write_bytes(b"occupied")
+    elif occupied == "dangling-symlink":
+        path.symlink_to(missing)
+    held = [path.lstat()] if occupied != "at-link" else []
+    links = []
+    real_link = os.link
+
+    def link(source, target, **kwargs):
+        assert occupied == "at-link" and target == path.name
+        assert kwargs["src_dir_fd"] == kwargs["dst_dir_fd"] and not kwargs["follow_symlinks"]
+        path.write_bytes(b"occupied")
+        held.append(path.lstat())
+        links.append((source, target))
+        return real_link(source, target, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "link", link)
+        m.setattr(os, "replace", _unexpected_replace)
+        result = config.publish_preset_bytes(path, b"other bytes")
+    assert result.state is config.PublicationState.COLLISION
+    assert result.target is None and isinstance(result.error, FileExistsError)
+    assert len(links) == (occupied == "at-link")
+    assert config._target_identity(path.lstat()) == config._target_identity(held[0])
+    if occupied == "dangling-symlink":
+        assert path.is_symlink() and path.readlink() == missing and not missing.exists()
+    else:
+        assert path.read_bytes() == b"occupied"
+    assert set(root.iterdir()) == {path}
+
+
+@pytest.mark.parametrize("fault", [
+    "short-write", "write", "flush", "file-fsync", "close", "link", "directory-fsync",
+    "parent-fsync", "after-link", "verification", "cleanup",
+])
+def test_publish_preset_bytes_reports_operation_failures(home, monkeypatch, fault):
+    root = config.CONFIG_DIR
+    root.mkdir(parents=True)
+    path = root / "trash" / "A.preset-trash"
+    raw = b"\xfffull payload"
+    links = []
+    real_fdopen, real_fsync, real_link, real_unlink = os.fdopen, os.fsync, os.link, os.unlink
+    verify = config._verified_preset_link
+
+    def refuse():
+        raise OSError(errno.EIO, f"synthetic {fault} failure")
+
+    class Stream:
+        def __init__(self, fd, mode, closefd):
+            assert mode == "wb" and not closefd
+            self.out = real_fdopen(fd, mode, closefd=closefd)
+
+        def __enter__(self):
+            self.out.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            self.out.__exit__(*exc)
+            if fault == "close":
+                refuse()
+
+        def write(self, data):
+            if fault == "write":
+                refuse()
+            return self.out.write(data[:1] if fault == "short-write" else data)
+
+        def flush(self):
+            if fault == "flush":
+                refuse()
+            self.out.flush()
+
+    def fsync(fd):
+        st = os.fstat(fd)
+        if ((fault == "file-fsync" and stat.S_ISREG(st.st_mode))
+                or (fault == "directory-fsync" and os.path.samestat(st, path.parent.stat()))
+                or (fault == "parent-fsync" and os.path.samestat(st, root.stat()))):
+            refuse()
+        return real_fsync(fd)
+
+    def link(source, target, **kwargs):
+        assert target == path.name and kwargs["src_dir_fd"] == kwargs["dst_dir_fd"]
+        links.append(target)
+        if fault == "link":
+            refuse()
+        real_link(source, target, **kwargs)
+        if fault == "after-link":
+            refuse()
+
+    def checked_link(*args):
+        if fault == "verification":
+            refuse()
+        return verify(*args)
+
+    def unlink(name, *, dir_fd=None):
+        if fault == "cleanup" and name.endswith(".part") and dir_fd is not None:
+            assert os.path.samestat(os.fstat(dir_fd), path.parent.stat())
+            refuse()
+        return real_unlink(name, dir_fd=dir_fd)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fdopen", Stream)
+        m.setattr(os, "fsync", fsync)
+        m.setattr(os, "link", link)
+        m.setattr(os, "unlink", unlink)
+        m.setattr(os, "replace", _unexpected_replace)
+        m.setattr(config, "_verified_preset_link", checked_link)
+        result = config.publish_preset_bytes(path, raw)
+    assert isinstance(result.error, OSError)
+    if fault in {"directory-fsync", "parent-fsync", "after-link", "verification", "cleanup"}:
+        assert links == [path.name] and path.read_bytes() == raw
+        if fault == "verification":
+            assert result.state is config.PublicationState.UNKNOWN and result.target is None
+        else:
+            assert result.state is config.PublicationState.UNFINISHED
+            assert result.target == config.import_target(path)
+    else:
+        assert result.state is config.PublicationState.UNPUBLISHED and result.target is None
+        assert not path.exists()
+        assert links == ([path.name] if fault == "link" else [])
+    parts = list(path.parent.glob("*.part"))
+    if fault == "cleanup":
+        [part] = parts
+        assert part.read_bytes() == raw and part.samefile(path)
+        assert set(path.parent.iterdir()) == {path, part}
+    else:
+        assert not parts and set(path.parent.iterdir()) == ({path} if path.exists() else set())
+
+
+@pytest.mark.parametrize("when", ["directory", "before-link", "during-link"])
+def test_publish_preset_bytes_refuses_swapped_names(home, monkeypatch, when):
+    root = config.CONFIG_DIR
+    folder = root / "trash"
+    folder.mkdir(parents=True)
+    path = folder / "A.preset-trash"
+    bytes_made, bytes_planted = b"ours", b"foreign"
+    held, moved = folder / "held", root / "moved"
+    parts, planted, links = [], [], []
+    real_fsync, real_link = os.fsync, os.link
+
+    def plant(part):
+        part.replace(held)
+        part.write_bytes(bytes_planted)
+        parts.append(part)
+        planted.append(part.stat())
+
+    def fsync(fd):
+        real_fsync(fd)
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            if when == "directory":
+                folder.replace(moved)
+                folder.mkdir()
+                path.write_bytes(bytes_planted)
+                planted.append(path.stat())
+            elif when == "before-link":
+                [part] = folder.glob("*.part")
+                plant(part)
+
+    def link(source, target, **kwargs):
+        assert when == "during-link" and target == path.name
+        assert os.path.samestat(os.fstat(kwargs["src_dir_fd"]), folder.stat())
+        plant(folder / source)
+        links.append(target)
+        return real_link(source, target, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", fsync)
+        m.setattr(os, "link", link)
+        result = config.publish_preset_bytes(path, bytes_made)
+    assert result.error is not None and result.target is None
+    if when == "directory":
+        assert result.state is config.PublicationState.UNPUBLISHED
+        assert path.read_bytes() == bytes_planted and os.path.samestat(path.stat(), planted[0])
+        assert set(folder.iterdir()) == {path} and not list(moved.iterdir())
+    else:
+        [part] = parts
+        assert part.read_bytes() == bytes_planted and os.path.samestat(part.stat(), planted[0])
+        assert held.read_bytes() == bytes_made
+        if when == "during-link":
+            assert result.state is config.PublicationState.UNKNOWN and links == [path.name]
+            assert path.read_bytes() == bytes_planted and part.samefile(path)
+            assert set(folder.iterdir()) == {path, part, held}
+        else:
+            assert result.state is config.PublicationState.UNPUBLISHED and not links
+            assert set(folder.iterdir()) == {part, held}
+
+
+@pytest.mark.parametrize("member", ["none", "present", "damaged", "symlink", "late"])
+def test_forget_empty_folder_only_edits_kept_list(home, monkeypatch, member):
+    root = config.CONFIG_DIR
+    config.add_folder("Forget", strict=True)
+    config.add_folder("Other", strict=True)
+    assert config.set_setting("layout", "full")
+    settings = config.APP_SETTINGS_FILE
+    before = settings.read_bytes(), config.import_target(settings)
+    unaffected = root / "Other.json"
+    unaffected.write_bytes(b'{"name":"Other", "folder":"Other","future":[1,2]}\r\n')
+    unaffected_before = unaffected.read_bytes(), config.import_target(unaffected)
+    suspect = root / "Member.json"
+    raw = b'{"folder":"fORGET","future":1}\n'
+    if member == "present":
+        suspect.write_bytes(raw)
+    elif member == "damaged":
+        suspect.write_bytes(b'{"folder":"Forget",')
+    elif member == "symlink":
+        suspect.symlink_to(unaffected)
+    old_plan = config._plan_folder_list
+
+    def plan(change):
+        planned = old_plan(change)
+        if member == "late":
+            suspect.write_bytes(raw)
+        return planned
+
+    with monkeypatch.context() as m:
+        m.setattr(config, "_plan_folder_list", plan)
+        removed = config.forget_empty_preset_folder("Forget")
+    assert (unaffected.read_bytes(), config.import_target(unaffected)) == unaffected_before
+    if member == "none":
+        assert removed
+        assert json.loads(settings.read_bytes()) == {"layout": "full", "preset_folders": ["Other"]}
+    else:
+        assert not removed and (settings.read_bytes(), config.import_target(settings)) == before
+        if member == "symlink":
+            assert suspect.is_symlink() and suspect.readlink() == unaffected
+        else:
+            assert suspect.read_bytes() == (b'{"folder":"Forget",' if member == "damaged" else raw)
+
+
+def test_forget_empty_folder_reports_a_late_settings_failure(home, monkeypatch):
+    config.add_folder("Keep", strict=True)
+    path = config.APP_SETTINGS_FILE
+    before = path.read_bytes(), config.import_target(path)
+    old_write = config._write_folder_list
+
+    def fail_write(plan, target, missing):
+        assert plan.path == path and target == before[1] and not missing
+        raise config.SettingsFileError("synthetic folder list failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(config, "_write_folder_list", fail_write)
+        with pytest.raises(config.SettingsFileError, match="synthetic folder list failure"):
+            config.forget_empty_preset_folder("Keep")
+    assert config._write_folder_list is old_write
+    assert (path.read_bytes(), config.import_target(path)) == before
+    assert config.list_folders() == ["Keep"]
+
+
+# -- BETA5-4b.3b: exclusive publication and bound reads for a game's files ----
+@pytest.mark.parametrize("kind", ["regular", "symlink", "fifo", "directory", "missing"])
+def test_read_bound_file_reads_only_plain_regular_files(covers, tmp_path, kind):
+    covers.mkdir(parents=True)
+    path = covers / "pic.png"
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"outside")
+    if kind == "regular":
+        path.write_bytes(b"picture")
+    elif kind == "symlink":
+        path.symlink_to(outside)
+    elif kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "directory":
+        path.mkdir()
+    before = outside.read_bytes(), config.file_seen(outside)
+    if kind == "regular":
+        target, data = config.read_bound_file(path)
+        assert data == b"picture" and target.seen == config.import_target(path).seen
+    elif kind == "missing":
+        with pytest.raises(FileNotFoundError):
+            config.read_bound_file(path)
+    else:
+        with pytest.raises(OSError) as raised:
+            config.read_bound_file(path)
+        assert not isinstance(raised.value, FileNotFoundError)
+        assert os.path.lexists(path)
+    assert (outside.read_bytes(), config.file_seen(outside)) == before
+
+
+@pytest.mark.parametrize("fail_sync", [False, True])
+def test_prepared_games_write_syncs_after_publishing_the_exact_bytes(
+        games, monkeypatch, fail_sync):
+    before = [{"game": "old:1", "name": "Old", "preset": None, "auto": True}]
+    _games_file(games, before)
+    old = config.import_target(games)
+    entries = [{"game": "new:1", "name": "Tést", "preset": "Race.json", "auto": False,
+                "cover": "picture.png", "steamgriddb": 42}]
+    data = config.prepare_games(entries)
+    sync = os.fsync
+    states = []
+
+    def observe(fd):
+        if os.path.samestat(os.fstat(fd), games.parent.stat()):
+            states.append(games.read_bytes())
+            if fail_sync:
+                raise OSError(errno.EIO, "synthetic settings directory sync failure")
+        return sync(fd)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", observe)
+        result = config.save_prepared_games(data, config.OK)
+    assert result is not fail_sync
+    assert states == [data] and games.read_bytes() == data
+    assert config.read_games() == (entries, config.OK)
+    assert config.import_target(games).seen[:2] != old.seen[:2]
+    assert set(games.parent.iterdir()) == {games}
+
+
+def test_publish_game_bytes_makes_new_files_in_its_folders_only(covers):
+    item = config.CONFIG_DIR / "trash" / "1-abc.json"
+    copy = config.CONFIG_DIR / "trash" / "1-abc.cover.png"
+    picture = covers / "0123456789abcdef-01234567.png"
+    for path, data in ((item, b"{}"), (copy, b"png"), (picture, b"png2")):
+        published = config.publish_game_bytes(path, data)
+        assert published.state is config.PublicationState.CONFIRMED
+        assert published.error is None and published.target.path == path
+        assert path.read_bytes() == data
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert sorted(p.name for p in item.parent.iterdir()) == ["1-abc.cover.png", "1-abc.json"]
+    assert [p.name for p in covers.iterdir()] == [picture.name]
+    assert not any(p.name.startswith(".understeer") for p in item.parent.iterdir())
+
+
+@pytest.mark.parametrize("case", ["taken", "outside", "other-name", "substring",
+                                   "reserved-suffix", "invalid-cover", "dotted-id"])
+def test_publish_game_bytes_replaces_and_makes_nothing_else(covers, case):
+    covers.mkdir(parents=True)
+    taken = covers / "0123456789abcdef-01234567.png"
+    taken.write_bytes(b"foreign")
+    path = {"taken": taken,
+            "outside": config.CONFIG_DIR / "other.json",
+            "other-name": config.CONFIG_DIR / "trash" / "1-abc.preset-trash",
+            "substring": config.CONFIG_DIR / "trash" / "1-abc.coverflow.png",
+            "reserved-suffix": config.CONFIG_DIR / "trash" / "1-abc.cover.preset-trash",
+            "invalid-cover": covers / "unbound.png",
+            "dotted-id": config.CONFIG_DIR / "trash" / "1.other.json"}[case]
+    before = sorted((p.name, p.read_bytes()) for p in config.CONFIG_DIR.rglob("*") if p.is_file())
+    published = config.publish_game_bytes(path, b"new")
+    expected = (config.PublicationState.COLLISION if case == "taken"
+                else config.PublicationState.UNPUBLISHED)
+    assert published.state is expected and published.target is None
+    assert isinstance(published.error, OSError)
+    assert sorted((p.name, p.read_bytes()) for p in config.CONFIG_DIR.rglob("*") if p.is_file()) == before
+    assert not (config.CONFIG_DIR / "trash").exists()
+    assert taken.read_bytes() == b"foreign"
+
+
+@pytest.mark.parametrize("failure", [None, "home", "config"])
+def test_game_writer_syncs_new_config_parents(covers, tmp_path, monkeypatch, failure):
+    root = config.CONFIG_DIR
+    foreign = tmp_path / "foreign"
+    foreign.write_bytes(b"untouched")
+    before = foreign.read_bytes(), config.import_folder(root).seen, foreign.stat().st_ino
+    item = root / "trash" / "1-abc.json"
+    real_sync = os.fsync
+    synced = []
+
+    def sync(fd):
+        observed = os.fstat(fd)
+        for label, path in (("home", tmp_path), ("config", root.parent),
+                            ("root", root), ("trash", item.parent)):
+            if path.exists() and os.path.samestat(observed, path.stat()):
+                synced.append(label)
+                if label == failure:
+                    raise OSError(errno.EIO, "synthetic directory sync failure")
+                break
+        return real_sync(fd)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", sync)
+        result = config.publish_game_bytes(item, b"record")
+    assert before[1] is None
+    assert (foreign.read_bytes(), foreign.stat().st_ino) == (before[0], before[2])
+    if failure is None:
+        assert synced == ["home", "config", "trash", "root"]
+        assert result.state is config.PublicationState.CONFIRMED
+        assert item.read_bytes() == b"record" and result.target == config.import_target(item)
+        assert set(item.parent.iterdir()) == {item}
+    else:
+        assert synced == (["home"] if failure == "home" else ["home", "config"])
+        assert result.state is config.PublicationState.UNPUBLISHED
+        assert isinstance(result.error, OSError) and result.target is None
+        assert not item.parent.exists() and not covers.exists()
+
+
+def test_publish_preset_bytes_still_refuses_a_games_name(home):
+    published = config.publish_preset_bytes(config.CONFIG_DIR / "trash" / "1-abc.json", b"{}")
+    assert published.state is config.PublicationState.UNPUBLISHED
+    assert published.target is None and isinstance(published.error, OSError)
+    assert not (config.CONFIG_DIR / "trash").exists()

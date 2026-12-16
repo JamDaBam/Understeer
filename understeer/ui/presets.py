@@ -1760,13 +1760,21 @@ class PresetsMixin:
         """Delete a folder, keeping its presets or with them. Asks only if
         it holds some."""
         if not count:
-            self._delete_folder(folder)
+            self._forget_empty_preset_folder(folder)
             return
-        paths = [p for _n, p in dict(config.list_presets_by_folder(
-            empty=True)).get(folder, [])]
+        paths = tuple(p for _n, p in dict(config.list_presets_by_folder(
+            empty=True)).get(folder, []))
+        if not paths:
+            self._forget_empty_preset_folder(folder)
+            return
+        references, selection_error = None, None
+        try:
+            references = {path: trash.observe_preset(path) for path in paths}
+        except (trash.Error, OSError, ValueError, MemoryError) as e:
+            selection_error = e
         files = {p.name for p in paths}
         body = _("Presets in it: {n}. Keep them, shown without a folder, or "
-                 "delete them too? Deleted presets go to the trash.").format(n=count)
+                 "delete them too? Deleted presets go to the trash.").format(n=len(paths))
         body += self._games_note(files)
         dialog = Adw.AlertDialog(
             heading=_("Delete Folder “{folder}”?").format(folder=short(folder)),
@@ -1782,10 +1790,32 @@ class PresetsMixin:
             if response == "keep":
                 self._delete_folder(folder)
             elif response == "all":
-                self._delete_presets(paths, folder=folder)
+                if selection_error is not None:
+                    self._error(_("Could not delete preset"), str(selection_error))
+                    self._presets_changed()
+                    self._trash_changed()
+                else:
+                    self._delete_presets(paths, folder=folder, references=references)
 
         dialog.connect("response", on_response)
         dialog.present(self)
+
+    def _forget_empty_preset_folder(self, folder):
+        try:
+            removed = config.forget_empty_preset_folder(folder)
+        except config.SettingsFileError as e:
+            self._folders_not_saved(e)
+            return
+        except (OSError, ValueError, MemoryError) as e:
+            self._presets_changed()
+            self._error(_("Could not delete folder"), str(e))
+            return
+        self._presets_changed()
+        if removed:
+            self._notify(_("Folder “{folder}” deleted").format(folder=short(folder)))
+        else:
+            self._notify(_("The folder “{folder}” is kept. It may still contain presets.").format(
+                folder=short(folder)))
 
     def _folders_not_saved(self, e):
         """A folder step stopped before anything changed: the folders kept
@@ -2675,76 +2705,105 @@ class PresetsMixin:
         return "\n\n" + _("Used by: {games}. Without their preset, these games "
                            "get none applied.").format(games=join_names(games))
 
-    def _delete_presets(self, paths, folder=None):
-        """Put presets in the bin; the message offers Undo, and they stay
-        in the bin (the Trash button) for trash.KEEP_DAYS days. folder:
-        their folder, deleted with them if all of them went; Undo brings
-        it back too. With a folder, nothing goes if the folders kept
-        (app.json) can't be written, as far as that is known before."""
+    def _forget_preset_associations(self, path, reason):
+        ctx = self._pending_preset
+        if ctx is not None and ctx.path == path:
+            self._drop_pending_preset(reason)
+        if self.active_preset == path:
+            self.active_preset, self.active_values = None, {}
+            self._pending_preset = None
+            self._preset_unwritten = False
+            self.preset_state, self.preset_adjusted = None, {}
+        self._slot_presets = {k: p for k, p in self._slot_presets.items() if p != path}
+        if self._confirmed_here is not None and self._confirmed_here.path == path:
+            self._drop_slot_confirmed(reason)
+        self._slot_confirmed = {k: i for k, i in self._slot_confirmed.items() if i.path != path}
+
+    def _preset_delete_error(self, result):
+        detail = str(result.error)
+        if result.state is trash.DeleteState.COPIED:
+            detail = _("Original kept at “{source}”. Trash copy at “{entry}”. {detail}").format(
+                source=result.path, entry=result.publication.path, detail=detail)
+        elif result.state is trash.DeleteState.UNKNOWN:
+            if result.source_kept is True:
+                detail = _("Original kept at “{source}”. {detail}").format(
+                    source=result.path, detail=detail)
+            elif result.source_kept is False:
+                detail = " ".join((_("No file was found at “{file}”.").format(file=result.path), detail))
+            if result.publication is not None:
+                detail = _("Check the trash entry at “{entry}”. {detail}").format(
+                    entry=result.publication.path, detail=detail)
+            detail = _("Could not verify deletion of “{file}”. {detail}").format(
+                file=result.path.name, detail=detail)
+        self._error(_("Could not delete preset"), detail)
+
+    def _delete_presets(self, paths, folder=None, *, references=None):
+        """Delete the selected sources and offer Undo for confirmed removals."""
+        paths = tuple(map(pathlib.Path, paths))
         if folder is not None and not config.settings_writable():
             self._folders_not_saved("app.json can't be written")
             return
-        items, names, files = [], [], set()
-        for path in paths:
-            name = self._preset_name(path)
+        if folder is not None and references is None:
             try:
-                items.append(trash.put_preset(path))
-            except OSError as e:
+                references = {path: trash.observe_preset(path) for path in paths}
+            except (trash.Error, OSError, ValueError, MemoryError) as e:
+                self._presets_changed()
+                self._trash_changed()
                 self._error(_("Could not delete preset"), str(e))
+                return
+
+        deleted, failure = [], None
+        for path in paths:
+            result = trash.put_preset(path, expected=references[path] if references else None,
+                                      folder=folder)
+            if result.state is not trash.DeleteState.DELETED:
+                failure = result
+                if result.state is trash.DeleteState.UNKNOWN and result.source_kept is not True:
+                    self._forget_preset_associations(path, "preset identity could not be verified")
                 break
-            names.append(name)
-            files.add(pathlib.Path(path).name)
-            if self.active_preset == pathlib.Path(path):
-                self.active_preset, self.active_values = None, {}
-                self._pending_preset = None
-                self.preset_state, self.preset_adjusted = None, {}
-            self._slot_presets = {k: p for k, p in self._slot_presets.items()
-                                  if p != pathlib.Path(path)}
-            if (self._confirmed_here is not None
-                    and self._confirmed_here.path == pathlib.Path(path)):
-                self._drop_slot_confirmed("deleted")
-            self._slot_confirmed = {k: i for k, i in self._slot_confirmed.items()
-                                    if i.path != pathlib.Path(path)}
-        if not items:
-            return
-        kept = None         # the folder that couldn't be deleted after all
-        if folder is not None and len(items) == len(paths):
+            deleted.append(result)
+            self._forget_preset_associations(path, "deleted")
+
+        folder_removed, folder_error = False, None
+        if folder is not None and len(deleted) == len(paths):
             try:
-                config.delete_folder(folder)
-                log.info("Folder %r deleted with %d presets", folder, len(items))
-            except config.SettingsFileError as e:
-                # The presets are in the bin already: told with them below
-                log.info("Folder %r kept: %s", folder, e)
-                folder, kept = None, folder
-            except OSError as e:
-                self._error(_("Could not delete folder"), str(e))
-                folder = None
-        else:
-            folder = None
+                folder_removed = config.forget_empty_preset_folder(folder)
+            except (OSError, ValueError, MemoryError) as e:
+                folder_error = e
+                log.info("Could not finish deleting folder %r: %s", folder, e)
         self._presets_changed()
         self._trash_changed()
-        games = self._games_using(files)
-        if folder is not None:
+        if failure is not None:
+            if not deleted:
+                self._drop_message_actions()
+            self._preset_delete_error(failure)
+        if folder_error is not None:
+            self._error(_("Could not delete folder"), _(
+                "Presets deleted: {n}. The folder list update failed. {detail}").format(
+                    n=len(deleted), detail=folder_error))
+        if not deleted:
+            return
+
+        if folder_removed:
             text = _("Folder “{folder}” deleted. Presets deleted: {n}").format(
-                folder=short(folder), n=len(names))
-        elif len(names) == 1:
-            text = _("“{name}” deleted").format(name=short(names[0]))
+                folder=short(folder), n=len(deleted))
+        elif len(deleted) == 1:
+            text = _("“{name}” deleted").format(name=short(deleted[0].name))
         else:
-            text = _("Presets deleted: {n}").format(n=len(names))
+            text = _("Presets deleted: {n}").format(n=len(deleted))
+        games = self._games_using({result.path.name for result in deleted})
         if games:
             text += " · " + _("Used by: {games}").format(games=join_names(games))
-        if kept is not None:
-            text += " · " + _("The folder “{folder}” is kept: {file} couldn't be "
-                              "written.").format(folder=short(kept),
-                                                 file=config.APP_SETTINGS_FILE.name)
+        if folder is not None and not folder_removed and failure is None and folder_error is None:
+            text += " · " + _("The folder “{folder}” is kept. It may still contain presets.").format(
+                folder=short(folder))
+        undo_entries = tuple(result.entry for result in deleted)
 
         def undo():
-            for item in items:
-                try:
-                    trash.restore_preset(item)
-                except (trash.Error, OSError) as e:
-                    self._error(_("Could not restore presets"), str(e))
-            self._presets_changed()
-            self._trash_changed()
+            nonlocal undo_entries
+            selected, undo_entries = undo_entries, ()
+            if selected:
+                self._drop_message_actions()
+                self._restore_presets(selected)
 
         self._notify(text, _("Undo"), undo)

@@ -7,6 +7,7 @@ The folder is only a field in the file, so games keep their presets by
 file name and older versions just show all presets without folders.
 """
 from contextlib import contextmanager
+from enum import Enum, auto
 import errno
 import hashlib
 import json
@@ -1003,6 +1004,41 @@ def save_games(games, loaded=None, automatic=False):
                            automatic=automatic) is None
 
 
+def prepare_games(games):
+    """Serialize a games-list change before publishing any companion files."""
+    text, why = _settings_text(games)
+    if why is not None:
+        raise SettingsFileError(why)
+    return text.encode("utf-8")
+
+
+def save_prepared_games(data, loaded):
+    """Write the prepared bytes and sync the directory before allowing cleanup."""
+    path = pathlib.Path(GAMES_FILE)
+    why = _refusal(path, list, loaded)
+    error = None
+    if why is None:
+        try:
+            _import_parts(path.parent)
+            _ensure_game_directory(path.parent)
+            fd = _open_import_folder(path.parent)
+            try:
+                _named_directory(path.parent, fd)
+                write_file(path, data)
+                _named_directory(path.parent, fd)
+                os.fsync(fd)
+                _named_directory(path.parent, fd)
+            finally:
+                os.close(fd)
+        except OSError as e:
+            why, error = f"the write could not be confirmed: {e}", e
+    if why is not None:
+        _refused(path, why, False, error)
+        return False
+    _written(path)
+    return True
+
+
 def game_cover_path(game):
     """Picture the user chose for a game, or None."""
     name = game.get("cover")
@@ -1069,6 +1105,256 @@ def write_new_file(path, data):
         except OSError as e:
             log.warning("Could not delete %s: %s", temp, e)
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+PRESET_TRASH_SUFFIX = ".preset-trash"
+
+
+class PublicationState(Enum):
+    UNPUBLISHED = auto()
+    COLLISION = auto()
+    CONFIRMED = auto()
+    UNFINISHED = auto()
+    UNKNOWN = auto()
+
+
+class PresetPublication(typing.NamedTuple):
+    path: pathlib.Path
+    state: PublicationState
+    target: typing.Optional[ImportTarget]
+    error: typing.Optional[Exception]
+
+
+def _verified_preset_link(path, fd, temp, data):
+    expected = os.fstat(temp)
+    target, copied = _read_bound_regular(path, fd)
+    if target.seen != _target_identity(expected) or copied != data:
+        raise OSError(errno.ESTALE, "the published file could not be verified", str(path))
+    return target
+
+
+def verify_preset_copy(target, data):
+    """Check a published preset or envelope again before removing its other copy."""
+    if (import_target(target.path) != target
+            or read_import_target(target, len(data)) != data
+            or import_target(target.path) != target):
+        raise OSError(errno.ESTALE, "the published file changed", str(target.path))
+
+
+def _named_directory(path, fd):
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode) or not os.path.samestat(st, os.fstat(fd)):
+        raise OSError(errno.ESTALE, "the directory changed", str(path))
+    return _dir_identity(st)
+
+
+def _preset_destination(path, fd):
+    _named_directory(path.parent, fd)
+    try:
+        return os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def publish_preset_bytes(path, data):
+    """Publish a preset or trash envelope without replacing anything.
+
+    Keep the temporary inode open across the relative link and unlink.
+    A swap of its source name can publish another inode. Verify the linked
+    bytes and identity and never compensate by removing the destination.
+    """
+    path = pathlib.Path(path)
+    root = pathlib.Path(CONFIG_DIR)
+    if path.parent == root / "trash" and path.suffix == PRESET_TRASH_SUFFIX:
+        folder = "trash"
+    elif path.parent == root and path.suffix == ".json":
+        folder = None
+    else:
+        folder = False
+    return _publish_exclusive(path, data, folder)
+
+
+def _game_publication_folder(path):
+    root = pathlib.Path(CONFIG_DIR)
+    name = path.name
+    if _file_name(name) is None or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        return None
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    if path.parent == root / "trash":
+        if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*\.json", name):
+            return "trash"
+        if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*\.cover(?:\.[^.]+)?", name):
+            if path.suffix not in (".json", PRESET_TRASH_SUFFIX):
+                return "trash"
+    if path.parent == pathlib.Path(CUSTOM_COVER_DIR) and path.parent.parent == root:
+        if re.fullmatch(r"[0-9a-f]{16}-[0-9a-f]{8}\.[^.]+", name):
+            return path.parent.name
+    return None
+
+
+def _ensure_game_directory(root):
+    """Make missing config directories and sync each containing directory."""
+    try:
+        fd = os.open(root, _DIR_FLAGS)
+    except FileNotFoundError:
+        _ensure_game_directory(root.parent)
+        parent = os.open(root.parent, _DIR_FLAGS)
+        try:
+            _named_directory(root.parent, parent)
+            os.mkdir(root.name, 0o777, dir_fd=parent)
+            fd = os.open(root.name, _DIR_FLAGS, dir_fd=parent)
+            try:
+                _named_directory(root, fd)
+                os.fsync(parent)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(parent)
+    else:
+        try:
+            _named_directory(root, fd)
+        finally:
+            os.close(fd)
+
+
+def publish_game_bytes(path, data):
+    """Publish a new game envelope or cover without replacing a name."""
+    path = pathlib.Path(path)
+    folder = _game_publication_folder(path)
+    if folder is None:
+        return _publish_exclusive(path, data, False)
+    try:
+        _ensure_game_directory(pathlib.Path(CONFIG_DIR))
+    except (OSError, MemoryError) as e:
+        # A directory may have been created, but the file was not published.
+        return PresetPublication(path, PublicationState.UNPUBLISHED, None, e)
+    return _publish_exclusive(path, data, folder)
+
+
+def game_cover_destination(game, suffix):
+    """Choose one new cover name, without creating a directory or file."""
+    stem = hashlib.sha1(game["game"].encode()).hexdigest()[:16]
+    name = f"{stem}-{os.urandom(4).hex()}{suffix.lower() or '.img'}"
+    return pathlib.Path(CUSTOM_COVER_DIR) / name
+
+
+def publish_game_cover(game, suffix, data):
+    return publish_game_bytes(game_cover_destination(game, suffix), data)
+
+
+def read_bound_file(path):
+    """(ImportTarget, bytes) of the regular file at path (below CONFIG_DIR),
+    read through its folder without following a symlink and without
+    blocking; OSError if it is no regular file (a symlink, a FIFO, ...) or
+    changed while it was read, FileNotFoundError if it or its folder is
+    missing. target.seen is what identifies exactly these bytes."""
+    path = pathlib.Path(path)
+    fd = _open_import_folder(path.parent)
+    try:
+        return _read_bound_regular(path, fd)
+    finally:
+        os.close(fd)
+
+
+def _publish_exclusive(path, data, folder):
+    """The common core. folder: the name of the folder below CONFIG_DIR
+    that path goes in (made if it is missing), None for CONFIG_DIR itself,
+    False for a path that must not be published."""
+    state = PublicationState.UNPUBLISHED
+    target = failure = fd = parent = temp = None
+    path = pathlib.Path(path)
+    try:
+        root = pathlib.Path(CONFIG_DIR)
+        if folder is False:
+            raise OSError(errno.EINVAL, "invalid publication path", str(path))
+        if folder is None:
+            fd = _open_import_folder(root)
+        else:
+            try:
+                fd = _open_import_folder(path.parent)
+            except FileNotFoundError:
+                parent = _open_import_folder(root)
+                _named_directory(root, parent)
+                os.mkdir(folder, 0o700, dir_fd=parent)
+                fd = os.open(folder, _DIR_FLAGS, dir_fd=parent)
+        if _preset_destination(path, fd) is not None:
+            state = PublicationState.COLLISION
+            raise FileExistsError(errno.EEXIST, "the name is taken", str(path))
+
+        name, temp = _own_temp(fd, path, prefix=".understeer-trash-")
+        try:
+            os.fchmod(temp, 0o600)
+            with os.fdopen(temp, "wb", closefd=False) as out:
+                if out.write(data) != len(data):
+                    raise OSError(errno.EIO, "short write", str(path))
+                out.flush()
+                os.fsync(temp)
+            _named_directory(path.parent, fd)
+            if not _is_own_temp(fd, name, temp):
+                raise OSError(errno.ESTALE, "the temporary file was replaced", str(path))
+            state = PublicationState.UNKNOWN
+            try:
+                os.link(name, path.name, src_dir_fd=fd, dst_dir_fd=fd,
+                        follow_symlinks=False)
+            except OSError as e:
+                destination = _preset_destination(path, fd)
+                own = os.fstat(temp)
+                if destination is None and not isinstance(e, FileExistsError) and own.st_nlink == 1:
+                    state = PublicationState.UNPUBLISHED
+                elif destination is not None and os.path.samestat(destination, own):
+                    target = _verified_preset_link(path, fd, temp, data)
+                    state = PublicationState.UNFINISHED
+                elif destination is not None and isinstance(e, FileExistsError):
+                    state = PublicationState.COLLISION
+                raise
+            target = _verified_preset_link(path, fd, temp, data)
+            state = PublicationState.UNFINISHED
+        except (OSError, MemoryError) as e:
+            failure = e
+        finally:
+            cleaned = _remove_own(fd, name, temp) == "removed"
+            if not cleaned:
+                if state is PublicationState.COLLISION:
+                    state = PublicationState.UNPUBLISHED
+                failure = OSError(errno.EIO, "the temporary name could not be removed", name)
+
+        if state is PublicationState.UNFINISHED:
+            state = PublicationState.UNKNOWN
+            target = _verified_preset_link(path, fd, temp, data)
+            state = PublicationState.UNFINISHED
+        if cleaned:
+            os.fsync(fd)
+            if parent is not None:
+                _named_directory(root, parent)
+                os.fsync(parent)
+        if state is PublicationState.UNFINISHED and failure is None:
+            state = PublicationState.UNKNOWN
+            if import_target(path) != target:
+                raise OSError(errno.ESTALE, "the published file changed", str(path))
+            state = PublicationState.CONFIRMED
+        elif state is PublicationState.COLLISION:
+            _named_directory(path.parent, fd)
+    except (OSError, MemoryError) as e:
+        failure = e
+        if state is PublicationState.COLLISION and temp is not None:
+            state = PublicationState.UNKNOWN
+    finally:
+        for descriptor in (temp, fd, parent):
+            if descriptor is not None:
+                try:
+                    os.close(descriptor)
+                except OSError as e:
+                    failure = failure or e
+                    if state is PublicationState.CONFIRMED:
+                        state = PublicationState.UNFINISHED
+                    elif state is PublicationState.COLLISION:
+                        state = PublicationState.UNKNOWN
+    if state not in (PublicationState.CONFIRMED, PublicationState.UNFINISHED):
+        target = None
+    return PresetPublication(path, state, target, failure)
 
 
 def copy_game_cover(game, source):
@@ -1663,6 +1949,56 @@ def delete_folder(folder):
     return rename_folder(folder, None)
 
 
+def _preset_folder_is_empty(folder, fd):
+    directory = pathlib.Path(CONFIG_DIR)
+    _named_directory(directory, fd)
+    names = {name for name in os.listdir(fd) if name.endswith(".json")}
+    observed = []
+    for name in sorted(names):
+        try:
+            target, data = _read_bound_regular(directory / name, fd)
+            record = check_preset(data, name)
+        except (OSError, ValueError):
+            return False
+        stored = record.get("folder")
+        member = clean_folder(stored)
+        if stored is not None and not isinstance(stored, str):
+            return False
+        if member is not None and member.casefold() == folder.casefold():
+            return False
+        observed.append(target)
+    return (all(_bound_target(target.path, fd) == target for target in observed)
+            and names == {name for name in os.listdir(fd) if name.endswith(".json")})
+
+
+def forget_empty_preset_folder(folder):
+    """Remove only a kept folder name if every current preset can be ruled out."""
+    folder = clean_folder(folder)
+    if folder is None:
+        return False
+    fd = _open_import_folder(CONFIG_DIR)
+    try:
+        if not _preset_folder_is_empty(folder, fd):
+            return False
+
+        changed = False
+
+        def without_folder(names):
+            nonlocal changed
+            kept = [name for name in names if name.casefold() != folder.casefold()]
+            changed = kept != names
+            return kept
+
+        settings = _plan_folder_list(without_folder)
+        if changed:
+            if not _preset_folder_is_empty(folder, fd):
+                return False
+            _write_folder_list(*settings)
+        return True
+    finally:
+        os.close(fd)
+
+
 # -- renaming a preset ----------------------------------------------------------
 # Its file gets the new name; all it holds besides "name" stays, and so do
 # the games that use it (games.json). Nothing is replaced that is there:
@@ -1740,7 +2076,7 @@ class PresetRenameIncomplete(Exception):
                 and not self.part_unsure)
 
 
-def _read_regular(path, follow=True):
+def _read_regular(path, follow=True, *, dir_fd=None):
     """(stat, bytes) of the regular file at path, read through one file
     descriptor, opened without blocking (a FIFO put there can't hang it);
     follow=False: not through a symlink at path. Raises
@@ -1749,7 +2085,7 @@ def _read_regular(path, follow=True):
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
     if not follow:
         flags |= os.O_NOFOLLOW
-    fd = os.open(path, flags)
+    fd = os.open(path, flags) if dir_fd is None else os.open(path, flags, dir_fd=dir_fd)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -1763,6 +2099,25 @@ def _read_regular(path, follow=True):
         return st, b"".join(chunks)
     finally:
         os.close(fd)
+
+
+def _bound_target(path, fd):
+    """Observe a regular file through its directory, still at the named path."""
+    directory = _named_directory(path.parent, fd)
+    st = _regular_or_missing(fd, path.name, path)
+    if st is None:
+        return ImportTarget(path, directory, None, None)
+    return ImportTarget(path, directory, _target_identity(st),
+                        stat.S_IMODE(st.st_mode))
+
+
+def _read_bound_regular(path, fd):
+    """Read the whole regular file and check that its identity still matches."""
+    st, data = _read_regular(path.name, follow=False, dir_fd=fd)
+    target = _bound_target(path, fd)
+    if target.seen != _target_identity(st) or len(data) != st.st_size:
+        raise OSError(errno.ESTALE, "the file changed while it was read", str(path))
+    return target, data
 
 
 def _snapshot(path):
