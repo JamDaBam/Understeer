@@ -503,6 +503,59 @@ def read_mode_strict(path):
     return parse_mode(text) if state == SLOT_READY else (state, None)
 
 
+# read_value_strict(): what the file of a tuning value gave when read
+VALUE_READY = "ready"           # a whole number, as text the driver wrote
+VALUE_MISSING = "missing"       # no such file (ENOENT)
+VALUE_UNREADABLE = "unreadable"     # it couldn't be opened or read
+VALUE_INVALID = "invalid"       # not a plain file, too long, not a number
+_VALUE_NUMBER = re.compile(r"-?[0-9]+")
+
+
+def read_value_strict(path):
+    """(state, value, error) of the tuning value file path, read now:
+    (VALUE_READY, number, None) for the text of a whole number (only
+    spaces, tabs, CR and LF around it ignored); (VALUE_MISSING, None,
+    ENOENT) if there is no such file; (VALUE_UNREADABLE, None, errno) if
+    it can't be opened or read (errno None if it can't be told, also a
+    path that can't be one, e.g. with a NUL in it), also after a part was
+    read; (VALUE_INVALID, None, None) for anything else: not a plain file,
+    more than _SLOT_LIMIT bytes, not ASCII, empty or no whole number.
+    Reads as read_slot_strict() does: no link followed (a link is
+    VALUE_UNREADABLE with ELOOP), until the end of the file. Only reads,
+    and tells nothing about whether the value fits the setting (see
+    settings.plausible()). read_int() stays as it is for its callers."""
+    try:
+        fd = os.open(path, _SLOT_FLAGS)
+    except FileNotFoundError as e:
+        return VALUE_MISSING, None, e.errno
+    except OSError as e:
+        return VALUE_UNREADABLE, None, e.errno
+    except (ValueError, TypeError):
+        return VALUE_UNREADABLE, None, None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return VALUE_INVALID, None, None
+        data = b""
+        while len(data) <= _SLOT_LIMIT:
+            part = os.read(fd, _SLOT_LIMIT + 1 - len(data))
+            if not part:
+                break           # the end of the file
+            data += part
+    except OSError as e:
+        return VALUE_UNREADABLE, None, e.errno
+    finally:
+        os.close(fd)
+    if len(data) > _SLOT_LIMIT:
+        return VALUE_INVALID, None, None
+    try:
+        text = data.decode("ascii").strip(_SLOT_SPACE)
+    except UnicodeDecodeError:
+        return VALUE_INVALID, None, None
+    if not _VALUE_NUMBER.fullmatch(text):
+        return VALUE_INVALID, None, None
+    return VALUE_READY, int(text), None
+
+
 def tuning_identity(tuning):
     """What tells this tuning folder from another one that took its place
     (plugged in again, another wheelbase): (real path, st_dev, st_ino, real

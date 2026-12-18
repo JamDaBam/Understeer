@@ -57,6 +57,8 @@ error_gate = smoke_errors.ErrorGate().install()
 # hid-fanatecff 0.3.0 has it: SLOT, advanced_mode (Advanced), CENTER and
 # RESET (both never opened by the app, see _watch_forbidden() below), and
 # rim_id in its HID folder (below), no wheel_id.
+# S-D1: synthetic superset; DRI is present only for the D1 scenario, not
+# evidence that a CSL DD provides it (S-F9 in "value states" has no DRI).
 dev = scratch / "sysfs" / "ftec_tuning" / "0003:0EB7:0020.0005"
 dev.mkdir(parents=True, exist_ok=True)
 VALUES = {"SEN": 900, "FF": 70, "FOR": 100, "SPR": 0, "DPR": 0, "FFS": 1,
@@ -139,10 +141,12 @@ capabilities.WHEEL_GLOB = str(scratch / "sysfs" / "none" / "*")
 # is confined to the fake tuning folders by this stand-in itself, apart
 # from the isolation guard: one elsewhere fails the run (a violation) and
 # is never passed on.
-# The folders of tuning folders: that of dev, and that of the second fake
-# wheelbase of "device context" (made there, gone when unplugged)
+# The folders of tuning folders: that of dev, that of the second fake
+# wheelbase of "device context" (made there, gone when unplugged), and that
+# of the S-F9 wheelbase of "value states" (a root of its own)
 FAKE_TUNING = (os.path.realpath(scratch / "sysfs" / "ftec_tuning"),
-               os.path.realpath(scratch / "sysfs" / "other" / "ftec_tuning"))
+               os.path.realpath(scratch / "sysfs" / "other" / "ftec_tuning"),
+               os.path.realpath(scratch / "sysfs" / "f9" / "ftec_tuning"))
 _SWITCHES = ("SLOT", "advanced_mode")
 # The tuning folder of the second fake wheelbase, as resolved
 OTHER_TUNING_REAL = os.path.join(FAKE_TUNING[1], dev.name)
@@ -767,6 +771,34 @@ def with_hold(text):
     follows from it: further tuning value writes blocked (H1), nothing tried
     again (V-1, the binding text above)."""
     return f"{text} {V1_HOLD_NOTE}"
+
+
+# What a read stand-in gives for a value not read back (D2a): a passing
+# read error (EIO), as the driver gives it for a value it took and can't
+# read back; the window keeps such a value usable (D1) only then
+UNREAD_EIO = (device.VALUE_UNREADABLE, None, errno.EIO)
+
+
+def tile_states(win):
+    """What the window knows of every value (D2a) and how its tiles show
+    it: (value_states, {id: (state, cause)} of the tiles, the tiles that
+    show a stand-in for a value read, the context of the last full read)."""
+    return (dict(win.value_states),
+            {a: (r.state, r.cause) for a, r in win.rows.items()},
+            frozenset(win._shown_otherwise), win._read_context)
+
+
+def put_tile_states(win, kept):
+    """tile_states() put back as kept: the tiles' state set again (also
+    their sensitivity, which only set_state() decides), the window's own
+    facts replaced; no value set, nothing read or written."""
+    values, tiles, otherwise, context = kept
+    win.value_states = dict(values)
+    for a, row in win.rows.items():
+        vars(row).pop("set_state", None)        # a stand-in of a step
+        SettingTile.set_state(row, *tiles[a])
+    win._shown_otherwise = set(otherwise)
+    win._read_context = context
 
 
 def walk(widget):
@@ -2178,14 +2210,39 @@ def steps(win):
     yield "steps of ten", ten_steps
 
     def auto_written():
-        win._set_setting("SEN", 0)             # the Auto button
-        win.flush_live()
-        check((dev / "SEN").read_text().strip() == "0", "Auto written as 0")
-        win._apply_values({"SEN": 1440})
-        check((dev / "SEN").read_text().strip() == "1440", "1440° written")
-        win._apply_values({"SEN": 0})          # a preset with Auto
-        check((dev / "SEN").read_text().strip() == "0" and win.rows["SEN"].get() == 0,
-              "Auto of a preset written as 0, not as 90°")
+        def check_sen(mark, payload, readback, case):
+            writes = since(mark)
+            check(win.device_path == str(dev) and writes == [(dev.name, "SEN", str(payload))],
+                  f"{case}: SEN payload {payload}: {win.device_path} {writes}")
+            raw = (dev / "SEN").read_text().strip()
+            observed = win.device_values.get("SEN")
+            shown = win.rows["SEN"].get()
+            check(raw == str(readback) and observed == shown == payload,
+                  f"{case}: SEN readback {readback}: {raw!r}, observed {observed}, shown {shown}")
+
+        # Simulate the CSL DD driver readback from the archived sources.
+        previous = drv.otherwise.get("SEN")
+        try:
+            drv.otherwise["SEN"] = "2530"
+            mark = drv.mark()
+            win._set_setting("SEN", 0)         # the Auto button
+            win.flush_live()
+            check_sen(mark, 0, 2530, "Auto button")
+
+            drv.otherwise.pop("SEN")
+            mark = drv.mark()
+            win._apply_values({"SEN": 1440})
+            check_sen(mark, 1440, 1440, "1440°")
+
+            drv.otherwise["SEN"] = "2530"
+            mark = drv.mark()
+            win._apply_values({"SEN": 0})      # a preset with Auto
+            check_sen(mark, 0, 2530, "Preset Auto")
+        finally:
+            if previous is None:
+                drv.otherwise.pop("SEN", None)
+            else:
+                drv.otherwise["SEN"] = previous
         (dev / "SEN").write_text("900\n")
         win._load_from_device()
     yield "Auto written", auto_written
@@ -3517,7 +3574,7 @@ def steps(win):
         """_apply_values() and _flush_pending() go through _place_values()
         and _write_pending(). The writes, reads, status lines and messages
         expected here: one write_tuning() of pending as it was, under a
-        permit of the app's guard, then _read_value() of every id handed
+        permit of the app's guard, then _read_state() of every id handed
         on, in that order; the helpers' facts are checked too. Failures
         come from the fake driver (drv.fail), so the guard's own handling
         of them is what is checked: the first ends the batch, and value
@@ -3527,7 +3584,7 @@ def steps(win):
         set new undo baselines and could follow a slot): what the step
         changes is kept before and put back afterwards, and checked."""
         TunerWindow = window_module.TunerWindow
-        names = ("_read_value", "_notify", "_set_status", "_place_values",
+        names = ("_read_state", "_notify", "_set_status", "_place_values",
                  "_write_pending")
         touched = ("FF", "SHO", "FOR", "SEN")
         # Where the fake wheelbase was made at the top of this file: below
@@ -3594,9 +3651,10 @@ def steps(win):
             shown={a: r.get() for a, r in win.rows.items()},
             baselines={a: r.baseline for a, r in win.rows.items()},
             supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+            states=tile_states(win),
             active=(win.active_preset, dict(win.active_values)),
             slot=(win._preset_slot, dict(win._slot_presets)))
-        real_write, real_read = window_module.write_tuning, win._read_value
+        real_write, real_read = window_module.write_tuning, win._read_state
         real_notify, real_status = win._notify, win._set_status
         device_path = win.device_path
         events, facts = [], []
@@ -3644,9 +3702,9 @@ def steps(win):
             return why
 
         def read(attr_id):
-            value = None if attr_id in unread else real_read(attr_id)
-            events.append(("read", attr_id, value))
-            return value
+            got = UNREAD_EIO if attr_id in unread else real_read(attr_id)
+            events.append(("read", attr_id, got[1]))
+            return got
 
         def notify(text, button=None, action=None):
             events.append(("notify", text, button))
@@ -3797,7 +3855,7 @@ def steps(win):
             check(result == [] and events == [] and facts == [None],
                   f"7: nothing written, nothing told: {result} {events} {facts}")
 
-            # 5. Partly not supported, and an id without a tile
+            # 5. Partly not provided by the driver, and an id without a tile
             win.writable = True
             win.rows["SHO"].set_supported(False)
             result = run(win._apply_values, {"FF": ff1, "SHO": sho2, "XYZ": 5}, "five")
@@ -3808,7 +3866,7 @@ def steps(win):
                  "matched. Skipped settings: SHO, XYZ.", None)]
                 and win.rows["SHO"].get() == sho1,
                 f"5: only FF written: {result} {events}")
-            check(dict(placed.skipped) == {"SHO": "not supported", "XYZ": "no control"}
+            check(dict(placed.skipped) == {"SHO": "not provided", "XYZ": "no control"}
                   and dict(placed.queued) == {"FF": ff1}, f"5: skipped: {placed}")
 
             # 6. No applicable values: no batch and no success message
@@ -4038,15 +4096,14 @@ def steps(win):
                 for a, data in kept["files"].items():
                     (dev / a).write_bytes(data)     # the fake wheelbase as it was
             win.device_values = dict(kept["device_values"])
+            put_tile_states(win, kept["states"])
             for a, row in win.rows.items():
-                if row.row.get_sensitive() != kept["supported"][a]:
-                    row.set_supported(kept["supported"][a])
                 if row.get() != kept["shown"][a]:
                     row.set(kept["shown"][a])           # silent: not queued
                 row.set_baseline(kept["baselines"][a])
             win._update_preset_indicator()
         check(window_module.write_tuning is real_write
-              and win._read_value == real_read and win._notify == real_notify
+              and win._read_state == real_read and win._notify == real_notify
               and win._set_status == real_status
               and win._place_values.__func__ is TunerWindow._place_values
               and win._write_pending.__func__ is TunerWindow._write_pending,
@@ -4058,6 +4115,7 @@ def steps(win):
             shown={a: r.get() for a, r in win.rows.items()},
             baselines={a: r.baseline for a, r in win.rows.items()},
             supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+            states=tile_states(win),
             active=(win.active_preset, dict(win.active_values)),
             slot=(win._preset_slot, dict(win._slot_presets)))
         check(after == kept and not win.pending and not win._live_timer,
@@ -4078,7 +4136,7 @@ def steps(win):
         core" for that hold itself."""
         from understeer.ui import presets as presets_module
         TunerWindow = window_module.TunerWindow
-        names = ("_read_value", "_notify", "_set_status", "_desktop_notify",
+        names = ("_read_state", "_notify", "_set_status", "_desktop_notify",
                  "_show_preset_name", "_finish_preset")
         # Every setting file: presets holding them all are applied below
         touched = tuple(win.rows)
@@ -4147,6 +4205,7 @@ def steps(win):
                 shown={a: r.get() for a, r in win.rows.items()},
                 baselines={a: r.baseline for a, r in win.rows.items()},
                 supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+                states=tile_states(win),
                 active=(win.active_preset, dict(win.active_values),
                         win.preset_state, dict(win.preset_adjusted)),
                 unwritten=win._preset_unwritten,      # c5b
@@ -4183,7 +4242,7 @@ def steps(win):
                 elif record.msg in tile_messages:
                     tile_logged.append((record.msg, record.args))
         untold_handler = Untold()
-        real_write, real_read = window_module.write_tuning, win._read_value
+        real_write, real_read = window_module.write_tuning, win._read_state
         real_notify, real_status = win._notify, win._set_status
         real_show, real_display = win._show_preset_name, window_module.display.write
         real_finish = win._finish_preset
@@ -4244,17 +4303,29 @@ def steps(win):
 
         def read(attr_id):
             if attr_id in unread:
-                value = None
+                got = UNREAD_EIO
             elif attr_id in otherwise:
-                value = otherwise[attr_id]      # read back as another value
+                # Read back as another value, taken as valid as it is (a
+                # stand-in of the driver: not looked at by plausible())
+                got = (device.VALUE_READY, otherwise[attr_id], None)
             elif not fake_file(os.path.join(win.device_path, attr_id)):
                 raise AssertionError(f"read outside the fake wheelbase: {attr_id}")
             else:
-                value = real_read(attr_id)
+                got = real_read(attr_id)
             events.append(("read", attr_id))
             if attr_id in grey:
-                win.rows[attr_id].set_supported(False)
-            return value
+                grey_after(win.rows[attr_id])
+            return got
+
+        def grey_after(row):
+            """The tile greyed out once the window has set what is known of
+            its value (set_state(), after this read): a stand-in of a tile
+            that can't show it any more, gone with that one call."""
+            def set_state(state, cause=None):
+                del row.set_state
+                SettingTile.set_state(row, state, cause)
+                row.row.set_sensitive(False)
+            row.set_state = set_state
 
         def notify(text, button=None, action=None):
             events.append(("notify", text, button))
@@ -4453,7 +4524,7 @@ def steps(win):
                   and win.preset_label.get_label() == "C3 Result ≈"
                   and tray().get("C3 Result (with limits)") is True
                   and toast() == ("Preset “C3 Result” applied with limits. Details: "
-                                  "not supported here: SHO.", None)
+                                  "not provided by the driver: SHO.", None)
                   and len(of("display")) == 1,
                   f"2: with limits: {win.preset_state} {toast()} {tray()}")
 
@@ -4461,9 +4532,9 @@ def steps(win):
             apply({"SHO": sho2}, name="C3 None")
             check(not of("write") and io_as_before() and win.active_preset == p
                   and win.preset_state == "limited" and not of("display")
-                  and toast() == ("Preset “C3 None” not applied: the wheelbase "
-                                  "supports none of its settings. Details: not "
-                                  "supported here: SHO.", None),
+                  and toast() == ("Preset “C3 None” not applied: the driver "
+                                  "provides none of its settings here. Details: "
+                                  "not provided by the driver: SHO.", None),
                   f"3: none applicable: {win.active_preset} {toast()}")
             win.rows["SHO"].set_supported(True)
 
@@ -4932,10 +5003,38 @@ def steps(win):
                  "written."),
                 ("none applicable",
                  PresetApply(requested=fact, skipped=("FF",)),
-                 "Preset “C3 Result” not applied: the wheelbase supports "
-                 "none of its settings. Details: not supported here: FF.",
-                 "Preset “C3 Result” not applied: the wheelbase supports "
-                 "none of its settings. Details: not supported here: FF."),
+                 "Preset “C3 Result” not applied: the driver provides none "
+                 "of its settings here. Details: not provided by the driver: "
+                 "FF.",
+                 "Preset “C3 Result” not applied: the driver provides none "
+                 "of its settings here. Details: not provided by the driver: "
+                 "FF."),
+                ("none read (E1)",
+                 PresetApply(requested=fact, skipped=("FF",), unobserved=("FF",)),
+                 "Preset “C3 Result” not applied: some of its settings could "
+                 "not be read from the driver. Details: not read from the "
+                 "driver, not written: FF.",
+                 "Preset “C3 Result” not applied: some of its settings could "
+                 "not be read from the driver. Details: not read from the "
+                 "driver, not written: FF."),
+                ("some not provided, some not read (E1)",
+                 PresetApply(requested=both, skipped=("FF", "SHO"),
+                             unobserved=("SHO",)),
+                 "Preset “C3 Result” not applied: some of its settings could "
+                 "not be read from the driver. Details: not provided by the "
+                 "driver: FF; not read from the driver, not written: SHO.",
+                 "Preset “C3 Result” not applied: some of its settings could "
+                 "not be read from the driver. Details: not provided by the "
+                 "driver: FF; not read from the driver, not written: SHO."),
+                ("not confirmed: not read, the rest confirmed (E1)",
+                 PresetApply(requested=both, skipped=("SHO",), unobserved=("SHO",),
+                             queued=fact, written=("FF",), readback={"FF": 40}),
+                 "Preset “C3 Result” is not confirmed by the driver's "
+                 "readback. Details: not read from the driver, not written: "
+                 "SHO.",
+                 "Preset “C3 Result” is not confirmed by the driver's "
+                 "readback. Details: not read from the driver, not written: "
+                 "SHO."),
                 ("pending",
                  PresetApply(requested=fact, queued=fact, deferred=True),
                  "Preset “C3 Result” loaded — click Apply to write it",
@@ -4975,9 +5074,9 @@ def steps(win):
                  PresetApply(requested=both, skipped=("SHO",), queued=fact,
                              written=("FF",), readback={"FF": 40}),
                  "Preset “C3 Result” applied with limits. Details: not "
-                 "supported here: SHO.",
+                 "provided by the driver: SHO.",
                  "Preset “C3 Result” applied with limits. Details: not "
-                 "supported here: SHO."),
+                 "provided by the driver: SHO."),
             ]
             said = []
             for case, facts, _w, _d in matrix:
@@ -5612,7 +5711,7 @@ def steps(win):
             check(stored.get("XYZ") == 1 and "XYZ" not in win.active_values
                   and win.active_values == win._applicable(stored),
                   f"R5-5: unknown setting kept in the file, no value: {stored}")
-            # R5-5b: a setting not supported here (SHO) stays in the file and
+            # R5-5b: a setting not provided here (SHO) stays in the file and
             # among the values of the preset (E1, E6-B). Saved as applied, the
             # preset stays what it is known to be (E6-B1): nothing confirmed,
             # read, written or shown for it. Saved with a change: not. That
@@ -5702,7 +5801,7 @@ def steps(win):
             finally:
                 win._cancel_pending()
                 win.writable = True
-            # R5-10b: waiting for Apply, a setting of it not supported here
+            # R5-10b: waiting for Apply, a setting of it not provided here
             # (SHO). Saved as placed: SHO stays in the file and among its
             # values (E6-B); it still waits, as placed then (E6-B1), with
             # the same pending values; nothing confirmed, read, written,
@@ -6360,9 +6459,8 @@ def steps(win):
                 for a, data in kept["files"].items():
                     (dev / a).write_bytes(data)
             win.device_values = dict(kept["device_values"])
+            put_tile_states(win, kept["states"])
             for a, row in win.rows.items():
-                if row.row.get_sensitive() != kept["supported"][a]:
-                    row.set_supported(kept["supported"][a])
                 if row.get() != kept["shown"][a]:
                     row.set(kept["shown"][a])
                 row.set_baseline(kept["baselines"][a])
@@ -6400,7 +6498,7 @@ def steps(win):
         "library wheelbase gone"), and a second fake wheelbase, made new in
         the test's folder, is moved there and back to be unplugged."""
         TunerWindow = window_module.TunerWindow
-        names = ("_read_value", "_notify")
+        names = ("_read_state", "_notify")
         root = os.path.realpath(scratch)
         sysfs = os.path.join(root, "sysfs")
         fake_glob = device.SYSFS_GLOB
@@ -6474,6 +6572,7 @@ def steps(win):
                 shown={a: r.get() for a, r in win.rows.items()},
                 baselines={a: r.baseline for a, r in win.rows.items()},
                 supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+                states=tile_states(win),
                 active=(win.active_preset, dict(win.active_values),
                         win.preset_state, dict(win.preset_adjusted)),
                 unwritten=win._preset_unwritten,
@@ -6489,7 +6588,7 @@ def steps(win):
                 background=win._in_background)
         kept = state()
         games_list = win.games_page.games       # the same list put back
-        real_write, real_read = window_module.write_tuning, win._read_value
+        real_write, real_read = window_module.write_tuning, win._read_state
         real_notify, real_display = win._notify, window_module.display.write
         real_find = window_module.find_device_path
         reads, writes, shows, told, put = [], [], [], [], []
@@ -7152,9 +7251,8 @@ def steps(win):
                     for k, data in kept["files"].items():
                         (dev / k).write_bytes(data)
                 win.device_values = dict(kept["device_values"])
+                put_tile_states(win, kept["states"])
                 for k, row in win.rows.items():
-                    if row.row.get_sensitive() != kept["supported"][k]:
-                        row.set_supported(kept["supported"][k])
                     if row.get() != kept["shown"][k]:
                         row.set(kept["shown"][k])
                     row.set_baseline(kept["baselines"][k])
@@ -7210,7 +7308,7 @@ def steps(win):
         from understeer.apply_result import APPLIED, FAILED, PARTLY, UNCONFIRMED
         from understeer.ui import presets as presets_module
         TunerWindow = window_module.TunerWindow
-        names = ("_read_value", "_notify", "_set_status", "_desktop_notify",
+        names = ("_read_state", "_notify", "_set_status", "_desktop_notify",
                  "_show_preset_name", "_finish_preset")
         root = os.path.realpath(scratch)
         sysfs = os.path.join(root, "sysfs")
@@ -7280,6 +7378,7 @@ def steps(win):
                 shown={a: r.get() for a, r in win.rows.items()},
                 baselines={a: r.baseline for a, r in win.rows.items()},
                 supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+                states=tile_states(win),
                 active=(win.active_preset, dict(win.active_values),
                         win.preset_state, dict(win.preset_adjusted)),
                 unwritten=win._preset_unwritten, waiting=win._pending_preset,
@@ -7294,7 +7393,7 @@ def steps(win):
                        set(win._game_watch.running)),
                 background=win._in_background, model=presets_module.PresetApply)
         kept = state()
-        real_write, real_read = window_module.write_tuning, win._read_value
+        real_write, real_read = window_module.write_tuning, win._read_state
         real_notify, real_status = win._notify, win._set_status
         real_show, real_display = win._show_preset_name, window_module.display.write
         real_finish = win._finish_preset
@@ -7334,15 +7433,17 @@ def steps(win):
 
         def read(attr_id):
             if attr_id in unread:
-                value = None
+                got = UNREAD_EIO
             elif attr_id in otherwise:
-                value = otherwise[attr_id]      # read back as another value
+                # Read back as another value, taken as valid as it is (a
+                # stand-in of the driver: not looked at by plausible())
+                got = (device.VALUE_READY, otherwise[attr_id], None)
             elif not fake_file(os.path.join(win.device_path or "", attr_id)):
                 raise AssertionError(f"read outside the fake wheelbase: {attr_id}")
             else:
-                value = real_read(attr_id)
+                got = real_read(attr_id)
             events.append(("read", attr_id))
-            return value
+            return got
 
         def write(permit, values):
             paths = {os.path.join(win.device_path or "", a): v
@@ -8119,9 +8220,8 @@ def steps(win):
                         else:
                             check(False, f"pending context: not put back: {k}")
                 win.device_values = dict(kept["device_values"])
+                put_tile_states(win, kept["states"])
                 for k, row in win.rows.items():
-                    if row.row.get_sensitive() != kept["supported"][k]:
-                        row.set_supported(kept["supported"][k])
                     if row.get() != kept["shown"][k]:
                         row.set(kept["shown"][k])
                     row.set_baseline(kept["baselines"][k])
@@ -8179,7 +8279,7 @@ def steps(win):
         from understeer.apply_result import APPLIED
         from understeer.ui import presets as presets_module
         TunerWindow = window_module.TunerWindow
-        names = ("_read_value", "_notify", "_desktop_notify", "_show_preset_name",
+        names = ("_read_state", "_notify", "_desktop_notify", "_show_preset_name",
                  "_finish_preset")
         root = os.path.realpath(scratch)
         sysfs = os.path.join(root, "sysfs")
@@ -8252,6 +8352,7 @@ def steps(win):
                 shown={a: r.get() for a, r in win.rows.items()},
                 baselines={a: r.baseline for a, r in win.rows.items()},
                 supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+                states=tile_states(win),
                 active=(win.active_preset, dict(win.active_values),
                         win.preset_state, dict(win.preset_adjusted)),
                 unwritten=win._preset_unwritten, waiting=win._pending_preset,
@@ -8268,12 +8369,12 @@ def steps(win):
                        set(win._game_watch.running)),
                 background=win._in_background, model=presets_module.PresetApply)
         kept = state()
-        real_write, real_read = window_module.write_tuning, win._read_value
+        real_write, real_read = window_module.write_tuning, win._read_state
         real_notify, real_show = win._notify, win._show_preset_name
         real_display, real_finish = window_module.display.write, win._finish_preset
         real_mode = win.tuning_mode
         events, put, display_writes = [], [], []
-        failing, unread, otherwise = [], set(), {}
+        failing, unread, otherwise, absent = [], set(), {}, set()
         held_back = []          # a write failed: the guard holds values back
 
         def let_go():
@@ -8296,26 +8397,36 @@ def steps(win):
             if why is not None:
                 raise AssertionError(f"value writes still held back: {why}")
 
-        def faults(f=(), u=(), o=None):
-            """f: the ids (or their paths) whose write the driver rejects."""
+        def faults(f=(), u=(), o=None, m=()):
+            """f: the ids (or their paths) whose write the driver rejects;
+            u: not read (EIO), o: read as other values, m: read as files
+            that aren't there (ENOENT)."""
             let_go()
             failing[:] = [os.path.basename(x) for x in f]
             unread.clear()
             unread.update(u)
             otherwise.clear()
             otherwise.update(o or {})
+            absent.clear()
+            absent.update(m)
 
         def read(attr_id):
-            if attr_id in unread:
-                value = None
+            if attr_id in absent:
+                # Read as not there (ENOENT): the file left alone, not
+                # removed from the fake wheelbase
+                got = (device.VALUE_MISSING, None, errno.ENOENT)
+            elif attr_id in unread:
+                got = UNREAD_EIO
             elif attr_id in otherwise:
-                value = otherwise[attr_id]      # read back as another value
+                # Read back as another value, taken as valid as it is (a
+                # stand-in of the driver: not looked at by plausible())
+                got = (device.VALUE_READY, otherwise[attr_id], None)
             elif not fake_file(os.path.join(win.device_path or "", attr_id)):
                 raise AssertionError(f"read outside the fake wheelbase: {attr_id}")
             else:
-                value = real_read(attr_id)
+                got = real_read(attr_id)
             events.append(("read", attr_id))
-            return value
+            return got
 
         def write(permit, values):
             paths = {os.path.join(win.device_path or "", a): v
@@ -8495,6 +8606,13 @@ def steps(win):
         def undo_to():
             return {a: r.baseline for a, r in win.rows.items()}
 
+        def undo_read():
+            """Undo to what was read: the value shown for a value read as
+            valid, no baseline for any other (D2a: baselines only from
+            values read as valid)."""
+            return {a: r.get() if win.value_states.get(a, ("observed",))[0]
+                    == "observed" else None for a, r in win.rows.items()}
+
         def reloads_only(got, n=2, named=None):
             """n reads of every setting, as reading a slot does, nothing
             written, nothing told, nothing on the display (the option off):
@@ -8530,7 +8648,7 @@ def steps(win):
                                    else name) is True
                     and not win._preset_unwritten and not win.pending
                     and not win._live_timer and win._pending_preset is None
-                    and undo_to() == {a: r.get() for a, r in win.rows.items()}
+                    and undo_to() == undo_read()
                     and reloads_only(got, n, named=name))
 
         def not_confirmed(p, name, got, mark="", n=2):
@@ -8541,7 +8659,7 @@ def steps(win):
                     and label() == f"{name} ?{mark}"
                     and tray().get(f"{name} (not confirmed)") is False
                     and not win.pending and not win._live_timer
-                    and undo_to() == {a: r.get() for a, r in win.rows.items()}
+                    and undo_to() == undo_read()
                     and reloads_only(got, n))
 
         def confirmed_in_first(name, values):
@@ -8757,15 +8875,63 @@ def steps(win):
             check(win.status_label.get_label() == "In sync with the driver"
                   and since(mark) == [],
                   f"E9b-9b: full refresh: {win.status_label.get_label()}")
+            # E9b-9c (D2a, (2)): SHO not read (EIO) on a full read: its tile
+            # can't be used, no baseline, the status incomplete; a preset
+            # holding it is applied without it, not confirmed (E1): neither
+            # applied with limits nor confirmed for the slot; SHO not written
             faults(u=["SHO"])
             try:
-                win._load_from_device()             # SHO not supported now
+                win._load_from_device()             # SHO not read now
                 incomplete_value = win.status_label.get_label() == incomplete_status
                 win._update_pending_bar()
                 check(incomplete_value and win.status_label.get_label() == incomplete_status
                       and win.device_values["SHO"] is None and since(mark) == []
+                      and win.value_states["SHO"] == ("unobserved", "read error")
+                      and not win.rows["SHO"].row.get_sensitive()
+                      and win.rows["SHO"].baseline is None
                       and not win.pending and not win._live_timer,
-                      f"E9b-9b: unread value on refresh: {win.status_label.get_label()}")
+                      f"E9b-9c: unread value on refresh: {win.status_label.get_label()}")
+                take()
+                ff_c = unlike("FF", 41, 42, 43, 44, 45)
+                c = preset("C5d U9c", {"FF": ff_c, "SHO": sho})
+                got = apply(c)
+                fin = of(got, "finish")
+                ok = (win.active_preset == c and win.preset_state == "unconfirmed"
+                      and win._confirmed_here is None and key not in win._slot_confirmed
+                      and of(got, "write") == [({path("FF"): ff_c},)]
+                      and len(fin) == 1 and fin[0][0].unobserved == ("SHO",)
+                      and fin[0][1].outcome == "unconfirmed"
+                      and fin[0][1].limited is False
+                      and on_file("FF") == ff_c and since(mark)[-1:]
+                      == [(dev.name, "FF", str(ff_c))]
+                      and "SHO" not in [w[1] for w in since(mark)]
+                      and of(got, "notify")[-1][0] == (
+                          "Preset “C5d U9c” is not confirmed by the driver's "
+                          "readback. Details: not read from the driver, not "
+                          "written: SHO."))
+                check(ok, f"E9b-9c: not read, applied without it: {ok} "
+                          f"{win.preset_state} {got}")
+            finally:
+                faults()
+            may_write(c)
+            win._delete_presets([c])
+            gone(c)
+            # E9b-9b (D2a, (1)): SHO's file read as not there (ENOENT) on a
+            # full read, the folder the same before and after, the slot
+            # ready: not provided by the driver here. Its tile can't be
+            # used, no baseline; nothing else is unsure, so in sync
+            mark = drv.mark()
+            faults(m=["SHO"])
+            try:
+                win._load_from_device()             # SHO not provided now
+                win._update_pending_bar()
+                check(win.status_label.get_label() == "In sync with the driver"
+                      and win.device_values["SHO"] is None and since(mark) == []
+                      and win.value_states["SHO"] == ("not provided", None)
+                      and not win.rows["SHO"].row.get_sensitive()
+                      and win.rows["SHO"].baseline is None
+                      and not win.pending and not win._live_timer,
+                      f"E9b-9b: not provided on refresh: {win.status_label.get_label()}")
                 take()
                 full = dict(win._collect_values(), FF=ff, SHO=sho)
                 f = preset("C5d F", full)
@@ -9169,9 +9335,9 @@ def steps(win):
             check(ok and confirmed(a, "C5d A", got),
                   f"E9b-32: language: {ok} {label()} {got}")
 
-            # E9b-33. The same slot read again otherwise, or without a value
-            # of it: the state shown stays (c3), it isn't kept as confirmed;
-            # read as then again: still not
+            # E9b-33. Both readings lose the slot confirmation. A different
+            # value leaves the state shown as applied (c3); an unread value
+            # makes it unconfirmed (O-3), even after a reliable read again.
             for case in ("otherwise", "not read"):
                 ff, sho = unlike("FF", 41, 42, 43, 44, 45), unlike("SHO", 40, 50, 60, 70)
                 a = confirmed_in_first("C5d A", {"FF": ff, "SHO": sho})
@@ -9185,10 +9351,16 @@ def steps(win):
                         win._load_from_device()
                     finally:
                         faults()
+                expected_state = "applied" if case == "otherwise" else "unconfirmed"
                 ok = (win._confirmed_here is None and win.active_preset == a
-                      and win.preset_state == "applied")
+                      and win.preset_state == expected_state)
                 win._load_from_device()                 # read as then again
                 ok = ok and win._confirmed_here is None
+                if case == "not read":
+                    ok = (ok and win._preset_slot == key and win.active_preset == a
+                          and win.value_states.get("SHO") == ("observed", None)
+                          and win.device_values.get("SHO") == sho
+                          and win.preset_state == "unconfirmed")
                 got = away_and_back()
                 check(ok and not_confirmed(a, "C5d A", got),
                       f"E9b-33 ({case}): same slot read again: {ok} {label()} {got}")
@@ -9870,9 +10042,8 @@ def steps(win):
                         else:
                             check(False, f"slot return: not put back: {k}")
                 win.device_values = dict(kept["device_values"])
+                put_tile_states(win, kept["states"])
                 for k, row in win.rows.items():
-                    if row.row.get_sensitive() != kept["supported"][k]:
-                        row.set_supported(kept["supported"][k])
                     if row.get() != kept["shown"][k]:
                         row.set(kept["shown"][k])
                     row.set_baseline(kept["baselines"][k])
@@ -9915,6 +10086,651 @@ def steps(win):
               "slot return: left as found: " + ", ".join(
                   k for k in kept if after[k] != kept[k]))
     yield "slot return", slot_return
+
+    def value_states():
+        """D2a: what is known of each tuning value, read strictly, and what
+        follows from it, through the window's own code. S-F9 (static
+        derivation (F9), synthetic folder, no hardware observation): a fake
+        CSL DD of its own, in a root of its own, with exactly the files of
+        hid-fanatecff 0.3.0, no DRI: DRI not provided by the driver (1).
+        Then the first fake wheelbase (S-D1, every attribute): a value
+        written and not read back (D1) and what reading it again makes of
+        it (cases 2-8), F10, Undo All, saving, a preset no longer known as
+        applied (O-3) and no slot confirmation with a value not read. The
+        driver's answers a case needs (an errno, an invalid text) are given
+        by a stand-in of the window's _read_state(); every other read is
+        the window's own, of the fake files. Writes go through the app's
+        guard to the fake files only, and none but those the cases make
+        (a spy)."""
+        TunerWindow = window_module.TunerWindow
+        names = ("_read_state", "_notify")
+        root = os.path.realpath(scratch)
+        sysfs = os.path.join(root, "sysfs")
+        fake_glob = device.SYSFS_GLOB
+        f9_root = scratch / "sysfs" / "f9"
+        f9 = f9_root / "ftec_tuning" / dev.name     # a CSL DD, as dev
+        f9_glob = str(f9.parent / "*")
+        none_glob = str(scratch / "sysfs" / "none" / "*")   # no wheelbase there
+        real_of = {str(dev): os.path.join(sysfs, "ftec_tuning", dev.name),
+                   str(f9): os.path.join(FAKE_TUNING[2], dev.name)}
+        # hid-fanatecff 0.3.0 for a CSL DD: every setting but DRI
+        f9_files = ("advanced_mode", "CENTER", "RESET", "SLOT", "SEN", "FF",
+                    "FEI", "FOR", "SPR", "DPR", "ACP", "brF", "BLI", "SHO",
+                    "NDP", "NFR", "NIN", "INT", "FFS", "FUL")
+        presets_dir = os.path.realpath(config.CONFIG_DIR)
+        in_sync = i18n._("In sync with the driver")
+        unreliable = i18n._("Some tuning values or the slot could not be "
+                            "read reliably")
+        unshowable = i18n._("Some values of the wheelbase can't be shown here")
+
+        def fake_dir(folder):
+            folder = str(folder)
+            return (folder in real_of and not os.path.islink(folder)
+                    and os.path.isdir(folder)
+                    and os.path.realpath(folder) == real_of[folder])
+
+        def fake_file(p, missing=False):
+            """p is a setting file of a fake wheelbase: its own plain file
+            (no link, no second name) where it must be; missing: or no
+            file at all in such a folder (DRI of S-F9)."""
+            folder, attr = os.path.split(str(p))
+            if attr not in VALUES or not fake_dir(folder):
+                return False
+            if not os.path.lexists(p):
+                return missing
+            return (not os.path.islink(p) and os.path.isfile(p)
+                    and os.lstat(p).st_nlink == 1
+                    and os.path.realpath(p) == os.path.join(real_of[folder], attr))
+
+        problems = [what for what, ok in (
+            ("the fake wheelbase", win.device_path == str(dev) and fake_dir(dev)),
+            ("its files", all(fake_file(dev / a) for a in VALUES)),
+            ("its folder looked in", fake_glob == str(scratch / "sysfs" / "ftec_tuning" / "*")),
+            ("nothing pending", not win.pending and not win._live_timer),
+            ("display option off", not config.get_setting("preset_on_display")),
+            ("window shown", not win._in_background),
+            ("no game running with a preset", not any(
+                g["auto"] and g["game"] in win._game_watch.running
+                for g in win.games_page.games)),
+            ("no S-F9 wheelbase yet", not os.path.lexists(f9_root)),
+            ("the presets in the test's folder", presets_dir.startswith(root + os.sep)),
+            ("no stand-ins in place", window_module.write_tuning is device.write_tuning
+             and not drv.fail and window_module.tuning_identity is device.tuning_identity
+             and all(getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                     for n in names)),
+        ) if not ok]
+        check(not problems, f"value states: not run, not as expected: {problems}")
+        if problems:
+            return
+
+        def state():
+            return dict(
+                device=(win.device_path, win.writable, win.rumble_path,
+                        win.angle_max, win.angle_auto, dict(win.wheel),
+                        win.capabilities, win.tuning_mode.advanced),
+                device_values=dict(win.device_values),
+                files={a: (dev / a).read_bytes() for a in VALUES}
+                if all(fake_file(dev / a) for a in VALUES) else None,
+                shown={a: r.get() for a, r in win.rows.items()},
+                baselines={a: r.baseline for a, r in win.rows.items()},
+                supported={a: r.row.get_sensitive() for a, r in win.rows.items()},
+                states=tile_states(win),
+                active=(win.active_preset, dict(win.active_values),
+                        win.preset_state, dict(win.preset_adjusted)),
+                unwritten=win._preset_unwritten,
+                confirmed=(win._confirmed_here, dict(win._slot_confirmed)),
+                unsure=win._slot_unsure, waiting=win._pending_preset,
+                slot=(win._preset_slot, dict(win._slot_presets)),
+                upper=(int(win.rows["SEN"].adj.get_upper()), win.rows["SEN"].has_auto),
+                glob=device.SYSFS_GLOB, plug_tick=getattr(win, "_plug_tick", None),
+                display=(config.get_setting("preset_on_display"), win._display_shown))
+        kept = state()
+        real_write, real_read = window_module.write_tuning, win._read_state
+        real_notify, real_display = win._notify, window_module.display.write
+        real_identity = window_module.tuning_identity
+        reads, writes, shows, told, put = [], [], [], [], []
+        inject = {}         # id -> (state, value, errno) the driver gives now
+
+        def read(attr_id):
+            p = os.path.join(win.device_path or "", attr_id)
+            if win.device_path is None or not fake_file(p, missing=True):
+                raise AssertionError(f"read outside the fake wheelbases: {p}")
+            reads.append(attr_id)
+            return inject[attr_id] if attr_id in inject else real_read(attr_id)
+
+        def write(permit, values):
+            folder = win.device_path or ""
+            paths = {os.path.join(folder, a): v for a, v in values.items()}
+            outside = [p for p in paths if not fake_file(p)]
+            bound = getattr(getattr(permit, "expectation", None), "folder", None)
+            if outside or bound != os.path.realpath(folder):   # never handed on
+                raise AssertionError(f"write outside the fake wheelbases: "
+                                     f"{bound} {outside}")
+            if not (isinstance(permit, device.TuningPermit)
+                    and permit.guard is win.tuning_guard
+                    and permit.op == device.OP_VALUES):
+                raise AssertionError(f"not a value permit of the app's guard: "
+                                     f"{permit!r}")
+            writes.append(paths)
+            return real_write(permit, values)
+
+        def display_write(path, text):
+            shows.append(text)          # never written
+            return window_module.display.OK
+
+        def notify(text, button=None, action=None):
+            told.append(text)
+            real_notify(text, button, action)
+
+        owned = {}
+
+        def plain_there(preset):
+            return (os.path.isfile(preset) and not os.path.islink(preset)
+                    and not os.path.islink(preset.parent)
+                    and os.path.realpath(preset.parent) == presets_dir
+                    and os.path.realpath(preset) == os.path.join(presets_dir, preset.name)
+                    and os.lstat(preset).st_nlink == 1)
+
+        def reserve(name):
+            preset = config.preset_path(name)
+            if (preset in owned or os.path.lexists(preset)
+                    or os.path.islink(preset.parent)
+                    or os.path.realpath(preset.parent) != presets_dir):
+                raise AssertionError(f"no new test preset there: {preset}")
+            owned[preset] = "reserved"
+            return preset
+
+        def write_own(preset, call):
+            state_of = owned.get(preset)
+            if not (state_of == "reserved" and not os.path.lexists(preset)
+                    or state_of == "made" and plain_there(preset)):
+                raise AssertionError(f"test preset not its own: {preset} {state_of}")
+            result = call()
+            if not plain_there(preset):
+                raise AssertionError(f"test preset not written as expected: {preset}")
+            owned[preset] = "made"
+            return result
+
+        def preset(name, values):
+            path = reserve(name)
+            write_own(path, lambda: config.write_preset(path, name, values))
+            return path
+
+        def io():
+            """(reads, writes, display writes) since the last call."""
+            result = (list(reads), list(writes), list(shows))
+            reads.clear(), writes.clear(), shows.clear()
+            return result
+
+        def plug(glob):
+            device.SYSFS_GLOB = glob
+            win._plug_tick = -1
+            return win._check_plugged()
+
+        def follow():
+            """One look at the wheelbase, as the window's timer takes it."""
+            win._check_device()
+
+        def st(attr_id):
+            return win.value_states.get(attr_id)
+
+        def usable(attr_id):
+            return win.rows[attr_id].row.get_sensitive()
+
+        def told_as(attr_id):
+            return win.rows[attr_id].id_label.get_label()
+
+        def status():
+            return win.status_label.get_label()
+
+        def other_than(attr_id, *choices):
+            return next(v for v in choices if v != win.rows[attr_id].get()
+                        and v != win.device_values.get(attr_id))
+
+        def apply(path):
+            win._apply_preset(path, bound=win._capture_values())
+
+        def identity_seen_as(other_after):
+            """tuning_identity() of the window: the folder's own for the
+            first other_after looks, then that of another folder in its
+            place (a stand-in: nothing on the disk changes)."""
+            calls = []
+
+            def identity(path):
+                calls.append(path)
+                ident = real_identity(path)
+                if len(calls) > other_after and ident is not None:
+                    return (ident[0] + "-replaced",) + tuple(ident[1:])
+                return ident
+            window_module.tuning_identity = identity
+            return calls
+
+        first = int((dev / "SLOT").read_text())
+        second = 2 if first != 2 else 3
+        try:
+            win._slot_presets, win._slot_confirmed = {}, {}     # this step's only
+            window_module.write_tuning = write
+            window_module.display.write = display_write
+            for name, stand_in in zip(names, (read, notify)):
+                setattr(win, name, stand_in)
+                put.append(name)
+            win.writable = True
+
+            # --- S-F9: static derivation (F9), synthetic folder, no
+            # hardware observation. Made new, in a root of its own
+            for folder in (f9_root, f9_root / "ftec_tuning", f9, f9_root / "hid"):
+                folder.mkdir()          # an error if it is there already
+                rel = os.path.relpath(str(folder), str(scratch / "sysfs"))
+                if os.path.islink(folder) or os.path.realpath(folder) != \
+                        os.path.join(sysfs, rel):
+                    raise AssertionError(f"S-F9 wheelbase not where made: {folder}")
+            for k in f9_files:
+                if k in FORBIDDEN:
+                    # made under another name, then given its own: CENTER
+                    # is never opened in this process, RESET never to write
+                    staged = f9_root / f"staged-{k}"
+                    with open(staged, "x") as f:
+                        f.write("0\n")
+                    if os.path.lexists(f9 / k):
+                        raise AssertionError(f"S-F9: {k} there already")
+                    os.rename(staged, f9 / k)
+                    continue
+                with open(f9 / k, "x") as f:
+                    f.write(f"{dict(VALUES, SLOT=first, advanced_mode=1)[k]}\n")
+            with open(f9_root / "hid" / "rim_id", "x") as f:
+                f.write("10\n")
+            (f9 / "device").symlink_to(f9_root / "hid")
+            check(sorted(os.listdir(f9)) == sorted(f9_files + ("device",))
+                  and all(fake_file(f9 / k) for k in f9_files if k in VALUES),
+                  f"S-F9: the files of 0.3.0, no DRI: {sorted(os.listdir(f9))}")
+            # The first wheelbase gone first, noticed as the window does
+            # (the folder of a wheelbase still there is never left by
+            # _check_plugged()), then the S-F9 one found: as in "device context"
+            device.SYSFS_GLOB = none_glob
+            win._detect_device()
+            if win.device_path is not None:
+                raise AssertionError(f"S-F9: the first wheelbase not gone: {win.device_path}")
+            io()
+            plug(f9_glob)
+            got = io()
+            if win.device_path != str(f9):
+                raise AssertionError(f"S-F9: not the S-F9 wheelbase: {win.device_path}")
+            check(win.device_path == str(f9)
+                  and st("DRI") == ("not provided", None) and not usable("DRI")
+                  and told_as("DRI") == "Not provided by the driver  ·  DRI"
+                  and win.device_values.get("DRI") is None
+                  and win.rows["DRI"].baseline is None
+                  and all(st(a) == ("observed", None) and usable(a)
+                          for a in win.rows if a != "DRI")
+                  and status() == in_sync and got[1] == [] and "DRI" in got[0],
+                  f"S-F9: DRI not provided: {win.device_path} {st('DRI')} "
+                  f"{told_as('DRI')!r} {status()!r} {got[1]}")
+            # A preset holding DRI: applied with limits, DRI never written
+            ff = other_than("FF", 41, 42, 43, 44)
+            p = preset("D2a F9", {"FF": ff, "DRI": 1})
+            told.clear()
+            apply(p)
+            got = io()
+            check(got[1] == [{str(f9 / "FF"): ff}]
+                  and win.active_preset == p and win.preset_state == "limited"
+                  and told[-1:] == ["Preset “D2a F9” applied with limits. Details: "
+                                    "not provided by the driver: DRI."]
+                  and (f9 / "FF").read_text().strip() == str(ff)
+                  and not os.path.lexists(f9 / "DRI") and not usable("DRI"),
+                  f"S-F9: preset with DRI: {got[1]} {win.preset_state} {told[-1:]}")
+            # Undo All: FF back to its baseline, DRI not written
+            win.writable = False
+            win.rows["FF"].set(other_than("FF", 51, 52, 53), silent=False)
+            waiting = dict(win.pending)
+            win.writable = True
+            win._undo_all()
+            got = io()
+            check(set(waiting) == {"FF"} and got[1] == [{str(f9 / "FF"): ff}]
+                  and not win.pending and not os.path.lexists(f9 / "DRI"),
+                  f"S-F9: Undo All without DRI: {waiting} {got[1]}")
+            # Saved: no DRI collected; the preset's own DRI entry kept
+            write_own(p, lambda: save_into(win, p, "D2a F9"))
+            stored = config.read_preset(p)[1]
+            q = reserve("D2a F9 New")
+            write_own(q, lambda: save_into(win, q, "D2a F9 New"))
+            fresh_values = config.read_preset(q)[1]
+            check("DRI" not in win._collect_values() and stored.get("DRI") == 1
+                  and stored.get("FF") == ff and "DRI" not in fresh_values
+                  and fresh_values.get("FF") == ff and io()[1] == [],
+                  f"S-F9: saved without DRI, its entry kept: {stored} {fresh_values}")
+            # Not (1): the slot not ready (E4), every value not read then
+            wb_report(f9, SLOT=-1)
+            win._load_from_device()
+            got = io()
+            check(win.device_values.get("SLOT") is None
+                  and all(st(a) == ("unobserved", "driver not ready") and not usable(a)
+                          for a in win.rows)
+                  and told_as("DRI") == "Could not be read from the driver  ·  DRI"
+                  and win.rows["DRI"].id_label.get_tooltip_text()
+                  == "The driver has not reported its settings yet"
+                  and status() == unreliable and got[1] == [],
+                  f"S-F9: slot not ready: {st('DRI')} {st('FF')} {status()!r}")
+            wb_report(f9, SLOT=first)
+            win._load_from_device()
+            check(st("DRI") == ("not provided", None) and status() == in_sync,
+                  f"S-F9: read again: {st('DRI')} {status()!r}")
+            # Not (1): the folder seen as another one while it was read
+            calls = identity_seen_as(1)
+            try:
+                win._load_from_device()
+            finally:
+                window_module.tuning_identity = real_identity
+            check(len(calls) >= 2 and st("DRI") == ("unobserved", "missing-unconfirmed")
+                  and not usable("DRI") and status() == unreliable and io()[1] == [],
+                  f"S-F9: another folder while read: {calls} {st('DRI')} {status()!r}")
+            win._load_from_device()
+            check(st("DRI") == ("not provided", None) and status() == in_sync,
+                  f"S-F9: read again: {st('DRI')} {status()!r}")
+            # The first wheelbase again, in place of it: the S-F9 one gone
+            # first, noticed as the window does, then the first one found
+            device.SYSFS_GLOB = none_glob
+            win._detect_device()
+            if win.device_path is not None:
+                raise AssertionError(f"S-F9: the S-F9 wheelbase not gone: {win.device_path}")
+            io()
+            plug(fake_glob)
+            got = io()
+            if win.device_path != str(dev):
+                raise AssertionError(f"S-F9: not the first wheelbase again: {win.device_path}")
+            check(win.device_path == str(dev) and got[1] == []
+                  and all(st(a) == ("observed", None) and usable(a) for a in win.rows)
+                  and status() == in_sync,
+                  f"value states: the first wheelbase again: {win.device_path} "
+                  f"{status()!r} {got[1]}")
+
+            # --- S-D1 (the first fake wheelbase, a synthetic superset)
+            # Case 2 (D1): written, not read back for a passing read error
+            # (EIO): usable, told so; read again with EIO in the same state:
+            # still so (O-1, case 3); read as valid: read again (case 7)
+            fei, base = other_than("FEI", 10, 20, 40, 50), win.rows["FEI"].baseline
+            inject["FEI"] = UNREAD_EIO
+            win._apply_values({"FEI": fei})
+            got = io()
+            d1 = (got[1] == [{str(dev / "FEI"): fei}]
+                  and st("FEI") == ("unobserved", "not read back") and usable("FEI")
+                  and told_as("FEI") == "Not read back from the driver  ·  FEI"
+                  and win.device_values["FEI"] is None
+                  and status() == "Written, not read back: FEI")
+            follow()
+            got = io()
+            kept_d1 = (st("FEI") == ("unobserved", "not read back") and usable("FEI")
+                       and "FEI" in got[0] and got[1] == [] and status() == unreliable)
+            del inject["FEI"]
+            follow()
+            got = io()
+            check(d1 and kept_d1 and st("FEI") == ("observed", None) and usable("FEI")
+                  and win.device_values["FEI"] == fei and win.rows["FEI"].baseline == base
+                  and status() == in_sync and got[1] == [],
+                  f"D1: not read back, kept, read again: {d1} {kept_d1} {st('FEI')} "
+                  f"{status()!r} {got[1]}")
+            # Read back with any other error, or invalid: no D1 (O-1)
+            for given, cause in (((device.VALUE_UNREADABLE, None, errno.EACCES),
+                                  "no permission"),
+                                 ((device.VALUE_UNREADABLE, None, errno.ENODEV),
+                                  "read error"),
+                                 ((device.VALUE_MISSING, None, errno.ENOENT),
+                                  "missing-unconfirmed"),
+                                 ((device.VALUE_INVALID, None, None), "invalid value")):
+                fei = other_than("FEI", 10, 20, 40, 50)
+                inject["FEI"] = given
+                win._apply_values({"FEI": fei})
+                got = io()
+                locked = (got[1] == [{str(dev / "FEI"): fei}]
+                          and st("FEI") == ("unobserved", cause) and not usable("FEI"))
+                del inject["FEI"]
+                win._load_from_device()
+                check(locked and st("FEI") == ("observed", None) and io()[1] == [],
+                      f"D1 not for {cause}: {locked} {st('FEI')}")
+            # Case 2b: a value not written that can't be read back: locked
+            inject["FEI"] = UNREAD_EIO
+            read_back = win._read_back("FEI", False)
+            check(read_back is None and st("FEI") == ("unobserved", "read error")
+                  and not usable("FEI") and io()[1] == [],
+                  f"2b: not written, not read back: {st('FEI')}")
+            del inject["FEI"]
+            win._load_from_device()
+            # Cases 3-6: D1 read again with another error, or an invalid
+            # value: locked, the cause told; read as valid again: usable
+            for given, cause in (((device.VALUE_UNREADABLE, None, errno.EACCES),
+                                  "no permission"),
+                                 ((device.VALUE_UNREADABLE, None, errno.ENODEV),
+                                  "read error"),
+                                 ((device.VALUE_MISSING, None, errno.ENOENT),
+                                  "missing-unconfirmed"),
+                                 ((device.VALUE_INVALID, None, None), "invalid value")):
+                fei = other_than("FEI", 10, 20, 40, 50)
+                inject["FEI"] = UNREAD_EIO
+                win._apply_values({"FEI": fei})
+                d1 = st("FEI") == ("unobserved", "not read back") and usable("FEI")
+                io()
+                inject["FEI"] = given
+                follow()
+                got = io()
+                locked = (st("FEI") == ("unobserved", cause) and not usable("FEI")
+                          and told_as("FEI") == "Could not be read from the driver  ·  FEI"
+                          and got[1] == [] and status() == unreliable)
+                tip = win.rows["FEI"].id_label.get_tooltip_text()
+                del inject["FEI"]
+                follow()
+                got = io()
+                check(d1 and locked and (tip == "The driver reported an invalid "
+                                         "tuning value." if cause == "invalid value"
+                                         else tip is None)
+                      and st("FEI") == ("observed", None) and usable("FEI")
+                      and win.device_values["FEI"] == fei and got[1] == [],
+                      f"D1, then {cause}: {d1} {locked} {tip!r} {st('FEI')}")
+            # Case 3 (3) -> (2) and O-3: a value of the preset applied can't
+            # be read any more: not known as applied; read again (case 7):
+            # still not, its baseline as it was, nothing written
+            win._load_from_device()
+            ff = other_than("FF", 41, 42, 43, 44)
+            a = preset("D2a A", {"FF": ff})
+            apply(a)
+            applied, base = win.preset_state, win.rows["FF"].baseline
+            io()
+            inject["FF"] = UNREAD_EIO
+            follow()
+            got = io()
+            lost = (st("FF") == ("unobserved", "read error") and not usable("FF")
+                    and win.preset_state == "unconfirmed" and got[1] == [])
+            del inject["FF"]
+            follow()
+            got = io()
+            check(applied == "applied" and base == ff and lost
+                  and st("FF") == ("observed", None) and usable("FF")
+                  and win.preset_state == "unconfirmed"
+                  and win.rows["FF"].baseline == base and got[1] == [],
+                  f"O-3: {applied} {lost} {win.preset_state} {st('FF')}")
+            # Case 7 only in the same state: the folder seen as another one,
+            # the value stays not read until read in full; no baseline
+            # (none from the full read that couldn't read it) comes back
+            inject["FEI"] = UNREAD_EIO
+            win._load_from_device()
+            del inject["FEI"]
+            not_read = (st("FEI") == ("unobserved", "read error")
+                        and win.rows["FEI"].baseline is None)
+            calls = identity_seen_as(0)
+            try:
+                follow()
+            finally:
+                window_module.tuning_identity = real_identity
+            elsewhere = st("FEI") == ("unobserved", "read error") and not usable("FEI")
+            follow()
+            got = io()
+            check(not_read and calls and elsewhere and st("FEI") == ("observed", None)
+                  and win.rows["FEI"].baseline is None and got[1] == [],
+                  f"case 7: {not_read} {elsewhere} {st('FEI')} "
+                  f"{win.rows['FEI'].baseline}")
+            # Case 8 (E4): the slot not ready when read again: every value
+            # not read; nothing written
+            win._load_from_device()
+            io()
+            wb_report(SLOT=-1)
+            follow()
+            got = io()
+            check(all(st(a) == ("unobserved", "driver not ready") and not usable(a)
+                      for a in win.rows) and status() == unreliable and got[1] == [],
+                  f"case 8: {st('FF')} {status()!r} {got[1]}")
+            wb_report(SLOT=first)
+            win._load_from_device()
+            # Undo All: a tile that can't be used is left out
+            fei_base = win.rows["FEI"].baseline
+            win.rows["FEI"].set(other_than("FEI", 10, 20, 40, 50))  # shown only
+            inject["FEI"] = UNREAD_EIO
+            follow()
+            io()
+            win._undo_all()
+            got = io()
+            check(st("FEI") == ("unobserved", "read error") and fei_base is not None
+                  and win.rows["FEI"].baseline == fei_base and got[1] == []
+                  and not win.pending,
+                  f"Undo All without a locked tile: {st('FEI')} {got[1]}")
+            del inject["FEI"]
+            win._load_from_device()
+            # Saving: a value read that its tile can't show (a stand-in)
+            # isn't saved, has no baseline, isn't in sync; set by hand, it is
+            inject["SEN"] = (device.VALUE_READY, 1075, None)
+            win._load_from_device()
+            del inject["SEN"]
+            stand_in = (st("SEN") == ("observed", None) and usable("SEN")
+                        and win.device_values["SEN"] == 1075
+                        and win.rows["SEN"].get() != 1075
+                        and win.rows["SEN"].baseline is None
+                        and "SEN" not in win._collect_values()
+                        and status() == unshowable)
+            s = reserve("D2a Shown")
+            write_own(s, lambda: save_into(win, s, "D2a Shown"))
+            check(stand_in and "SEN" not in config.read_preset(s)[1]
+                  and io()[1] == [],
+                  f"not saved as read: {stand_in} {win.rows['SEN'].get()} {status()!r}")
+            win._load_from_device()
+            # F10: relocalize in the same state keeps baselines and changes
+            # waiting for Apply of usable tiles; one locked after reading
+            # anew loses both; the wheelbase in another slot, or seen as
+            # another folder: nothing comes back
+            for how in ("same", "locked", "slot", "folder"):
+                win._load_from_device()
+                win.rows["FF"].set_baseline(57)         # told apart from a read
+                win.writable = False
+                ff = other_than("FF", 61, 62, 63)
+                fei = other_than("FEI", 10, 20, 40, 50)
+                win.rows["FF"].set(ff, silent=False)
+                win.rows["FEI"].set(fei, silent=False)
+                waiting = dict(win.pending)
+                io()
+                calls = []
+                if how == "locked":
+                    inject["FEI"] = UNREAD_EIO
+                elif how == "slot":
+                    wb_report(SLOT=second)
+                elif how == "folder":
+                    calls = identity_seen_as(1)
+                try:
+                    win.relocalize()
+                finally:
+                    window_module.tuning_identity = real_identity
+                    inject.pop("FEI", None)
+                got = io()
+                ok = waiting == {"FF": ff, "FEI": fei} and got[1] == []
+                if how == "same":
+                    ok = (ok and win.pending == waiting
+                          and win.rows["FF"].baseline == 57)
+                elif how == "locked":
+                    ok = (ok and win.pending == {"FF": ff}
+                          and win.rows["FF"].baseline == 57
+                          and st("FEI") == ("unobserved", "read error")
+                          and win.rows["FEI"].baseline is None)
+                else:
+                    ok = (ok and not win.pending and (how == "slot" or calls)
+                          and win.rows["FF"].baseline == win.device_values["FF"])
+                win._cancel_pending()
+                win.writable = True
+                if how == "slot":
+                    wb_report(SLOT=first)
+                win._load_from_device()
+                check(ok and io()[1] == [],
+                      f"F10 {how}: {waiting} {win.pending} {win.rows['FF'].baseline} "
+                      f"{st('FEI')} {got[1]}")
+            # No slot confirmation with a value not read: confirmed in its
+            # slot, back with it not read: not confirmed there any more
+            ff = other_than("FF", 41, 42, 43, 44)
+            c = preset("D2a C", {"FF": ff})
+            apply(c)
+            confirmed = win._confirmed_here is not None
+            wb_report(SLOT=second)
+            win._load_from_device()
+            wb_report(SLOT=first)
+            inject["FF"] = UNREAD_EIO
+            win._load_from_device()
+            del inject["FF"]
+            got = io()
+            check(confirmed and win._confirmed_here is None
+                  and win.preset_state != "applied" and st("FF")[0] == "unobserved"
+                  and got[1] == [{str(dev / "FF"): ff}],
+                  f"no slot confirmation with a value not read: {confirmed} "
+                  f"{win.preset_state} {st('FF')} {got[1]}")
+            win._load_from_device()
+            check(not shows, f"value states: no display written: {shows}")
+        finally:
+            try:
+                inject.clear()
+                window_module.tuning_identity = real_identity
+                window_module.write_tuning = real_write
+                window_module.display.write = real_display
+                device.SYSFS_GLOB = fake_glob
+                if win.device_path != str(dev):
+                    win._detect_device()
+                win._cancel_pending()
+                win.writable = kept["device"][1]
+                win.rows["SEN"].set_upper(*kept["upper"])
+                if kept["files"] is not None and all(fake_file(dev / a) for a in VALUES):
+                    for k, data in kept["files"].items():
+                        (dev / k).write_bytes(data)
+                else:
+                    check(False, "value states: not put back, no fake files")
+                win.device_values = dict(kept["device_values"])
+                put_tile_states(win, kept["states"])
+                for k, row in win.rows.items():
+                    if row.get() != kept["shown"][k]:
+                        row.set(kept["shown"][k])
+                    row.set_baseline(kept["baselines"][k])
+                for path, ownership in owned.items():
+                    if ownership == "made" and plain_there(path):
+                        path.unlink()           # made by this step, nothing else
+                    elif os.path.lexists(path):
+                        check(False, f"value states: not removed, not known as "
+                                     f"its own: {path} ({ownership})")
+                win._set_active_preset(*kept["active"])
+                win._preset_unwritten = kept["unwritten"]
+                win._pending_preset = kept["waiting"]
+                win._preset_slot, win._slot_presets = kept["slot"][0], dict(kept["slot"][1])
+                win._confirmed_here = kept["confirmed"][0]
+                win._slot_confirmed = dict(kept["confirmed"][1])
+                win._slot_unsure = kept["unsure"]
+                win._display_shown = kept["display"][1]
+                if kept["plug_tick"] is None:
+                    vars(win).pop("_plug_tick", None)
+                else:
+                    win._plug_tick = kept["plug_tick"]
+            finally:
+                for name in reversed(put):
+                    delattr(win, name)
+        check(window_module.write_tuning is real_write
+              and window_module.display.write is real_display
+              and window_module.tuning_identity is real_identity
+              and all(getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
+                      for n in names),
+              "value states: every stand-in taken away again")
+        after = state()
+        check(after == kept and not win.pending and not win._live_timer,
+              "value states: left as found: " + ", ".join(
+                  k for k in kept if after[k] != kept[k]))
+    yield "value states", value_states
 
     def damaged_settings():
         """Settings changed by hand or from a damaged export: the window

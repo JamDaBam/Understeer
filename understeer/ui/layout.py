@@ -282,7 +282,8 @@ class SwitchRow(Adw.ActionRow):
                            | GObject.BindingFlags.SYNC_CREATE)
         self.add_suffix(self.switch)
         # The switch tells screen readers what it is for
-        self.switch.update_relation([Gtk.AccessibleRelation.LABELLED_BY], [self])
+        targets = Gtk.AccessibleList.new_from_list([self])
+        self.switch.update_relation([Gtk.AccessibleRelation.LABELLED_BY], [targets])
         self.active = active
 
     def get_active(self):

@@ -153,3 +153,73 @@ def test_slider_position_as_before(s):
         auto = bool(s.get("auto")) and value == 0
         before = s["hi"] if auto else settings.fit_step(s, value)
         assert settings.slider_position(s, value, s["hi"]) == (auto, before)
+
+
+# --- D2a: settings.plausible(), what the driver takes for a value ---------------
+
+# hid-fanatecff 0.3.0 (hid-ftec.h): the limits of every value but the
+# steering angle, whose highest one depends on the wheelbase
+LIMITS = {
+    "FF": (0, 100), "SHO": (0, 100), "BLI": (0, 101), "FFS": (0, 1),
+    "DRI": (-5, 3), "FOR": (0, 120), "SPR": (0, 120), "DPR": (0, 120),
+    "NDP": (0, 100), "NFR": (0, 100), "brF": (0, 100), "FEI": (0, 100),
+    "ACP": (1, 4), "INT": (0, 20), "NIN": (0, 100), "FUL": (0, 100),
+}
+
+
+def test_driver_limits_cover_every_setting():
+    """Every setting of the app has limits; nothing else has."""
+    assert set(settings.DRIVER_LIMITS) == {s["id"] for s in SETTINGS}
+    assert {a: v for a, v in settings.DRIVER_LIMITS.items() if a != "SEN"} == LIMITS
+    assert settings.DRIVER_LIMITS["SEN"] == (90, None)
+
+
+@pytest.mark.parametrize("attr_id", sorted(LIMITS))
+def test_plausible_limits(attr_id):
+    """Each limit is taken, one beyond it isn't: nothing cut."""
+    lo, hi = LIMITS[attr_id]
+    for angles in ((2520, 2530), (900, None), (1080, 1090)):
+        assert settings.plausible(attr_id, lo, *angles)
+        assert settings.plausible(attr_id, hi, *angles)
+        assert not settings.plausible(attr_id, lo - 1, *angles)
+        assert not settings.plausible(attr_id, hi + 1, *angles)
+
+
+@pytest.mark.parametrize("attr_id, value", [
+    ("FF", 35), ("SHO", 1), ("BLI", 99), ("FOR", 115), ("NDP", 7), ("INT", 13),
+])
+def test_plausible_without_steps(attr_id, value):
+    """No check of steps: a value no multiple of 10 is still one (O-4)."""
+    assert settings.plausible(attr_id, value, 1080, 1090)
+
+
+@pytest.mark.parametrize("angles, taken, refused", [
+    ((2520, 2530), [90, 91, 1080, 2520, 2525, 2530], [89, 0, 2531, 2540]),
+    ((900, None), [90, 450, 900], [89, 0, 901, 1080, 1090]),
+    ((1080, 1090), [90, 1080, 1085, 1090], [89, 0, 1091, 2520]),
+], ids=["direct-drive", "up-to-900", "csl-elite"])
+def test_plausible_steering_angle(angles, taken, refused):
+    """90° up to what the wheelbase has: the value it shows for Auto (also
+    taken itself, as Auto), or the largest angle of one without Auto; 0
+    (Auto as the app keeps it) is never what the driver shows."""
+    for value in taken:
+        assert settings.plausible("SEN", value, *angles), value
+    for value in refused:
+        assert not settings.plausible("SEN", value, *angles), value
+
+
+@pytest.mark.parametrize("value", [True, False, 70.0, "70", None, b"70"])
+def test_plausible_only_a_whole_number(value):
+    assert not settings.plausible("FF", value, 1080, 1090)
+    assert not settings.plausible("SEN", value, 1080, 1090)
+
+
+@pytest.mark.parametrize("attr_id", ["SLOT", "XYZ", "", "ff", None])
+def test_plausible_unknown_setting(attr_id):
+    assert not settings.plausible(attr_id, 50, 1080, 1090)
+
+
+@pytest.mark.parametrize("angles", [(None, None), (True, None), ("1080", None)])
+def test_plausible_steering_angle_without_a_range(angles):
+    """Without a largest angle nothing is taken for the steering angle."""
+    assert not settings.plausible("SEN", 900, *angles)

@@ -23,6 +23,7 @@ from ..settings import (SETTINGS, SETTINGS_BY_ID, SIM_DEFAULTS, TABS, changes,
 from . import files, layout
 from .names import cap_row, full_name_tip, join_names, name_label, short
 from .selection import Selection
+from .setting_tile import OBSERVED, UNOBSERVED
 
 log = logging.getLogger("understeer.window")
 
@@ -213,8 +214,13 @@ def _details(result, foreign, skip_failed=False, uncertain=(), unshown=(),
     wheelbase says nothing about any."""
     ids = ", ".join
     parts = []
-    if result.device and result.skipped:
-        parts.append(_("not supported here: {ids}").format(ids=ids(result.skipped)))
+    unobserved = set(result.unobserved)
+    absent = tuple(a for a in result.skipped if a not in unobserved)
+    if result.device and absent:
+        parts.append(_("not provided by the driver: {ids}").format(ids=ids(absent)))
+    if result.device and result.unobserved:
+        parts.append(_("not read from the driver, not written: {ids}").format(
+            ids=ids(result.unobserved)))
     if result.device and result.adjusted:
         parts.append(_("adjusted to the wheelbase: {ids}").format(
             ids=ids(result.adjusted)))
@@ -310,13 +316,17 @@ def _preset_text(name, result, foreign=(), game=None, desktop=False,
             EMPTY: _("Preset “{name}” not applied: it holds no settings."),
             NOT_KNOWN: _("Preset “{name}” not applied: this version can use "
                          "none of its settings."),
-            NONE_APPLICABLE: _("Preset “{name}” not applied: the wheelbase "
-                               "supports none of its settings."),
+            NONE_APPLICABLE: _("Preset “{name}” not applied: the driver "
+                               "provides none of its settings here."),
             FAILED: _("Preset “{name}” could not be written."),
             PARTLY: _("Preset “{name}” was not applied completely."),
             UNCONFIRMED: _("Preset “{name}” is not confirmed by the "
                            "driver's readback."),
         }[outcome]
+        if outcome == UNCONFIRMED and result.device and not result.applicable:
+            # Nothing of it used: some of its settings not read (E1)
+            text = _("Preset “{name}” not applied: some of its settings could "
+                     "not be read from the driver.")
     text = text.format(name=short(name), game=short(game) if game else "",
                        names=", ".join(_told(failed, result.queued,
                                              result.readback)))
@@ -701,8 +711,8 @@ class PresetsMixin:
         saved. Apart from "•", which tells unsaved changes."""
         return {
             LIMITED_STATE: ("≈", _("Preset “{name}” was applied with limits: "
-                                   "some of its settings are not supported "
-                                   "here or were adjusted.")),
+                                   "some of its settings are not provided by "
+                                   "the driver here or were adjusted.")),
             UNCONFIRMED_STATE: ("?", _("Preset “{name}” is not confirmed by "
                                        "the driver's readback.")),
             PENDING_STATE: ("…", _("Preset “{name}” waits for Apply.")),
@@ -754,8 +764,13 @@ class PresetsMixin:
         self.update_action.set_enabled(modified)
 
     def _collect_values(self):
+        """The values to save: those of the tiles that can be used, each a
+        value read from the driver as it is shown or one set here (by the
+        user, a preset or Undo); not a tile that shows a stand-in for a
+        value read that it can't show (_shown_otherwise), nor one that
+        can't be used (its value not read or not provided)."""
         return {a: r.get() for a, r in self.rows.items()
-                if r.row.get_sensitive()}
+                if r.row.get_sensitive() and a not in self._shown_otherwise}
 
     def _preset_name(self, path):
         """The name of the preset at path, its file name if it can't be read."""
@@ -907,6 +922,7 @@ class PresetsMixin:
                 or self._slot_unsure or slot is None or self._switch_held()
                 or self._preset_slot != (mode.advanced, slot)
                 or set(result.confirmed) != applied or set(read) != applied
+                or result.unobserved or self._unobserved_of(values)
                 or any(self.device_values.get(a) != v for a, v in read.items())):
             log.info("Preset %s: not kept as confirmed for this slot",
                      pathlib.Path(path).name)
@@ -930,7 +946,8 @@ class PresetsMixin:
                 or info.device_path != self.device_path or self._switch_held()
                 or (mode.advanced, self.device_values.get("SLOT")) != info.slot_key
                 or dict(values) != dict(info.values)
-                or ignored is not None and frozenset(ignored) != info.ignored):
+                or ignored is not None and frozenset(ignored) != info.ignored
+                or self._unobserved_of(info.values)):
             return False
         supported = frozenset(a for a in info.values if a in self.rows
                               and self.rows[a].row.get_sensitive())
@@ -938,6 +955,28 @@ class PresetsMixin:
                 and self._slider_limits(info.applied) == dict(info.limits)
                 and all(self.device_values.get(a) == v and self.rows[a].get() == v
                         for a, v in info.read.items()))
+
+    def _unobserved_of(self, values):
+        """The settings among values (ids) with a tile whose value isn't
+        read as valid now (UNOBSERVED, also one not read back): with any
+        of them a preset isn't confirmed. One not provided (NOT_PROVIDED)
+        isn't among them; neither is one the window holds no state of."""
+        return tuple(a for a in values if a in self.rows
+                     and self.value_states.get(a, (OBSERVED,))[0] == UNOBSERVED)
+
+    def _preset_unobserved(self, ids):
+        """Settings ids can't be read reliably (any more): if one of them is
+        of the active preset, applied as confirmed (also with limits), it
+        isn't known to be so any more (O-3). Nothing makes it so again but
+        applying it as confirmed: reading it again doesn't. Writes, reads
+        and tells nothing."""
+        ids = [a for a in ids if a in self.active_values]
+        if (ids and self.active_preset is not None
+                and self.preset_state in (APPLIED_STATE, LIMITED_STATE)):
+            log.info("Preset %s: %s not read reliably, not known as applied "
+                     "any more", self.active_preset.name, ", ".join(ids))
+            self.preset_state = UNCONFIRMED_STATE
+            self._presets_changed()
 
     def _slot_touched(self, attr_id):
         """attr_id changed, here (_queue()) or on the wheelbase: a setting
@@ -1142,9 +1181,14 @@ class PresetsMixin:
             failed = tuple(a for a in own if a in written.failed_ids)
             readback = {a: written.readback[a] for a in own
                         if a in written.readback}
+        # Left out as their value couldn't be read (E1): not known to be
+        # left out for good; without a wheelbase they say nothing
+        unobserved = (tuple(a for a, why in placed.skipped.items()
+                            if why == "not read") if device else ())
         try:
             return PresetApply(
                 requested=values, ignored=ignored, skipped=tuple(placed.skipped),
+                unobserved=unobserved,
                 adjusted=placed.adjusted, queued=own, written=ok, failed=failed,
                 readback=readback, device=device, deferred=deferred,
                 # The value known for the wheelbase matched, but it isn't
@@ -1199,6 +1243,8 @@ class PresetsMixin:
                  NO_DEVICE: OFFLINE_STATE}.get(outcome)
         if outcome == PARTLY and result.confirmed:
             state = UNCONFIRMED_STATE       # some of it confirmed, not all
+        if outcome == UNCONFIRMED and not result.applicable:
+            state = None        # none of it used (E1): nothing of it applied
         if state is not None:
             adjusted = {a: (values[a], v) for a, v in result.adjusted.items()}
             # A tile of it showing the value read back: compared to that,
@@ -1279,8 +1325,8 @@ class PresetsMixin:
         if written is not None and written.failed:
             self._report_written(written, text)
         else:
-            if (outcome in (UNCONFIRMED, PARTLY) or uncertain or otherwise
-                    or deviates or unreliable):
+            if (outcome == PARTLY or outcome == UNCONFIRMED and result.applicable
+                    or uncertain or otherwise or deviates or unreliable):
                 self._set_status(_("Not confirmed by the driver's readback"))
             elif other_unread:
                 self._set_status(_("Written, not read back: {names}").format(
@@ -1341,6 +1387,9 @@ class PresetsMixin:
                 continue
             moved.append(f"{attr_id}={read}")
             shown[attr_id] = read
+        for attr_id in shown:
+            # Shows the value read back as it is: no stand-in any more
+            self._shown_otherwise.discard(attr_id)
         if moved or unshown:
             log.info("Tiles set to the values read back: %s; not shown as read "
                      "back: %s", " ".join(moved) or "none",

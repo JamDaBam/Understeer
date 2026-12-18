@@ -3,6 +3,7 @@
 Parts of it live in their own modules as mixins: the live input display
 (live_input.py), presets (presets.py) and the preferences (preferences.py).
 """
+import errno
 import logging
 import os
 import pathlib
@@ -24,15 +25,17 @@ from ..device import (CHANGE_CONFIRMED, CHANGE_ELSEWHERE, CHANGE_NOT_WRITTEN,
                       TuningMode, TuningWriteResult, can_write, check_tuning,
                       describe_access, expect_tuning, find_device_path,
                       find_rumble_path, input_permission_hint, join_group,
-                      model_id, old_udev_rule, permission_hint, read_int,
-                      read_mode_strict, read_slot_strict, slots_in_menu,
-                      steering_range, tuning_identity, wheel_info,
-                      write_tuning, write_values, STANDARD_SLOTS)
+                      model_id, old_udev_rule, permission_hint,
+                      read_mode_strict, read_slot_strict, read_value_strict,
+                      slots_in_menu, steering_range, tuning_identity,
+                      wheel_info, write_tuning, write_values, STANDARD_SLOTS,
+                      VALUE_INVALID, VALUE_MISSING, VALUE_READY,
+                      VALUE_UNREADABLE)
 from .. import i18n
 from ..i18n import _
 from ..inputs import InputMonitor
 from ..settings import (ADVANCED_GROUPS, MAX_SLOT, SETTINGS, SETTINGS_BY_ID,
-                        SLOTS, TABS, VIEWS)
+                        SLOTS, TABS, VIEWS, plausible)
 from . import layout, toolkit_versions
 from .games_page import GamesPage
 from .live_input import LiveInputMixin
@@ -42,7 +45,10 @@ from .presets import (NO_EXPECTATION, NO_GUARD, OTHER_BATCH, PresetsMixin,
 from .update_check import UpdateCheckMixin
 from .diagnostics_page import DiagnosticsPage
 from .report_dialog import ReportDialog
-from .setting_tile import SettingTile
+from .setting_tile import (DRIVER_NOT_READY, INVALID_VALUE,
+                           MISSING_UNCONFIRMED, NO_PERMISSION, NOT_PROVIDED,
+                           NOT_READ_BACK, OBSERVED, READ_ERROR, UNOBSERVED,
+                           SettingTile)
 from .dates import date_text
 from .names import label_factory, name_label, short
 from .trash_dialog import TrashMixin
@@ -73,8 +79,10 @@ class Placed(namedtuple("Placed", "requested skipped shown queued left_out "
 
     requested: the values asked for, {id: value}, in their order.
     skipped: the ones not shown, {id: why}: "no control" (no tile for the
-        id) or "not supported" (its tile is greyed out; without a wheelbase
-        as the last one left it).
+        id), "not provided" (its tile can't be used: the driver doesn't
+        provide it) or "not read" (its tile can't be used: its value
+        couldn't be read reliably); without a wheelbase as the last one
+        left them.
     shown: the others, {id: what the tile shows after row.set()}.
     queued: what _queue() put into pending, {id: value}; with a wheelbase
         only, else nothing is queued.
@@ -210,6 +218,16 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.rows = {}           # attr id -> SettingTile
         self.pending = {}        # attr id -> value waiting to be written
         self.device_values = {}  # attr id (and "SLOT") -> last value read or written
+        # attr id -> (state, cause) of its value (setting_tile.NOT_PROVIDED,
+        # UNOBSERVED, OBSERVED): changed together with device_values only,
+        # by _set_value_state(); device_values holds a number for an id
+        # exactly when its state is OBSERVED, else None
+        self.value_states = {}
+        # ids whose tile shows a stand-in for the value read (one it can't
+        # show as it is): no baseline, not saved, not in sync
+        self._shown_otherwise = set()
+        self._read_context = None   # what the last full read is bound to
+        self._d1_status_context = None
         self._toast = None       # shown message, replaced by the next one
         self._toast_timer = 0
         self._toast_action = None   # what its button does
@@ -358,7 +376,14 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         do the active preset, the state "Undo All" goes back to, changes
         waiting for Apply, the shown values (without a wheelbase there is
         nothing to read them from again), the shown view and tab, the
-        preferences window with its page, and the shown message.
+        preferences window with its page, and the shown message. With a
+        wheelbase, undo baselines and changes waiting for Apply come back
+        only if the wheelbase is seen as before, read anew (the same
+        folder and identity, slot, tuning menu, no change of state seen
+        and no switch by the guard, none held, _context_now()), and only
+        for tiles that can be used after that (a baseline only for a value
+        read as it is shown); else they are dropped, never brought back
+        later (F10). What decides about writing them stays the guard's.
 
         flush False: a live change still waiting isn't written first (after
         an import that stopped partway, which begins only with none
@@ -369,6 +394,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         values = {a: r.get() for a, r in self.rows.items()}
         baselines = {a: r.baseline for a, r in self.rows.items()}
         pending = dict(self.pending)
+        # What the wheelbase is now, to compare after reading it anew
+        context = self._context_now() if not self._switch_held() else None
         # ... bound to what they were bound to: reading the wheelbase again
         # below drops it (_cancel_pending()), it comes back with them only
         expected = self._values_expected if pending else None
@@ -391,21 +418,45 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             for attr_id, row in self.rows.items():
                 if attr_id in values:
                     row.set(values[attr_id])
+        # Seen as before (F10): read anew in the same state, nothing seen
+        # change between, no switch held; without a wheelbase as before
+        same = (context is not None and self._context_now() == context
+                and self._read_context == self._context_now()
+                and not self._switch_held())
         for attr_id, row in self.rows.items():
-            if baselines.get(attr_id) is not None and row.row.get_sensitive():
-                row.set_baseline(baselines[attr_id])
+            if baselines.get(attr_id) is None or not row.row.get_sensitive():
+                continue
+            if self.device_path and not (
+                    same and self.value_states.get(attr_id, (None, None))[0]
+                    == OBSERVED and attr_id not in self._shown_otherwise):
+                continue
+            row.set_baseline(baselines[attr_id])
         if (pending and expected is not None and self.device_path
-                and not self.writable):
+                and not self.writable and same):
+            dropped = []
             for attr_id, value in pending.items():
-                if attr_id in self.rows:
-                    self.rows[attr_id].set(value)
-                    self.pending[attr_id] = self.rows[attr_id].get()
+                row = self.rows.get(attr_id)
+                if row is None or not row.row.get_sensitive():
+                    dropped.append(attr_id)
+                    continue
+                row.set(value)
+                self._shown_otherwise.discard(attr_id)
+                self.pending[attr_id] = row.get()
+            if dropped:
+                log.info("Unapplied changes dropped, their tiles can't be "
+                         "used now: %s", ", ".join(dropped))
             # Still bound to the wheelbase as it was when they were changed:
             # writing them checks that again, nothing is bound anew
             self._values_expected = expected if self.pending else None
             self._update_pending_bar()
+        elif pending:
+            log.info("Unapplied changes dropped: the wheelbase isn't seen as "
+                     "before: %s", ", ".join(pending))
         if active[0] is not None:
             self._set_active_preset(*active)
+            # Not known to be applied with a setting of it not read (O-3)
+            self._preset_unobserved(a for a, (state, _c) in self.value_states.items()
+                                    if state == UNOBSERVED)
         else:
             self._update_preset_indicator()
         # Still waiting as placed if all of it is pending again as it was,
@@ -1004,13 +1055,93 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             self.rows["SEN"].set_upper(self.angle_max, not self.device_path
                                        or self.angle_auto is not None)
 
+    def _read_state(self, attr_id):
+        """(state, value, error) of a setting read from the wheelbase now,
+        strictly (device.read_value_strict()): VALUE_READY with the value
+        as the app shows it (Auto of the steering angle as 0, the value
+        the app writes for it), only for a number the driver takes for it
+        (settings.plausible(), looked at before Auto becomes 0); one it
+        doesn't take is VALUE_INVALID, never cut or replaced. Reads only."""
+        state, value, error = read_value_strict(self._attr_file(attr_id))
+        if state != VALUE_READY:
+            return state, None, error
+        if not plausible(attr_id, value, self.angle_max, self.angle_auto):
+            log.info("Not a value the driver takes for %s: %s", attr_id, value)
+            return VALUE_INVALID, None, None
+        if attr_id == "SEN" and value == self.angle_auto:
+            return VALUE_READY, 0, None
+        return VALUE_READY, value, None
+
     def _read_value(self, attr_id):
-        """A setting from the wheelbase as the app shows it: Auto of the
-        steering angle as 0, the value the app writes for it."""
-        value = read_int(self._attr_file(attr_id))
-        if attr_id == "SEN" and value is not None and value == self.angle_auto:
-            return 0
-        return value
+        """A setting from the wheelbase as the app shows it (_read_state()),
+        None if it isn't read as a valid value."""
+        state, value, _error = self._read_state(attr_id)
+        return value if state == VALUE_READY else None
+
+    @staticmethod
+    def _cause_of(state, error):
+        """Why a value read (_read_state()) isn't one: an UNOBSERVED cause."""
+        if state == VALUE_INVALID:
+            return INVALID_VALUE
+        if state == VALUE_MISSING:
+            return MISSING_UNCONFIRMED
+        if error in (errno.EACCES, errno.EPERM):
+            return NO_PERMISSION
+        return READ_ERROR
+
+    def _set_value_state(self, attr_id, state, cause=None, value=None):
+        """The one place where what is known of the value of attr_id
+        changes (I1): its state and cause, device_values (value if
+        OBSERVED, else None) and its tile (usable or not, and why). Sets
+        no value on the tile, no baseline, writes and reads nothing."""
+        if state == OBSERVED:
+            cause = None
+        else:
+            value = None
+            # No value read to stand in for any more (D1: the tile shows
+            # what was written, a target, not one read)
+            self._shown_otherwise.discard(attr_id)
+        self.value_states[attr_id] = (state, cause)
+        self.device_values[attr_id] = value
+        row = self.rows.get(attr_id)
+        if row is not None:
+            row.set_state(state, cause)
+
+    def _show_observed(self, attr_id, value):
+        """Show value, read from the wheelbase, on the tile of attr_id,
+        silently. True if the tile shows it as it is; else it shows another
+        value it has (a stand-in, e.g. one off its steps): kept in
+        _shown_otherwise until the tile is set otherwise, never a baseline,
+        never saved, never in sync."""
+        row = self.rows[attr_id]
+        row.set(value)
+        if row.get() == value:
+            self._shown_otherwise.discard(attr_id)
+            return True
+        self._shown_otherwise.add(attr_id)
+        log.info("Tile %s can't show %s read from the driver, shows %s",
+                 attr_id, value, row.get())
+        return False
+
+    def _context_now(self):
+        """What values read now are bound to: (folder, its identity
+        (device.tuning_identity()), slot, tuning menu, changes of state the
+        app's guard saw, switches it wrote), None without a wheelbase or
+        the app's guard: then nothing read before can be told to still
+        hold. Reads the folder's identity only; changes nothing."""
+        guard = self._guard()
+        if guard is None or not self.device_path:
+            return None
+        return (self.device_path, tuning_identity(self.device_path),
+                self.device_values.get("SLOT"), self.tuning_mode.advanced,
+                guard.observed, guard.switches)
+
+    def _still_bound(self):
+        """Whether the values read in the last full read are still bound to
+        the wheelbase as it is now (_context_now()), with no switch held."""
+        context = self._context_now()
+        return (context is not None and context == self._read_context
+                and not self._switch_held())
 
     def _load_slot_names(self):
         self.model = model_id(self.device_path) if self.device_path else None
@@ -1317,31 +1448,61 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         return os.path.join(self.device_path, attr_id)
 
     def _load_from_device(self):
-        """Read every setting from the device and make it the undo baseline."""
+        """Read every setting from the device, each strictly (_read_state()),
+        and tell what is known of it (_set_value_state()): OBSERVED with
+        the value read, shown on its tile and made its undo baseline if
+        the tile shows it as it is (else no baseline); NOT_PROVIDED only for
+        a file that isn't there in a folder seen unchanged before and after
+        reading it, with the slot read as ready; else UNOBSERVED with why.
+        Every value is UNOBSERVED while the slot isn't read as ready (the
+        driver may show placeholders then, E4). A value not observed has no
+        baseline: what its tile showed before is no undo target."""
         self._cancel_pending()
         if not self.device_path:
             for row in self.rows.values():
                 row.set_baseline(row.get())
             self._set_status(_("No device"))
             return
+        identity = tuning_identity(self.device_path)
+        reads = {attr_id: self._read_state(attr_id) for attr_id in self.rows}
         self.device_values = {}
+        self.value_states = {}
+        self._shown_otherwise.clear()
+        slot = self.device_values["SLOT"] = self._show_device_slot()
+        # The folder as it was before the values were read: a file not
+        # there is one the driver doesn't provide on this wheelbase (it
+        # makes them all when it sets the wheelbase up), never told from a
+        # folder that changed or one not looked at
+        same = (identity is not None
+                and tuning_identity(self.device_path) == identity)
         for attr_id, row in self.rows.items():
-            value = self._read_value(attr_id)
-            self.device_values[attr_id] = value
-            row.set_supported(value is not None)
-            if value is not None:
-                row.set(value)
-            row.set_baseline(row.get())
-        self.device_values["SLOT"] = self._show_device_slot()
+            state, value, error = reads[attr_id]
+            if slot is None:
+                self._set_value_state(attr_id, UNOBSERVED, DRIVER_NOT_READY)
+            elif state == VALUE_READY:
+                self._set_value_state(attr_id, OBSERVED, value=value)
+            elif state == VALUE_MISSING and same:
+                self._set_value_state(attr_id, NOT_PROVIDED)
+            else:
+                self._set_value_state(attr_id, UNOBSERVED,
+                                      self._cause_of(state, error))
+            exact = (self.value_states[attr_id][0] == OBSERVED
+                     and self._show_observed(attr_id, value))
+            row.set_baseline(value if exact else None)
         mode = self.tuning_mode
         log.info("Read from wheelbase (slot %s): %s",
                  self.device_values["SLOT"] or "auto"
                  if self.device_values["SLOT"] is not None else None,
                  " ".join(f"{a}={v}" for a, v in self.device_values.items()
                           if a != "SLOT" and v is not None))
-        missing = [a for a, v in self.device_values.items() if v is None]
+        missing = [f"{a} ({cause})" for a, (state, cause) in self.value_states.items()
+                   if state == UNOBSERVED]
         if missing:
             log.info("Could not read from the driver: %s", ", ".join(missing))
+        absent = [a for a, (state, _c) in self.value_states.items()
+                  if state == NOT_PROVIDED]
+        if absent:
+            log.info("Not provided by the driver: %s", ", ".join(absent))
         self._follow_slot(fresh=True)       # every value read just now
         # Known for certain again only once read and followed, in a tuning
         # menu known (or none) and no switch held by the guard (none
@@ -1349,7 +1510,10 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._slot_unsure = not (self.device_values["SLOT"] is not None
                                  and (mode.path is None or mode.advanced is not None)
                                  and not self._switch_held())
+        self._read_context = self._context_now()
         self._set_driver_status()
+        self._preset_unobserved(a for a, (state, _c) in self.value_states.items()
+                                if state == UNOBSERVED)
         self._update_preset_indicator()
 
     # -----------------------------------------------------------------------
@@ -1443,7 +1607,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             row = self.rows.get(attr_id)
             value = self.device_values.get(attr_id)
             if row is not None and value is not None and attr_id not in self.pending:
-                row.set(value)
+                self._show_observed(attr_id, value)
         log.warning("Shown to the user: not queued (%s): %s", why,
                     ", ".join(ids) or "-")
         self._set_status(_("Not written"))
@@ -1451,6 +1615,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._update_preset_indicator()
 
     def _on_setting_changed(self, row):
+        # Set by the user: no stand-in for a value read any more
+        self._shown_otherwise.discard(row.setting["id"])
         self._update_preset_indicator()
         if not self.device_path or not row.row.get_sensitive():
             return
@@ -1524,9 +1690,14 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         # What the device holds now; it may round, e.g. vibration to tens.
         # It never makes a write that failed or wasn't tried a written one.
         readback = {}
+        unobserved = []
         for attr_id in written:
-            readback[attr_id] = self.device_values[attr_id] = \
-                self._read_value(attr_id)
+            observed = self.value_states.get(attr_id, (None, None))[0]
+            readback[attr_id] = self._read_back(attr_id,
+                                                attr_id in result.written)
+            if readback[attr_id] is None and observed != UNOBSERVED:
+                unobserved.append(attr_id)
+        self._preset_unobserved(unobserved)
         ok = tuple(a for a in written if a in result.written)
         not_written = tuple(a for a in written if a not in ok)
         return Written(
@@ -1538,7 +1709,28 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             not_tried=tuple(result.not_tried),
             attempted=tuple(result.attempted))
 
-    def _flush_pending(self, preset=False, written=None):
+    def _read_back(self, attr_id, written):
+        """Read attr_id again after its write (written: the driver took it,
+        TuningWriteResult.written) and tell what is known of it now
+        (_set_value_state()); returns the value read, None if none. D1: a
+        value the driver took that can't be read back because reading
+        failed with EIO (a passing read error) stays usable, as not read
+        back, so that a later regular write can read it again; any other
+        failure (ENODEV, ENOENT, EACCES, EPERM, ...), an invalid value or a
+        value not taken (failed, refused, not tried) can't be used until
+        it is read again. Nothing is written."""
+        state, value, error = self._read_state(attr_id)
+        if state == VALUE_READY:
+            self._set_value_state(attr_id, OBSERVED, value=value)
+            return value
+        if written and state == VALUE_UNREADABLE and error == errno.EIO:
+            self._set_value_state(attr_id, UNOBSERVED, NOT_READ_BACK)
+        else:
+            self._set_value_state(attr_id, UNOBSERVED,
+                                  self._cause_of(state, error))
+        return None
+
+    def _flush_pending(self, preset=False, written=None, *, refresh_d1_status=True):
         """Write the pending changes; returns the names that failed.
         written: a list the Written of it is put into, if any was pending.
 
@@ -1572,6 +1764,13 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             return self._report_written(result, readback_notes=parts)
         if parts:
             self._set_status("; ".join(parts))
+            if refresh_d1_status and not result.unmatched and len(parts) == 1 and not unshown:
+                unread = [a for a in result.ok if result.readback.get(a) is None]
+                if unread and all(self.value_states[a] == (UNOBSERVED, NOT_READ_BACK)
+                                  for a in unread):
+                    # Hand a D1-only write notice back to the driver status
+                    # on the next regular read in the same context.
+                    self._d1_status_context = self._read_context
         return []
 
     @staticmethod
@@ -1672,17 +1871,28 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             self._pending_preset_gone()
 
     def _set_driver_status(self):
-        """Summarize the observations already available to the window."""
+        """Summarize the observations already available to the window: in
+        sync only with the slot known and every setting either read as a
+        valid value or not provided by the driver (a value not read
+        reliably, also one not read back, isn't), and every value read
+        shown on its tile as it is."""
         slot = self.device_values.get("SLOT")
         if (self._slot_unsure or slot is None or slot > self.slot_count
                 or (self.tuning_mode.advanced is False and slot not in STANDARD_SLOTS)
-                or any(self.device_values.get(a) is None for a in self.rows)):
+                or any(self.value_states.get(a, (None, None))[0]
+                       not in (OBSERVED, NOT_PROVIDED)
+                       or self.value_states[a][0] == OBSERVED
+                       and self.device_values.get(a) is None
+                       for a in self.rows)):
             self._set_status(_("Some tuning values or the slot could not be "
                                "read reliably"))
+        elif self._shown_otherwise:
+            self._set_status(_("Some values of the wheelbase can't be shown here"))
         else:
             self._set_status(_("In sync with the driver"))
 
     def _set_status(self, text):
+        self._d1_status_context = None   # a newer status replaces the write notice
         self.window_title.set_subtitle(text)
         self.status_label.set_label(text)
 
@@ -1696,9 +1906,11 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             row = self.rows.get(attr_id)
             if row is None or not row.row.get_sensitive():
                 skipped[attr_id] = ("no control" if row is None
-                                    else "not supported")
+                                    else "not read" if row.state == UNOBSERVED
+                                    else "not provided")
                 continue
             row.set(value)
+            self._shown_otherwise.discard(attr_id)  # what is asked for now
             shown[attr_id] = row.get()
             if self.device_path:
                 self._queue(attr_id, shown[attr_id])
@@ -1767,9 +1979,13 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         return outcome, []
 
     def _undo_all(self):
+        """Every tile that can be used back to its undo baseline, as
+        _apply_values() does (written through the guard as any value);
+        tiles that can't be used, or without a baseline, are left out."""
         self._cancel_pending()
         changed = {a: r.baseline for a, r in self.rows.items()
-                   if r.baseline is not None and r.get() != r.baseline}
+                   if r.baseline is not None and r.row.get_sensitive()
+                   and r.get() != r.baseline}
         if changed:
             self._apply_values(changed, _("Undo All"))
 
@@ -1897,20 +2113,76 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             return GLib.SOURCE_CONTINUE
         if self.pending:            # don't overwrite changes waiting for Apply
             return GLib.SOURCE_CONTINUE
-        changed = False
+        self._follow_values(slot)
+        return GLib.SOURCE_CONTINUE
+
+    def _follow_values(self, slot):
+        """Read every setting again (no Apply waiting, no live write) with
+        slot the slot read just now, the same as read before or None: a
+        value changed on the wheelbase moves its tile; what is known of a
+        value follows what is read, one by one. A value read before that
+        can't be read reliably any more (also while the slot isn't ready,
+        E4) can't be used until read again, a value written and not read
+        back (D1) only stays usable after a read error EIO in an unchanged
+        state (_still_bound()). A value read again as valid (also one not
+        provided before) is followed only in an unchanged state, else not
+        until the next full read (fail closed). Never NOT_PROVIDED, no
+        baseline set or brought back, nothing written."""
+        bound = (slot is not None and slot == self.device_values.get("SLOT")
+                 and self._still_bound())
+        changed, moved, lost = False, False, []
+        shown_otherwise = set(self._shown_otherwise)
         for attr_id, row in self.rows.items():
-            value = self._read_value(attr_id)
-            if value is None or value == self.device_values.get(attr_id):
+            state, value, error = self._read_state(attr_id)
+            old, cause = self.value_states.get(attr_id, (None, None))
+            kept = old == UNOBSERVED and cause == NOT_READ_BACK     # D1
+            if old is None:
+                continue                # never read: left to a full read
+            if slot is None:
+                if old == OBSERVED or kept:
+                    new = (UNOBSERVED, DRIVER_NOT_READY, None)
+                else:
+                    continue
+            elif state == VALUE_READY:
+                if old == OBSERVED:
+                    if value == self.device_values.get(attr_id):
+                        continue
+                    log.info("Changed on the wheelbase: %s %s -> %s", attr_id,
+                             self.device_values.get(attr_id), value)
+                elif not bound:
+                    continue            # not known to be the same state
+                else:
+                    log.info("Read from the driver again: %s %s", attr_id, value)
+                new = (OBSERVED, None, value)
+            elif old == NOT_PROVIDED and state == VALUE_MISSING:
                 continue
-            log.info("Changed on the wheelbase: %s %s -> %s", attr_id,
-                     self.device_values.get(attr_id), value)
+            elif (kept and bound and state == VALUE_UNREADABLE
+                  and error == errno.EIO):
+                continue                # D1 stays (O-1)
+            else:
+                new = (UNOBSERVED, self._cause_of(state, error), None)
+                if old == UNOBSERVED and not kept:
+                    if cause != new[1]:
+                        self._set_value_state(attr_id, *new[:2])
+                    continue            # still not read reliably
             self._slot_touched(attr_id)
-            self.device_values[attr_id] = value
-            row.set(value)
+            self._set_value_state(attr_id, new[0], new[1], new[2])
+            if new[0] == OBSERVED:
+                self._show_observed(attr_id, value)
+            else:
+                log.info("Could not read from the driver again: %s (%s)",
+                         attr_id, new[1])
+                if old == OBSERVED or kept:
+                    lost.append(attr_id)
             changed = True
+            moved = moved or (old, cause) != self.value_states[attr_id]
+        refresh_status = bound and self._d1_status_context == self._read_context
+        self._d1_status_context = None
+        if refresh_status or moved or shown_otherwise != self._shown_otherwise:
+            self._set_driver_status()
+        self._preset_unobserved(lost)
         if changed:
             self._update_preset_indicator()
-        return GLib.SOURCE_CONTINUE
 
     # -----------------------------------------------------------------------
     # Wheelbase and steering wheel
@@ -2154,7 +2426,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if not self.pending:
             return True
         done = []
-        self._flush_pending(written=done)
+        self._flush_pending(written=done, refresh_d1_status=False)
         if not done:
             return True
         result = done[0]
