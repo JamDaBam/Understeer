@@ -20,6 +20,7 @@ EMPTY = "empty"                     # the preset holds no settings at all
 NOT_KNOWN = "not known"             # only entries this version can't use
 NO_DEVICE = "no device"             # no wheelbase: nothing written
 NONE_APPLICABLE = "none applicable"  # none of its settings can be used here
+                                    # (the driver provides none of them)
 PENDING = "pending"                 # waiting for Apply, nothing written yet
 FAILED = "failed"                   # every write failed or is unconfirmed
 PARTLY = "partly"                   # not all failed, but not all as asked for
@@ -100,9 +101,15 @@ class PresetApply:
         values, {id: value}.
     ignored: ids (or keys) of entries left out when the preset was read:
         unknown settings or invalid values.
-    skipped: requested settings not used: no control for them, or the
-        connected wheelbase doesn't offer them. Without a wheelbase they
-        say nothing about it (left over from the last one) and don't count.
+    skipped: requested settings not used: no control for them, the
+        driver doesn't provide them on the connected wheelbase, or their
+        value couldn't be read from it (unobserved). Without a wheelbase
+        they say nothing about it (left over from the last one) and don't
+        count.
+    unobserved: those of skipped not used because their value couldn't
+        be read reliably from the driver: whether they are provided isn't
+        known, so the preset isn't known to be applied (classify()). Not
+        written, never limited; with a wheelbase only.
     adjusted: requested settings shown as another value than asked for,
         e.g. a steering angle cut to what the wheelbase can do,
         {id: value used}. Without a wheelbase the limits come from no
@@ -144,6 +151,7 @@ class PresetApply:
     deferred: bool = False
     assumed: Tuple[str, ...] = ()
     batch_reliable: bool = True
+    unobserved: Tuple[str, ...] = ()
 
     def __post_init__(self):
         put = object.__setattr__        # frozen: only while it is made
@@ -152,7 +160,7 @@ class PresetApply:
         put(self, "queued", _values("queued", self.queued))
         put(self, "readback", _values("readback", self.readback, none=True))
         for name in ("ignored", "skipped", "unchanged", "written", "failed",
-                     "assumed"):
+                     "assumed", "unobserved"):
             put(self, name, _ids(name, getattr(self, name)))
         put(self, "device", _flag("device", self.device))
         put(self, "deferred", _flag("deferred", self.deferred))
@@ -173,6 +181,8 @@ class PresetApply:
                                 | set(self.unchanged) | set(self.assumed)):
             raise ValueError("skipped: also adjusted, queued, unchanged or "
                              "assumed")
+        if set(self.unobserved) - set(self.skipped):
+            raise ValueError("unobserved: not among the skipped settings")
         if set(self.queued) & set(self.unchanged):
             raise ValueError("queued and unchanged at once")
         if set(self.assumed) & (set(self.queued) | set(self.unchanged)):
@@ -186,7 +196,7 @@ class PresetApply:
             raise ValueError("written and failed at once")
         if not self.device:
             if (self.queued or self.unchanged or results or self.readback
-                    or self.deferred or self.assumed
+                    or self.deferred or self.assumed or self.unobserved
                     or not self.batch_reliable):
                 raise ValueError("without a wheelbase nothing is written")
             return
@@ -220,10 +230,14 @@ class PresetApply:
         ignored when read, or, with a wheelbase, skipped or adjusted.
         Without one only ignored counts: skipped and adjusted then come
         from controls left as the last wheelbase had them, and say
-        nothing about whether the preset suits any wheelbase."""
+        nothing about whether the preset suits any wheelbase. Skipped as
+        unobserved doesn't count: those aren't known to be left out for
+        good, they make the preset UNCONFIRMED instead (classify())."""
         if not self.device:
             return bool(self.ignored)
-        return bool(self.ignored or self.skipped or self.adjusted)
+        unobserved = set(self.unobserved)
+        return bool(self.ignored or self.adjusted
+                    or any(a not in unobserved for a in self.skipped))
 
     def status(self, attr_id):
         """What became of an applicable setting, with a wheelbase: one of
@@ -271,7 +285,10 @@ def classify(result):
     EMPTY: no settings at all; NOT_KNOWN: entries, but none this version
     can use. Neither depends on the wheelbase.
     NO_DEVICE: settings, but no wheelbase.
-    NONE_APPLICABLE: none of the settings can be used on this wheelbase.
+    UNCONFIRMED: none of the settings can be used on this wheelbase, and
+    the value of at least one of them couldn't be read (unobserved).
+    NONE_APPLICABLE: none of the settings can be used on this wheelbase,
+    the driver provides none of them.
     PENDING: they wait for Apply.
     FAILED: the write of every applicable setting failed or is unconfirmed.
     PARTLY: not every write failed, but some failed or were read back as
@@ -282,13 +299,14 @@ def classify(result):
     ones, PARTLY, with none confirmed in the second case.
     UNCONFIRMED: none failed or differs, but some could not be read back
     (UNREAD), some were taken to be there already without that being
-    known (UNVERIFIED), or the write results of the batch couldn't be
-    matched for certain (not batch_reliable): then also if every setting
-    was read back as written or found there already, and also if the
-    batch held settings of no preset only.
+    known (UNVERIFIED), some were left out as unobserved (their value
+    couldn't be read, so they weren't written), or the write results of
+    the batch couldn't be matched for certain (not batch_reliable): then
+    also if every setting was read back as written or found there
+    already, and also if the batch held settings of no preset only.
     APPLIED: every applicable setting was read back as written or the
-    wheelbase had it already, in a reliable batch. Never with
-    batch_reliable False.
+    wheelbase had it already, in a reliable batch, and none was left out
+    as unobserved. Never with batch_reliable False.
 
     limited is told along with every outcome, so that a failure doesn't
     hide that the preset was also adjusted, and the other way round.
@@ -302,7 +320,8 @@ def classify(result):
         return Classification(NO_DEVICE, limited)
     applicable = result.applicable
     if not applicable:
-        return Classification(NONE_APPLICABLE, limited)
+        return Classification(UNCONFIRMED if result.unobserved
+                              else NONE_APPLICABLE, limited)
     if result.deferred:
         return Classification(PENDING, limited)
     states = [result.status(a) for a in applicable]
@@ -311,6 +330,7 @@ def classify(result):
         return Classification(FAILED if everything else PARTLY, limited)
     if MISMATCH in states:
         return Classification(PARTLY, limited)
-    if UNREAD in states or UNVERIFIED in states or not result.batch_reliable:
+    if (UNREAD in states or UNVERIFIED in states or result.unobserved
+            or not result.batch_reliable):
         return Classification(UNCONFIRMED, limited)
     return Classification(APPLIED, limited)

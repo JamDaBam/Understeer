@@ -148,6 +148,46 @@ SLOTS = 5       # slots the driver can switch to
 MAX_SLOT = 15   # the device reports the slot in 4 bits; Auto is reported as 0
 
 
+# What hid-fanatecff takes for each setting, in the units its files show
+# (FTEC_TUNING_ATTRS of its hid-ftec.h, 0.3.0): {id: (lowest, highest)}.
+# The driver checks this only when a value is written; what it shows is
+# its copy as the wheelbase reported it, unchecked, so a value read is
+# looked at against it (plausible()). Apart from lo/hi above, which are
+# what the tiles offer. The highest steering angle depends on the
+# wheelbase (its max_range): None here, see plausible().
+DRIVER_LIMITS = {
+    "SEN": (90, None), "FF": (0, 100), "SHO": (0, 100), "BLI": (0, 101),
+    "FFS": (0, 1), "DRI": (-5, 3), "FOR": (0, 120), "SPR": (0, 120),
+    "DPR": (0, 120), "NDP": (0, 100), "NFR": (0, 100), "brF": (0, 100),
+    "FEI": (0, 100), "ACP": (1, 4), "INT": (0, 20), "NIN": (0, 100),
+    "FUL": (0, 100),
+}
+
+
+def plausible(attr_id, value, angle_max, angle_auto):
+    """Whether value, read from the driver as it shows it (before Auto of
+    the steering angle becomes 0 in the app), is one the driver takes for
+    attr_id (DRIVER_LIMITS). The steering angle goes up to what the
+    wheelbase has: angle_auto, the value it shows for Auto, or angle_max
+    on one without Auto (device.steering_range()); angle_auto itself is
+    Auto. Not checked: steps (multiples of 10), which differ between
+    drivers. Anything else, also an unknown id, is not plausible: nothing
+    is taken for valid by cutting or a default."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return False
+    limits = DRIVER_LIMITS.get(attr_id)
+    if limits is None:
+        return False
+    lowest, highest = limits
+    if attr_id == "SEN":
+        if angle_auto is not None and value == angle_auto:
+            return True
+        highest = angle_auto if angle_auto is not None else angle_max
+        if isinstance(highest, bool) or not isinstance(highest, int):
+            return False
+    return lowest <= value <= highest
+
+
 def fit_step(setting, value):
     """value as the wheelbase keeps it: in the steps of the setting,
     rounded down as hid-fanatecff does, e.g. 2356° as 2350°."""

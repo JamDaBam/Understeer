@@ -1420,6 +1420,201 @@ def test_read_slot_strict_error_after_a_part(tmp_path, monkeypatch, parts):
     assert len(opened) == 1 and opened == closed
 
 
+# --- D2a: read_value_strict(), a tuning value read strictly ---------------------
+
+READY, MISSING = device.VALUE_READY, device.VALUE_MISSING
+UNREADABLE, INVALID = device.VALUE_UNREADABLE, device.VALUE_INVALID
+
+
+@pytest.mark.parametrize("data, expected", [
+    (b"70\n", (READY, 70, None)), (b"-5\n", (READY, -5, None)),
+    (b"0\n", (READY, 0, None)), (b" \t42\r\n", (READY, 42, None)),
+    (b"35\n", (READY, 35, None)),           # no multiple of 10: still a value
+    (b"2530\n", (READY, 2530, None)), (b"1270", (READY, 1270, None)),
+    (b" " * 63 + b"1", (READY, 1, None)),
+    (b"", (INVALID, None, None)), (b"\n", (INVALID, None, None)),
+    (b"auto\n", (INVALID, None, None)), (b"abc\n", (INVALID, None, None)),
+    (b"7.5\n", (INVALID, None, None)), (b"+3\n", (INVALID, None, None)),
+    (b"1_0\n", (INVALID, None, None)), (b"--1\n", (INVALID, None, None)),
+    (b"- 1\n", (INVALID, None, None)), (b"1 2\n", (INVALID, None, None)),
+    (b"3\x0b", (INVALID, None, None)), (b"\x0c3", (INVALID, None, None)),
+    (b"4\x00", (INVALID, None, None)), (b"\xff\n", (INVALID, None, None)),
+    (b"\xc2\xb3", (INVALID, None, None)), (b"\xd9\xa3\n", (INVALID, None, None)),
+    (b"1" * 65, (INVALID, None, None)), (b"unreadable\n", (INVALID, None, None)),
+])
+def test_read_value_strict(tmp_path, data, expected):
+    """A whole number as the driver writes it is a value, whatever its
+    steps; anything else is invalid, never a value cut or guessed."""
+    path = tmp_path / "FF"
+    path.write_bytes(data)
+    assert device.read_value_strict(str(path)) == expected
+    assert path.read_bytes() == data            # only read
+
+
+def test_read_value_strict_missing(tmp_path):
+    """No file: missing, with ENOENT, told apart from every other error."""
+    assert device.read_value_strict(str(tmp_path / "DRI")) == (
+        MISSING, None, errno.ENOENT)
+
+
+def test_read_value_strict_not_a_plain_file(tmp_path):
+    (tmp_path / "FF").mkdir()
+    assert device.read_value_strict(str(tmp_path / "FF")) == (INVALID, None, None)
+
+
+def test_read_value_strict_does_not_follow_a_link(tmp_path):
+    """A link is not followed: unreadable (ELOOP), never missing or the
+    value of what it points to; the file it points to stays as it is."""
+    (tmp_path / "real").write_text("70\n")
+    (tmp_path / "FF").symlink_to(tmp_path / "real")
+    assert device.read_value_strict(str(tmp_path / "FF")) == (
+        UNREADABLE, None, errno.ELOOP)
+    assert (tmp_path / "real").read_text() == "70\n"
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM, errno.EIO,
+                                  errno.ENODEV, errno.ENXIO])
+def test_read_value_strict_open_fails(tmp_path, monkeypatch, code):
+    """An open that fails: unreadable with its errno, so that callers can
+    tell a passing read error (EIO) from the others; injected, so that it
+    doesn't depend on who runs the test (root may read anything)."""
+    path = tmp_path / "FF"
+    path.write_text("70\n")
+    real_open = os.open
+
+    def refuse(p, flags, *args, **kwargs):
+        if os.fsdecode(os.fspath(p)) == str(path):
+            raise OSError(code, os.strerror(code))
+        return real_open(p, flags, *args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", refuse)
+        assert device.read_value_strict(str(path)) == (UNREADABLE, None, code)
+    assert path.read_text() == "70\n"
+
+
+@pytest.mark.parametrize("path", ["FF\x00", 7.5, None, b"F\x00F"])
+def test_read_value_strict_no_path(path):
+    """What can't be a path is unreadable, nothing told about why."""
+    assert device.read_value_strict(path) == (UNREADABLE, None, None)
+
+
+@pytest.mark.parametrize("parts, code", [
+    ([OSError(errno.EIO, "Input/output error")], errno.EIO),
+    ([b"7", OSError(errno.EIO, "Input/output error")], errno.EIO),
+    ([OSError(errno.ENODEV, "No such device")], errno.ENODEV),
+    ([b"70", OSError(errno.ENODEV, "No such device")], errno.ENODEV),
+])
+def test_read_value_strict_read_error(tmp_path, monkeypatch, parts, code):
+    """A read that fails, also after a part was read: unreadable with its
+    errno (EIO and ENODEV told apart), nothing of the part counts, the
+    file is closed once."""
+    path = tmp_path / "FF"
+    path.write_bytes(b"")
+    with monkeypatch.context() as m:
+        opened, closed = _fd_spies(m)
+        _asked, left = _fake_reads(m, parts)
+        assert device.read_value_strict(str(path)) == (UNREADABLE, None, code)
+    assert left == []
+    assert len(opened) == 1 and opened == closed
+
+
+@pytest.mark.parametrize("parts, expected", [
+    ([b"7", b"0", b"\n", b""], (READY, 70, None)),
+    ([b"-", b"5", b""], (READY, -5, None)),
+    ([b"1", b"x", b""], (INVALID, None, None)),     # "1" alone is a value
+    ([b" " * 32, b" " * 31, b"4", b""], (READY, 4, None)),  # 64 in all
+])
+def test_read_value_strict_reads_to_the_end(tmp_path, monkeypatch, parts, expected):
+    """A short read is no end: read on until the end of the file, asking
+    each time only for what is left of _SLOT_LIMIT + 1 bytes."""
+    path = tmp_path / "FF"
+    path.write_bytes(b"")
+    with monkeypatch.context() as m:
+        opened, closed = _fd_spies(m)
+        asked, left = _fake_reads(m, parts)
+        assert device.read_value_strict(str(path)) == expected
+    assert left == []
+    assert asked == [device._SLOT_LIMIT + 1 - sum(len(p) for p in parts[:i])
+                     for i in range(len(parts))]
+    assert len(opened) == 1 and opened == closed
+
+
+@pytest.mark.parametrize("parts", [[b"1" * 64, b"1"], [b" " * 40, b"2" * 25]])
+def test_read_value_strict_over_the_limit_in_parts(tmp_path, monkeypatch, parts):
+    path = tmp_path / "FF"
+    path.write_bytes(b"")
+    with monkeypatch.context() as m:
+        opened, closed = _fd_spies(m)
+        _asked, left = _fake_reads(m, parts)
+        assert device.read_value_strict(str(path)) == (INVALID, None, None)
+    assert left == []
+    assert len(opened) == 1 and opened == closed
+
+
+def test_read_value_strict_open_flags(tmp_path, monkeypatch, no_center_opened):
+    """Opened as SLOT is: read-only, O_NOFOLLOW, O_NONBLOCK, O_NOCTTY."""
+    path = tmp_path / "FF"
+    path.write_bytes(b"70\n")
+    seen = []
+    with monkeypatch.context() as m:
+        _slot_open_spy(m, path, seen)
+        assert device.read_value_strict(str(path)) == (READY, 70, None)
+    assert len(seen) == 1
+    assert path.read_bytes() == b"70\n"
+
+
+def test_read_value_strict_fifo(tmp_path, monkeypatch, no_center_opened):
+    """A FIFO there: opened without waiting, never read, invalid."""
+    fifo = tmp_path / "FF"
+    os.mkfifo(fifo)
+    seen, reads = [], []
+    real_read = os.read
+
+    def read(fd, n):
+        reads.append(fd)
+        return real_read(fd, n)
+    with monkeypatch.context() as m:
+        _slot_open_spy(m, fifo, seen)
+        m.setattr(os, "read", read)
+        assert device.read_value_strict(str(fifo)) == (INVALID, None, None)
+    assert len(seen) == 1 and reads == []
+    assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+
+
+def test_read_value_strict_reads_only(tmp_path, monkeypatch):
+    """Nothing but reading: no open for writing, no write, no unlink."""
+    path = tmp_path / "SHO"
+    path.write_bytes(b"40\n")
+    real_open = os.open
+    flags_seen = []
+
+    def spy(p, flags, *args, **kwargs):
+        flags_seen.append(flags)
+        return real_open(p, flags, *args, **kwargs)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("not for reading")
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", spy)
+        for name in ("write", "unlink", "remove", "truncate", "rename", "replace"):
+            m.setattr(os, name, refuse)
+        assert device.read_value_strict(str(path)) == (READY, 40, None)
+    assert flags_seen and all(f & (os.O_WRONLY | os.O_RDWR | os.O_CREAT
+                                   | os.O_TRUNC | os.O_APPEND) == 0
+                              for f in flags_seen)
+    assert path.read_bytes() == b"40\n"
+
+
+def test_read_int_is_unchanged(tmp_path):
+    """read_int() stays as it was for its other callers: it still takes
+    what int() takes and gives None for anything else."""
+    path = tmp_path / "FF"
+    for data, expected in ((b"70\n", 70), (b"+3\n", 3), (b"abc", None)):
+        path.write_bytes(data)
+        assert device.read_int(str(path)) == expected
+    assert device.read_int(str(tmp_path / "gone")) is None
+
+
 def test_read_slot_is_unchanged(tmp_path):
     """read_slot() still shows the slot as before: 0 for auto, numbers as
     they are."""

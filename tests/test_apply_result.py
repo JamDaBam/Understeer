@@ -371,6 +371,7 @@ ID_CONTAINERS = {
     "unchanged": dict(requested=TWO, unchanged="AB"),
     "written": dict(requested=TWO, queued=TWO, written="AB", readback=TWO),
     "failed": dict(requested=TWO, queued=TWO, failed="AB"),
+    "unobserved": dict(requested=TWO, skipped=["A", "B"], unobserved="AB"),
 }
 
 
@@ -852,3 +853,132 @@ def test_unreliable_batch_is_never_applied(make):
     assert result.confirmed == ()
     assert classify(result).limited == classify(reliable).limited
     assert same_facts(result, reliable)
+
+
+# --- E1 (D2a): settings left out as their value couldn't be read -------------------
+
+def test_unobserved_alone():
+    """None of it used, as none of its values could be read: not known to
+    be applied, and no limit (not known to be left out for good)."""
+    result = PresetApply(requested=VALUES, skipped=list(VALUES),
+                         unobserved=list(VALUES))
+    assert classify(result) == Classification(r.UNCONFIRMED, False)
+    assert result.unobserved == ("FF", "SHO", "SEN")
+    assert result.applicable == () and result.written == ()
+
+
+def test_unobserved_and_not_provided_none_applicable():
+    """Some not provided (1), some not read (2), none used: UNCONFIRMED,
+    limited by the one not provided."""
+    result = PresetApply(requested=VALUES, skipped=list(VALUES),
+                         unobserved=["FF"])
+    assert classify(result) == Classification(r.UNCONFIRMED, True)
+
+
+def test_not_provided_only_stays_none_applicable():
+    result = PresetApply(requested=VALUES, skipped=list(VALUES))
+    assert classify(result) == Classification(r.NONE_APPLICABLE, True)
+
+
+def test_unobserved_and_the_rest_confirmed():
+    """Everything written read back as written, one left out as not read:
+    never APPLIED, not limited, the rest still confirmed."""
+    result = flushed(skipped=["SHO"], unobserved=["SHO"])
+    assert classify(result) == Classification(r.UNCONFIRMED, False)
+    assert result.confirmed == ("FF", "SEN")
+    assert result.applicable == ("FF", "SEN")
+
+
+def test_unobserved_and_not_provided_and_the_rest_confirmed():
+    result = flushed(skipped=["SHO", "SEN"], unobserved=["SHO"])
+    assert classify(result) == Classification(r.UNCONFIRMED, True)
+
+
+def test_unobserved_and_all_unchanged():
+    result = PresetApply(requested=VALUES, skipped=["FF"], unobserved=["FF"],
+                         unchanged=["SHO", "SEN"])
+    assert classify(result) == Classification(r.UNCONFIRMED, False)
+
+
+@pytest.mark.parametrize("make, expected", [
+    (lambda: flushed(failed=["FF", "SEN"], skipped=["SHO"], unobserved=["SHO"]),
+     r.FAILED),
+    (lambda: flushed(failed=["FF"], skipped=["SHO"], unobserved=["SHO"]),
+     r.PARTLY),
+    (lambda: flushed(readback={"FF": 60}, skipped=["SHO"], unobserved=["SHO"]),
+     r.PARTLY),
+    (lambda: PresetApply(requested=VALUES, queued={"FF": 70, "SEN": 900},
+                         deferred=True, skipped=["SHO"], unobserved=["SHO"]),
+     r.PENDING),
+], ids=["failed", "partly-failed", "partly-mismatch", "pending"])
+def test_unobserved_keeps_the_outcomes_before_it(make, expected):
+    """FAILED and PARTLY count before it; PENDING stays PENDING."""
+    result = make()
+    assert classify(result) == Classification(expected, False)
+
+
+def test_unobserved_with_an_unreliable_batch():
+    result = dataclasses.replace(flushed(skipped=["SHO"], unobserved=["SHO"]),
+                                 batch_reliable=False)
+    assert classify(result) == Classification(r.UNCONFIRMED, False)
+    assert result.confirmed == ()
+
+
+def test_limited_without_unobserved_as_before():
+    """Without unobserved every skipped setting is a limit, as before."""
+    for result in (flushed(skipped=["SHO"]),
+                   PresetApply(requested=VALUES, skipped=list(VALUES))):
+        explicit = dataclasses.replace(result, unobserved=())
+        assert classify(explicit) == classify(result)
+        assert classify(result).limited is True
+
+
+def test_new_unobserved_left_out_gives_the_results_of_before():
+    """unobserved=() is the fact of before: every outcome stays."""
+    results = [PresetApply(), PresetApply(ignored=["X"]),
+               PresetApply(requested=VALUES, device=False),
+               PresetApply(requested=VALUES, skipped=list(VALUES)),
+               PresetApply(requested=VALUES, queued=VALUES, deferred=True),
+               flushed(failed=list(VALUES)), flushed(failed=["FF"]),
+               flushed(readback={"FF": None}), flushed(readback={"FF": 60}),
+               flushed(skipped=["SHO"]), flushed()]
+    for result in results:
+        assert result.unobserved == ()
+        assert classify(dataclasses.replace(result, unobserved=())) == classify(result)
+
+
+@pytest.mark.parametrize("facts", [
+    dict(requested=VALUES, unobserved=["FF"]),
+    dict(requested=VALUES, skipped=["SHO"], unobserved=["FF"]),
+    dict(requested=VALUES, unobserved=["FOR"]),
+    dict(requested=VALUES, skipped=["FF"], unobserved=["FF"], device=False),
+    dict(requested=VALUES, skipped=["FF", "SHO"], unobserved=["FF", "FF"]),
+    dict(requested=VALUES, skipped=["FF"], unobserved=["FF"],
+         unchanged=["FF", "SHO", "SEN"]),
+], ids=[
+    "unobserved-not-skipped",
+    "unobserved-another-than-skipped",
+    "unobserved-not-requested",
+    "unobserved-without-a-wheelbase",
+    "unobserved-twice",
+    "unobserved-and-unchanged",
+])
+def test_contradicting_unobserved_facts_are_refused(facts):
+    with pytest.raises(ValueError):
+        PresetApply(**facts)
+
+
+def test_unobserved_cant_be_changed():
+    ids = ["SHO"]
+    result = flushed(skipped=["SHO"], unobserved=ids)
+    ids.append("FF")
+    assert result.unobserved == ("SHO",)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.unobserved = ()
+
+
+def test_status_of_an_unobserved_setting_is_refused():
+    """Not applicable: no status, as for any setting left out."""
+    result = flushed(skipped=["SHO"], unobserved=["SHO"])
+    with pytest.raises(ValueError):
+        result.status("SHO")

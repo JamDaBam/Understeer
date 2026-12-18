@@ -5,18 +5,37 @@ from ..i18n import _
 from ..settings import format_value, slider_position
 from .layout import margins
 
+# What is known of the value of a setting on the wheelbase (set_state())
+NOT_PROVIDED = "not provided"   # (1) the driver doesn't provide it there
+UNOBSERVED = "unobserved"       # (2) it couldn't be read reliably
+OBSERVED = "observed"           # (3) read as a valid value
+# Why a value is UNOBSERVED (for the log and the tile)
+MISSING_UNCONFIRMED = "missing-unconfirmed"     # no file, not known why
+NO_PERMISSION = "no permission"
+READ_ERROR = "read error"
+INVALID_VALUE = "invalid value"
+DRIVER_NOT_READY = "driver not ready"   # its slot not reported yet (E4)
+NOT_READ_BACK = "not read back"     # written, then not read back (D1)
+
+
+def usable(state, cause=None):
+    """Whether a tile of a value in state (and cause) can be used: read
+    as a valid value, or written and not read back after it (D1)."""
+    return state == OBSERVED or (state == UNOBSERVED and cause == NOT_READ_BACK)
+
 
 class SettingTile:
     """Wraps the widgets of one setting and exposes get/set of its value.
 
-    `row` is the tile widget; its sensitivity tells whether the hardware
-    supports the setting.
+    `row` is the tile widget; its sensitivity tells whether it can be
+    used, which only set_state() decides (usable()).
     """
 
     def __init__(self, setting, on_change):
         self.setting = setting
         self.on_change = on_change
         self.baseline = None
+        self.state, self.cause = OBSERVED, None     # see set_state()
         self._silent = False
         # Auto (value 0 of a setting with "auto") is no place on the
         # slider: the slider then sits at its end and the value says Auto.
@@ -145,7 +164,7 @@ class SettingTile:
         self._update_label()
 
     def _update_id_line(self):
-        # In compact tiles only "not supported" is shown there.
+        # In compact tiles only a value that can't be used is told there.
         self.value_line.set_visible(not self.compact or not self.row.get_sensitive())
 
     def add_extra(self, widget):
@@ -208,12 +227,33 @@ class SettingTile:
         if self.baseline is not None and self.baseline != self.get():
             self.set(self.baseline, silent=False)
 
-    def set_supported(self, supported):
-        self.row.set_sensitive(supported)
-        self.id_label.set_label(
-            self.setting["id"] if supported else
-            _("Not supported by your hardware") + f"  ·  {self.setting['id']}")
+    def set_state(self, state, cause=None):
+        """What is known of the value of the setting (NOT_PROVIDED,
+        UNOBSERVED with its cause, OBSERVED): the tile can be used as
+        usable() tells and says why not; a value written and not read back
+        (D1) can be used and says so. Shows nothing else, sets no value."""
+        self.state, self.cause = state, cause
+        self.row.set_sensitive(usable(state, cause))
+        if state == OBSERVED:
+            text = None
+        elif state == NOT_PROVIDED:
+            text = _("Not provided by the driver")
+        elif cause == NOT_READ_BACK:
+            text = _("Not read back from the driver")
+        else:
+            text = _("Could not be read from the driver")
+        tip = {DRIVER_NOT_READY: _("The driver has not reported its settings "
+                                   "yet"),
+               INVALID_VALUE: _("The driver reported an invalid tuning "
+                                "value.")}.get(cause) if state == UNOBSERVED else None
+        self.id_label.set_label(self.setting["id"] if text is None
+                                else f"{text}  ·  {self.setting['id']}")
+        self.id_label.set_tooltip_text(tip)
         self._update_id_line()
+
+    def set_supported(self, supported):
+        """Kept for callers of before: OBSERVED or NOT_PROVIDED."""
+        self.set_state(OBSERVED if supported else NOT_PROVIDED)
 
     # -- internals ---------------------------------------------------------
     def _snap(self, _scale, _scroll, value):
