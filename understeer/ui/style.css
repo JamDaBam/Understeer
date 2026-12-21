@@ -92,7 +92,7 @@ flowbox > flowboxchild > .tile.diag-tile.health-warning {
   opacity: 0.55;
 }
 
-.tile:disabled .tile-value {
+.tile.unusable .tile-value {
   opacity: 0.4;
 }
 

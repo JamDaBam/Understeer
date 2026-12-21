@@ -22,10 +22,11 @@ NO_DEVICE = "no device"             # no wheelbase: nothing written
 NONE_APPLICABLE = "none applicable"  # none of its settings can be used here
                                     # (the driver provides none of them)
 PENDING = "pending"                 # waiting for Apply, nothing written yet
+CHECKING = "checking"               # accepted writes, awaiting a later read
 FAILED = "failed"                   # every write failed or is unconfirmed
 PARTLY = "partly"                   # not all failed, but not all as asked for
 UNCONFIRMED = "unconfirmed"         # written, but not all could be read back
-APPLIED = "applied"                 # all settings are as asked for
+APPLIED = "applied"                 # matching driver values in the later read
 
 # What became of one setting that could be used (status())
 UNCHANGED = "unchanged"     # the wheelbase already had it: not written
@@ -121,8 +122,10 @@ class PresetApply:
     written: queued settings whose write reported success.
     failed: queued settings whose write failed, was refused or not tried
         (device.write_tuning() names each of them).
-    readback: what was read after writing, {id: value or None}; None or a
-        missing id: nothing could be read.
+    cache_readback: the immediate readings after writing; diagnostic only.
+    readback: the later context-bound readings, {id: value or None};
+        None or a missing id: nothing could be read.
+    checking: waiting for the later read of a batch the driver accepted.
     device: a wheelbase was connected; True or False only.
     deferred: the queued settings wait for Apply, nothing was written;
         True or False only.
@@ -152,6 +155,8 @@ class PresetApply:
     assumed: Tuple[str, ...] = ()
     batch_reliable: bool = True
     unobserved: Tuple[str, ...] = ()
+    cache_readback: Mapping[str, Optional[int]] = field(default_factory=dict)
+    checking: bool = False
 
     def __post_init__(self):
         put = object.__setattr__        # frozen: only while it is made
@@ -194,6 +199,13 @@ class PresetApply:
         results = set(self.written) | set(self.failed)
         if set(self.written) & set(self.failed):
             raise ValueError("written and failed at once")
+        _flag("checking", self.checking)
+        object.__setattr__(self, "cache_readback",
+                           _values("cache_readback", self.cache_readback, none=True))
+        _inside("cache_readback", self.cache_readback, results)
+        if self.checking and (not self.written or self.failed or self.readback
+                              or self.unobserved or not self.batch_reliable):
+            raise ValueError("checking: expected accepted writes awaiting readback")
         if not self.device:
             if (self.queued or self.unchanged or results or self.readback
                     or self.deferred or self.assumed or self.unobserved
@@ -324,6 +336,8 @@ def classify(result):
                               else NONE_APPLICABLE, limited)
     if result.deferred:
         return Classification(PENDING, limited)
+    if result.checking:
+        return Classification(CHECKING, limited)
     states = [result.status(a) for a in applicable]
     if WRITE_FAILED in states:
         everything = all(s == WRITE_FAILED for s in states)

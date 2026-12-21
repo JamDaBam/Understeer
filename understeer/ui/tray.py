@@ -171,6 +171,8 @@ class Tray:
         self._token = None
         self._revision = 1
         self._preset_keys = {}  # menu id -> key, of the menu last given out
+        self._presets_enabled = True
+        self._next_item_id = self.FIRST_PRESET
         self._folder_ids = []   # submenus in it
         self._id_of = {}        # ("preset", key) or ("folder", name): id
         self._ids = []          # registration ids to undo in stop()
@@ -305,12 +307,13 @@ class Tray:
 
     # -- the menu ------------------------------------------------------------
     def _stable_id(self, what):
-        """The menu id of a preset or folder: the same while Understeer
-        runs and never given to anything else. KDE keeps an item by its id
+        """The menu id of a preset or folder, never given to anything else.
+        Preset ids expire when editing is blocked. KDE keeps an item by its id
         and changes only the properties sent, so an id that was a preset
         and then a folder stayed a choice without a submenu."""
         if what not in self._id_of:
-            self._id_of[what] = self.FIRST_PRESET + len(self._id_of)
+            self._id_of[what] = self._next_item_id
+            self._next_item_id += 1
         return self._id_of[what]
 
     @staticmethod
@@ -344,6 +347,7 @@ class Tray:
             keys[item_id] = key
             items[item_id] = {"label": self._label(name),
                               "children-display": GLib.Variant("s", ""),
+                              "enabled": GLib.Variant("b", self._presets_enabled),
                               **self._toggle(active)}
             children[parent].append(item_id)
 
@@ -385,6 +389,14 @@ class Tray:
                 GLib.Variant("(ia{sv}av)", node(k, depth - 1)) for k in kids]
             return (item_id, props, below)
         return node(parent, depth)
+
+    def set_presets_enabled(self, enabled):
+        if self._presets_enabled != enabled:
+            self._presets_enabled = enabled
+            self._preset_keys = {}
+            self._id_of = {key: value for key, value in self._id_of.items()
+                           if key[0] != "preset"}
+            self.update_menu()
 
     def _menu_property(self, _conn, _sender, _path, _iface, name):
         values = {"Version": ("u", 3), "TextDirection": ("s", "ltr"),
@@ -433,7 +445,7 @@ class Tray:
             self._open()
         elif item_id == self.QUIT:
             GLib.idle_add(lambda: self.on_quit() and False)
-        elif item_id in self._preset_keys and self.on_apply_preset:
+        elif self._presets_enabled and item_id in self._preset_keys and self.on_apply_preset:
             key = self._preset_keys[item_id]
             if self.on_bind_preset is None:
                 GLib.idle_add(lambda: self.on_apply_preset(key) and False)

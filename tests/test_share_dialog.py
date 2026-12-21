@@ -101,7 +101,7 @@ def test_texts_in_german():
                                              ("SEN", 905, 900))) == \
         ("Lenkwinkel ist 905°, die Wheelbase übernimmt aber 900°. Speichere "
          "das Preset zuerst mit 900°.")
-    assert i18n._("Share with Community") == "In Community teilen"
+    assert i18n._("Share with Community") == "Mit der Community teilen"
     assert i18n._("Continue on GitHub") == "Auf GitHub fortfahren"
 
 
@@ -157,7 +157,7 @@ def test_github_labels(field, label):
 
 
 def test_github_messages_in_both_languages():
-    texts = {"Continue on GitHub…": "Auf GitHub fortfahren…",
+    texts = {"Continue on GitHub…": "Auf GitHub fortfahren …",
              "GitHub opened. Review the information and submit the issue "
              "there.": "GitHub wurde geöffnet. Prüfe dort die Angaben und "
                        "reiche den Beitrag selbst ein.",

@@ -943,7 +943,7 @@ class GamesPage:
                      _("No covers found") if found_n == 0 else
                      _("Found {found} of {n} covers").format(found=found_n, n=total)]
         if search["skipped"]:
-            parts.append(_("Games not on Steam need a SteamGridDB API key."))
+            parts.append(_("Cover search for non-Steam games needs a SteamGridDB API key."))
         if missed and cover_search.saved_key():
             # Names that didn't match exactly: let the user pick them
             parts.append(_("Choose the others on SteamGridDB?") if found_n

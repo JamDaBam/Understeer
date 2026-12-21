@@ -304,15 +304,37 @@ def read_int(path):
 
 
 STANDARD_SLOTS = (0, 1)     # Auto and Custom (A SET, C SET on a CSL DD)
+AUTO = 0                    # the number of the slot Auto
+
+# The models (model_id(), e.g. "0EB7:0020") of which the app may offer Auto
+# in the Advanced menu as a slot to switch to. None for now: the only
+# identification there is, the USB product id, is shared (0EB7:0020 is a
+# CSL DD, a DD Pro and a ClubSport DD; hid-fanatecff can't tell them apart
+# either, see FUL in hid-ftecff-tuning.c), and no firmware is shown to take
+# SLOT=auto in Advanced mode. An Advanced menu already on Auto is no part of
+# this: it is read and shown as it is (observable_slots()).
+ADVANCED_AUTO_MODELS = frozenset()
 
 
-def slots_in_menu(advanced, count):
-    """The slots the tuning menu offers: in Standard mode (advanced False)
-    Auto and Custom, which the driver reports as auto and 1; otherwise
-    slots 1 to count. 0 stands for Auto."""
+def advanced_auto_offered(hid_folder):
+    """Whether Auto may be offered as a slot to switch to in the Advanced
+    menu of the wheelbase whose HID folder is hid_folder (the fourth item
+    of tuning_identity()): only a model of ADVANCED_AUTO_MODELS, told from
+    the name of that folder. A folder that is none, or that doesn't name a
+    model (model_id() gives its name back unchanged), offers nothing."""
+    if not isinstance(hid_folder, str) or not hid_folder:
+        return False
+    return model_id(hid_folder) in ADVANCED_AUTO_MODELS
+
+
+def slots_in_menu(advanced, count, auto=False):
+    """The slots the tuning menu offers to switch to, Auto (0) first: in
+    Standard mode (advanced False) Auto and Custom, which the driver
+    reports as auto and 1; in Advanced mode slots 1 to count, and Auto
+    before them if auto (advanced_auto_offered())."""
     if advanced is False:
         return list(STANDARD_SLOTS)
-    return list(range(1, count + 1))
+    return ([AUTO] if auto else []) + list(range(1, count + 1))
 
 
 def read_slot(path):
@@ -498,7 +520,7 @@ def parse_mode(text):
 def read_mode_strict(path):
     """parse_mode() of the advanced_mode file path, read as
     read_slot_strict() reads SLOT; (SLOT_NOT_READY, None) if it can't be
-    read. read_advanced_mode() stays as it is for TuningMode."""
+    read."""
     state, text = _read_text_strict(path)
     return parse_mode(text) if state == SLOT_READY else (state, None)
 
@@ -661,7 +683,8 @@ REFUSED_IDENTITY = "another tuning folder"
 REFUSED_INTERFACE = "not the tuning interface of hid-fanatecff 0.3.0"
 REFUSED_SLOT = "not the slot expected"
 REFUSED_MODE = "not the tuning menu expected"
-REFUSED_NOT_PERMITTED = "a slot the tuning menu doesn't offer"
+REFUSED_NOT_PERMITTED = "a slot the tuning menu doesn't have"
+REFUSED_AUTO_READ_ONLY = "the values of Auto are read only"
 REFUSED_OPERATION = "no such operation"
 REFUSED_ATTRIBUTE = "not an attribute of this operation"
 REFUSED_VALUE = "not a value of this operation"
@@ -681,14 +704,29 @@ _WRITE_FLAGS = (os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
 _FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
-def permitted_slots(advanced, count):
-    """The slots a write may switch to and be made in: in Standard mode
-    (advanced False) Auto (0) and slot 1, in Advanced mode slots 1 to
-    count, at most MAX_SLOTS; none if the mode or count isn't known."""
+def observable_slots(advanced, count):
+    """The slots the wheelbase may be on and be read as a valid state: in
+    Standard mode (advanced False) Auto (0) and slot 1, in Advanced mode
+    Auto and slots 1 to count, at most MAX_SLOTS; none if the mode or count
+    isn't known. Says nothing about what may be written: Auto is a valid
+    state whose values are read only (REFUSED_AUTO_READ_ONLY), and not
+    every model takes a switch to Auto in Advanced mode (selectable_slots())."""
     if advanced is False:
-        return (0, 1)
+        return STANDARD_SLOTS
     if advanced is True and type(count) is int:
-        return tuple(range(1, min(count, MAX_SLOTS) + 1))
+        return (AUTO, *range(1, min(count, MAX_SLOTS) + 1))
+    return ()
+
+
+def selectable_slots(advanced, count, auto=False):
+    """The slots a write may switch to: in Standard mode Auto and slot 1,
+    in Advanced mode slots 1 to count, at most MAX_SLOTS, and Auto if auto
+    (advanced_auto_offered(): only for a model shown to take it); none if
+    the mode or count isn't known."""
+    if advanced is False:
+        return STANDARD_SLOTS
+    if advanced is True and type(count) is int:
+        return (*((AUTO,) if auto else ()), *range(1, min(count, MAX_SLOTS) + 1))
     return ()
 
 
@@ -734,7 +772,7 @@ def _content(obj, names):
 
 
 _EXPECTATION_FIELDS = ("folder", "generation", "identity", "switches", "slot",
-                       "advanced", "count", "observed")
+                       "advanced", "count", "observed", "auto")
 # The expectation is compared by identity (eq=False), the rest by value
 _PERMIT_FIELDS = ("expectation", "op", "attrs", "target")
 
@@ -805,19 +843,19 @@ class TuningGuard:
 
     @property
     def busy(self):
-        """A switch under way or not let go: nothing may be written."""
+        """A switch under way or not let go. Ordinary writes are blocked."""
         return self._change is not None
 
     @property
     def change(self):
         return self._change
 
-    def release(self, change, folder=None):
+    def release(self, change, folder=None, *, sample=None):
         """Let the switch held go once it has ended (also confirmed) and a
         new state of the wheelbase is read: None if let go, else why not;
         it stays held then. Read here, now: the folder of the switch (its
         identity and generation, the tuning interface), its slot and
-        tuning menu (ready, a slot the menu offers). For the same identity
+        tuning menu (ready, a slot the menu has, Auto too). For the same identity
         the generation must be the one the switch started in (gone and
         back with the same identity proves nothing) and slot or menu must
         differ from those the switch started from: read unchanged they are
@@ -852,7 +890,18 @@ class TuningGuard:
             return REFUSED_CHANGE
         if not change.done:
             return REFUSED_BUSY
-        reason = self._new_state(change.permit.expectation, folder)
+        old = change.permit.expectation
+        if sample is not None:
+            real, identity, slot, advanced = sample
+            if real != old.folder and not _gone(old.folder):
+                return REFUSED_FOLDER
+            if slot not in observable_slots(advanced, old.count):
+                return REFUSED_NOT_PERMITTED
+            if identity == old.identity and (slot, advanced) == (old.slot, old.advanced):
+                return REFUSED_UNCHANGED
+        reason = self._new_state(old, folder)
+        if reason is None and sample is not None and sample_tuning(folder) != sample:
+            reason = REFUSED_GENERATION
         if reason is None:
             self._change = None
         return reason
@@ -929,6 +978,10 @@ class TuningGuard:
         self._see((real, identity, slot, advanced))
         return self.observed
 
+    def record_sample(self, folder, sample):
+        """Record a checked sample, including a failed coherent observation."""
+        self._see(sample or (_real_folder(folder), tuning_identity(folder), None, None))
+
     def _see(self, state):
         """state (folder, identity, slot, advanced; None where not known)
         seen now: observed goes up if it differs from the one seen last;
@@ -995,6 +1048,14 @@ class TuningGuard:
         self._locks[lock.identity] = _ValuesLock(
             lock.identity, lock.generation, _baseline(expected))
 
+    def values_locked(self, identity, slot, advanced):
+        """Whether a failed value write holds value writes back for the
+        wheelbase of identity on slot and advanced, to tell it: as
+        _values_lock() would say, but looks only and lifts nothing."""
+        lock = self._locks.get(identity)
+        return lock is not None and (lock.baseline is None
+                                     or (slot, advanced) == lock.baseline)
+
     def _values_lock(self, identity, slot, advanced):
         """REFUSED_LOCKED while a failed value write may linger in the
         driver's copy for the wheelbase of identity, else None. slot and
@@ -1041,9 +1102,11 @@ class TuningExpectation:
     made it (expect_tuning()): its folder (resolved), generation and
     identity, the switches written until then (TuningGuard.switches), the
     slot (0 Auto) and tuning menu (advanced) then, the slots of the
-    Advanced menu (count) and the changes of state seen until then
-    (TuningGuard.observed). Counts only with the guard that gave it, as it
-    was given; equal only to itself."""
+    Advanced menu (count), the changes of state seen until then
+    (TuningGuard.observed) and whether the wheelbase's model may be
+    switched to Auto in the Advanced menu (auto, advanced_auto_offered()).
+    Counts only with the guard that gave it, as it was given; equal only to
+    itself."""
     folder: str
     generation: int
     identity: tuple
@@ -1052,6 +1115,7 @@ class TuningExpectation:
     advanced: bool
     count: int
     observed: int = 0
+    auto: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -1094,23 +1158,51 @@ class TuningWriteResult:
 def _read_state(folder, count):
     """(reason, slot, advanced) of the tuning folder now: reason None if
     its slot and tuning menu can be read and the slot is one the menu
-    offers."""
+    has (Auto too)."""
     state, slot = read_slot_strict(os.path.join(folder, "SLOT"), MAX_SLOTS)
     if state != SLOT_READY:
         return REFUSED_SLOT, None, None
     state, advanced = read_mode_strict(os.path.join(folder, "advanced_mode"))
     if state != SLOT_READY:
         return REFUSED_MODE, slot, None
-    if slot not in permitted_slots(advanced, count):
+    if slot not in observable_slots(advanced, count):
         return REFUSED_NOT_PERMITTED, slot, advanced
     return None, slot, advanced
+
+
+def sample_tuning(folder, *, mode_optional=False):
+    """Return a consistent (resolved folder, identity, slot, mode) sample.
+
+    The driver exposes separate files. Repeated readings narrow the
+    observation window, but cannot provide an atomic firmware snapshot.
+    """
+    real = _real_folder(folder)
+    identity = tuning_identity(real)
+    if identity is None:
+        return None
+
+    def read():
+        slot_state, slot = read_slot_strict(os.path.join(real, "SLOT"), MAX_SLOTS)
+        mode_path = os.path.join(real, "advanced_mode")
+        mode_state, advanced = read_mode_strict(mode_path)
+        if slot_state == SLOT_READY and (mode_state == SLOT_READY
+                                         or mode_optional and _gone(mode_path)):
+            return slot, advanced
+        return None
+
+    current = read()
+    if current is None or read() != current or tuning_identity(folder) != identity:
+        return None
+    return real, identity, *current
 
 
 def expect_tuning(guard, folder, count):
     """(TuningExpectation, None) for the wheelbase at folder as it is now,
     or (None, reason) if nothing may be written to it: a switch not
     settled, another interface, a slot or tuning menu that can't be read,
-    a slot the menu doesn't offer. To be called when the user acts (moves
+    a slot the menu doesn't have. Auto is a state like any other: it is
+    switched from as any other, only its values are never written
+    (REFUSED_AUTO_READ_ONLY, _verify()). To be called when the user acts (moves
     a slider, chooses a slot, opens a dialog), never right before the
     write: that would make a stale action fit what is there now. The
     state read is seen by the guard (TuningGuard.observe()): another one
@@ -1132,15 +1224,19 @@ def expect_tuning(guard, folder, count):
         return None, reason
     guard._see((real, identity, slot, advanced))
     expected = TuningExpectation(real, generation, identity, guard.switches,
-                                 slot, advanced, count, guard.observed)
+                                 slot, advanced, count, guard.observed,
+                                 advanced_auto_offered(identity[3]))
     guard._register_expectation(expected)
     return expected, None
 
 
 def _verify(guard, expected, op):
     """None if the wheelbase is still as expected, read now, and op may be
-    written to it; else why not. Values not while a failed value write
-    may linger in the driver (TuningGuard._values_lock()). Nor once the
+    written to it; else why not. Values not on Auto, in either menu
+    (REFUSED_AUTO_READ_ONLY, after the reasons of what is read now: a
+    wheelbase that is not on Auto any more says so), and not while a failed
+    value write may linger in the driver (TuningGuard._values_lock(); it
+    isn't asked on Auto, so a visit to Auto lifts nothing). Nor once the
     guard has seen another state since expected was given
     (TuningGuard.observed), also when it is back as it was now:
     REFUSED_GENERATION, after the reasons of what is read now."""
@@ -1164,20 +1260,22 @@ def _verify(guard, expected, op):
     if guard.observed != expected.observed:
         return REFUSED_GENERATION       # another state seen in between
     if op == OP_VALUES:
+        if slot == AUTO:
+            return REFUSED_AUTO_READ_ONLY
         return guard._values_lock(expected.identity, slot, advanced)
     return None
 
 
 def _target_ok(expected, op, target):
     """Whether target fits op for the wheelbase expected: none for
-    values, a slot the menu offers other than the one expected, the other
-    menu."""
+    values, a slot the menu offers to switch to (selectable_slots()) other
+    than the one expected, the other menu."""
     if op == OP_VALUES:
         return target is None
     if op == OP_SLOT:
         return (type(target) is int and target != expected.slot
-                and target in permitted_slots(expected.advanced,
-                                              expected.count))
+                and target in selectable_slots(expected.advanced,
+                                               expected.count, expected.auto))
     if op == OP_MODE:
         return type(target) is bool and target != expected.advanced
     return False
@@ -1296,7 +1394,7 @@ def _write_in(permit, folder, name, data):
         return None, e.strerror or str(e), False
     except (ValueError, TypeError) as e:
         return None, str(e), False
-    error, attempted, lock = None, False, None
+    reason, error, attempted, lock = None, None, False, None
     try:
         opened = os.fstat(fd)
         if not stat.S_ISREG(opened.st_mode):
@@ -1319,7 +1417,7 @@ def _write_in(permit, folder, name, data):
             error = error or f"closing failed: {e.strerror or e}"
     if lock is not None:
         guard._settle(lock, error is not None, expected)
-    return None, error, attempted
+    return reason, error, attempted
 
 
 def write_tuning(permit, values):
@@ -1514,7 +1612,7 @@ class ModeChange(_Change):
         if advanced == self.permit.target:
             self.slot = slot
             self.slot_changed = slot != expected.slot
-            self.slot_permitted = slot in permitted_slots(
+            self.slot_permitted = slot in observable_slots(
                 advanced, expected.count)
             return CHANGE_CONFIRMED
         if slot != expected.slot:
@@ -1541,25 +1639,32 @@ class TuningMode:
 
     def __init__(self):
         self.path = None        # the advanced_mode file, None if there is none
+        self.identity = None    # the caller's observed tuning folder identity
+        self.current = None     # valid mode in the latest observation
         self.advanced = None    # mode last read: True, False or None (unknown)
 
-    def attach(self, path):
-        """Follow this advanced_mode file from now on; None for none."""
-        if path == self.path:
+    def attach(self, path, identity=None, readable=True):
+        """Read the mode of a newly bound context, with no inherited value."""
+        if (path, identity) == (self.path, self.identity):
             return
-        self.path = path
-        self.advanced = read_advanced_mode(path) if path else None
+        self.path, self.identity = path, identity
+        self.current = self.advanced = None
+        if path is not None and readable:
+            state, mode = read_mode_strict(path)
+            if state == SLOT_READY:
+                self.current = self.advanced = mode
 
     def poll(self):
         """Read the mode again. Returns CHANGED if it differs from the
-        mode known, else None. A mode read for the first time is no
-        change; one that can't be read keeps the last one."""
+        mode known, else None. An invalid observation clears current but
+        preserves the last valid mode for the next comparison."""
         if not self.path:
             return None
-        mode = read_advanced_mode(self.path)
-        if mode is None or mode == self.advanced:
+        state, mode = read_mode_strict(self.path)
+        self.current = mode if state == SLOT_READY else None
+        if self.current is None or self.current == self.advanced:
             return None
-        known, self.advanced = self.advanced is not None, mode
+        known, self.advanced = self.advanced is not None, self.current
         return self.CHANGED if known else None
 
 
