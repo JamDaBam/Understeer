@@ -221,20 +221,24 @@ class PreferencesMixin:
             prefs.set_focus(None)   # not on whatever took the old focus' place
 
     def _build_mode_row(self):
-        """A switch for the Standard or Advanced mode of the tuning menu,
-        only shown if the driver offers it. It shows what was asked for at
-        once and the mode itself once the wheelbase has switched."""
+        """The tuning menu mode and its observation status."""
+        self._mode_description = _(
+            "The tuning menu on the display of the wheelbase. "
+            "Advanced shows all settings and the tuning slots, "
+            "Standard a short menu without the slots. Understeer "
+            "changes the settings in both: switch this on to use "
+            "the tuning slots.")
         self.mode_row = Adw.ActionRow(
             title=_("Advanced Tuning Menu"), visible=False,
-            subtitle=_("The tuning menu on the display of the wheelbase. "
-                       "Advanced shows all settings and the tuning slots, "
-                       "Standard a short menu without the slots. Understeer "
-                       "changes the settings in both: switch this on to use "
-                       "the tuning slots."))
+            subtitle=self._mode_description)
         self.mode_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
         self._mode_handler = self.mode_switch.connect(
-            "state-set", lambda s, state: self._on_mode_chosen(state))
+            "state-set", lambda s, state:
+            self._on_mode_chosen(state) if s is self.mode_switch else True)
         self.mode_row.add_suffix(self.mode_switch)
+        targets = Gtk.AccessibleList.new_from_list([self.mode_row])
+        self.mode_switch.update_relation([Gtk.AccessibleRelation.LABELLED_BY],
+                                         [targets])
         return self.mode_row
 
     def _preset_display_group(self):
@@ -243,12 +247,9 @@ class PreferencesMixin:
         group = Adw.PreferencesGroup(title=_("Steering Wheel Display"))
         row = SwitchRow(
             title=_("Show Preset Name on Wheel Display"),
-            subtitle=_("After a preset has been written, also when a game "
-                       "starts, its first three characters that the display "
-                       "can show appear on it, e.g. “Ral” for “Rally 1”. "
-                       "When switching slots, the preset name is only updated "
-                       "if the preset application is confirmed. A game that "
-                       "uses the display replaces the name."))
+            subtitle=_("After you apply a preset and the values read from the "
+                       "driver match, show up to three characters of its name "
+                       "on the wheel display."))
         row.set_active(bool(config.get_setting(PRESET_ON_DISPLAY, False)))
         row.connect("notify::active", lambda r, _p: self._set_preset_on_display(
             r.get_active()))

@@ -36,6 +36,28 @@ def test_all_written_and_read_back():
     assert result.with_status(r.CONFIRMED) == ("FF", "SHO", "SEN")
 
 
+@pytest.mark.parametrize(("observed", "expected"), [
+    (90, r.APPLIED), (70, r.PARTLY), (None, r.UNCONFIRMED),
+])
+def test_immediate_cache_match_is_not_preset_confirmation(observed, expected):
+    result = PresetApply(requested={"brF": 90}, queued={"brF": 90},
+                         written=("brF",), cache_readback={"brF": 90}, checking=True)
+    assert outcome(result) == r.CHECKING
+    assert result.confirmed == ()
+    checked = dataclasses.replace(result, checking=False, readback={"brF": observed})
+    assert outcome(checked) == expected
+
+
+@pytest.mark.parametrize("written", [(), ("FF",)])
+def test_matching_cache_does_not_confirm_a_failed_preset_write(written):
+    queued = {"brF": 90, "FF": 50} if written else {"brF": 90}
+    result = PresetApply(requested=queued, queued=queued, written=written,
+                         failed=("brF",), cache_readback=queued)
+    assert outcome(result) == (r.PARTLY if written else r.FAILED)
+    assert result.status("brF") == r.WRITE_FAILED
+    assert result.confirmed == ()
+
+
 def test_all_already_there():
     """Nothing written, nothing failed: the wheelbase had every value."""
     result = PresetApply(requested=VALUES, unchanged=list(VALUES))

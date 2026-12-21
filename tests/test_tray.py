@@ -238,6 +238,29 @@ def test_menu_lists_the_presets(panel, with_presets):
     assert spin(lambda: state["applied"] == ["a"])
 
 
+def test_locked_preset_menu_retires_stale_item_ids(panel, with_presets):
+    conn, _items = panel
+    t, state = with_presets
+    t.start()
+    assert spin(lambda: t.registered)
+    old = preset_ids(conn, t)
+    t.set_presets_enabled(False)
+    _revision, (_root, _props, children) = layout(conn, t)
+    disabled = [c[0] for c in children if c[1].get("enabled") is False]
+    assert len(disabled) == len(old) == 2
+    assert not set(disabled) & set(old)
+    for item in old + disabled:
+        click(conn, t, item)
+    t.set_presets_enabled(True)
+    current = preset_ids(conn, t)
+    assert not set(current) & set(old + disabled)
+    for item in old + disabled:
+        click(conn, t, item)
+    click(conn, t, current[1])
+    assert spin(lambda: state["applied"])
+    assert state["applied"] == ["b"]
+
+
 def test_menu_changes_with_the_presets(panel, with_presets):
     conn, _items = panel
     t, state = with_presets

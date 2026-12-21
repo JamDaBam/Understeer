@@ -3,19 +3,22 @@ renaming and deleting presets."""
 import dataclasses
 import logging
 import pathlib
+import stat
 from types import MappingProxyType
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from .. import config, sharing, trash
-from ..apply_result import (APPLIED, EMPTY, FAILED, MISMATCH, NO_DEVICE,
+from ..apply_result import (APPLIED, CHECKING, EMPTY, FAILED, MISMATCH, NO_DEVICE,
                             NONE_APPLICABLE, NOT_KNOWN, PARTLY, PENDING,
                             UNCONFIRMED, UNREAD, UNVERIFIED, WRITE_FAILED,
                             PresetApply, classify)
-from ..device import (REFUSED_BUSY, REFUSED_FOLDER, REFUSED_GENERATION,
+from ..device import (VALUE_MISSING, VALUE_READY, REFUSED_AUTO_READ_ONLY,
+                      REFUSED_BUSY, REFUSED_FOLDER, REFUSED_GENERATION,
                       REFUSED_IDENTITY, REFUSED_INTERFACE, REFUSED_LOCKED,
                       REFUSED_MODE, REFUSED_NOT_PERMITTED, REFUSED_PERMIT,
-                      REFUSED_SLOT, REFUSED_SPENT, REFUSED_UNCHANGED)
+                      REFUSED_SLOT, REFUSED_SPENT, REFUSED_UNCHANGED,
+                      sample_tuning)
 from ..i18n import _
 from ..names import free_name, menu_label
 from ..settings import (SETTINGS, SETTINGS_BY_ID, SIM_DEFAULTS, TABS, changes,
@@ -33,11 +36,13 @@ log = logging.getLogger("understeer.window")
 # it was applied: as classify() gave it, so in a reliable batch.
 APPLIED_STATE = "applied"           # applied, every setting confirmed
 LIMITED_STATE = "limited"           # applied, some left out or adjusted
+CHECKING_STATE = "checking"         # accepted writes awaiting a later read
 UNCONFIRMED_STATE = "unconfirmed"   # not (all) confirmed by the driver's readback
 PENDING_STATE = "pending"           # waits for Apply
 OFFLINE_STATE = "offline"           # loaded without a wheelbase
 SAVED_STATE = "saved"               # saved from the settings shown
 _KEEP = object()                    # _set_active_preset(): as it was
+PRESET_READBACK_MS = 250            # an observation in a later main loop turn
 
 # Why values aren't written that the guard doesn't tell (its own reasons:
 # device.REFUSED_*). For the log and refusal_text(), never shown as such.
@@ -67,11 +72,13 @@ def refusal_text(why):
                  "tuning menu from before the switch, so the switch isn't "
                  "settled. Choose another tuning slot or tuning menu on the "
                  "wheelbase, or connect it again.")
+    if why == REFUSED_AUTO_READ_ONLY:
+        return _("Not written: Auto is selected, and its tuning values cannot "
+                 "be changed. Choose another tuning slot to edit settings.")
     if why == REFUSED_NOT_PERMITTED:
-        return _("Not written: Understeer can't change the settings of the "
-                 "tuning slot shown in this tuning menu. In Advanced, Auto is "
-                 "no tuning slot to change: choose a manual tuning slot on the "
-                 "wheelbase.")
+        return _("Not written: the tuning slot of the wheelbase isn't one of "
+                 "this tuning menu, so Understeer can't change its settings. "
+                 "Choose a tuning slot on the wheelbase.")
     if why == REFUSED_INTERFACE:
         return _("Not written: the driver doesn't offer the tuning interface "
                  "Understeer writes to, or not completely (as far as can be "
@@ -102,6 +109,11 @@ def refusal_text(why):
         return _("Not written: Understeer can't check the state of the "
                  "wheelbase right now.")
     return _("Not written: {reason}").format(reason=why)
+
+
+def checking_status():
+    """The status while the writes of a preset are checked."""
+    return _("The driver accepted the preset writes. Checking the values.")
 
 
 def failed_write_attempted(written):
@@ -149,7 +161,21 @@ class _PendingPreset:
     ignored: tuple
     placed: object          # Placed
     device_path: str
-    slot_key: tuple         # (tuning_mode.advanced, SLOT)
+    slot_key: tuple         # (current tuning menu mode, SLOT)
+
+
+@dataclasses.dataclass(frozen=True)
+class _PresetCheck:
+    path: pathlib.Path
+    name: str
+    result: PresetApply
+    context: tuple
+    game: object
+    show_name: bool
+    details: object
+    failed: tuple
+    write_locked: bool
+    other_deviates: bool
 
 
 @dataclasses.dataclass(frozen=True)
@@ -168,7 +194,8 @@ class _SlotConfirmed:
     state: str              # APPLIED_STATE or LIMITED_STATE
     adjusted: object        # MappingProxyType: preset_adjusted then
     device_path: str
-    slot_key: tuple         # (tuning_mode.advanced, SLOT)
+    slot_key: tuple         # (current tuning menu mode, SLOT)
+    file_stamp: tuple
 
 
 def _shows_exactly(row, value):
@@ -227,22 +254,28 @@ def _details(result, foreign, skip_failed=False, uncertain=(), unshown=(),
     if result.ignored:
         parts.append(_("entries this version can't use: {n}").format(
             n=len(result.ignored)))
-    if result.device and not result.deferred:
+    if result.device and not result.deferred and not result.checking:
+        readings = result.readback or result.cache_readback
         for status, text in (
                 (WRITE_FAILED, _("could not write: {ids}")),
                 (MISMATCH, _("read back otherwise: {ids}")),
                 (UNREAD, _("not read back: {ids}")),
                 (UNVERIFIED, _("taken as already set, not checked: {ids}"))):
             found = result.with_status(status)
+            if status == UNREAD and not result.readback:
+                found = tuple(a for a in found if readings.get(a) is None)
             if status == MISMATCH:      # those not shown: named with them below
+                if not result.readback:
+                    found = tuple(a for a in result.written if readings.get(a) is not None
+                                  and readings[a] != result.queued[a])
                 found = tuple(a for a in found if a not in unshown)
             if found and not (skip_failed and status == WRITE_FAILED):
                 parts.append(text.format(ids=ids(_told(
-                    found, result.queued, result.readback))))
+                    found, result.queued, readings))))
         if unshown:
             parts.append(_("read back as a value that can't be shown here: "
                            "{ids}").format(ids=ids(_told(
-                               unshown, result.queued, result.readback,
+                               unshown, result.queued, readings,
                                always=True))))
     if foreign:
         parts.append(_("other changes could not be written: {ids}").format(
@@ -279,13 +312,9 @@ def _preset_text(name, result, foreign=(), game=None, desktop=False,
                        other_unshown=other_unshown, other_unread=other_unread)
     wrap = bool(game) and not desktop       # "BeamNG started: ..."
     if outcome == APPLIED and not cls.limited:
-        wrap = False
-        if desktop:
-            text = _("Preset “{name}” applied.")
-        elif game:
-            text = _("{game} started: preset “{name}” applied")
-        else:
-            text = _("Preset “{name}” applied")
+        text = _("Preset “{name}” matches the values read from the driver.")
+    elif outcome == CHECKING:
+        text = _("The driver accepted the preset writes. Checking the values.")
     elif outcome == PENDING:
         wrap = False
         if desktop:
@@ -312,7 +341,7 @@ def _preset_text(name, result, foreign=(), game=None, desktop=False,
                  "Failed: {names}")
     else:
         text = {
-            APPLIED: _("Preset “{name}” applied with limits."),
+            APPLIED: _("Preset “{name}” matches the values read from the driver, with limits."),
             EMPTY: _("Preset “{name}” not applied: it holds no settings."),
             NOT_KNOWN: _("Preset “{name}” not applied: this version can use "
                          "none of its settings."),
@@ -329,7 +358,7 @@ def _preset_text(name, result, foreign=(), game=None, desktop=False,
                      "not be read from the driver.")
     text = text.format(name=short(name), game=short(game) if game else "",
                        names=", ".join(_told(failed, result.queued,
-                                             result.readback)))
+                                             result.readback or result.cache_readback)))
     if wrap:
         text = _("{game} started: {message}").format(game=short(game),
                                                      message=text)
@@ -376,6 +405,7 @@ class PresetsMixin:
         return self.preset_selection.page(page)
 
     def _rebuild_presets_list(self):
+        self._active_preset_note = None
         while (child := self.presets_box.get_first_child()) is not None:
             self.presets_box.remove(child)
         self.preset_columns.clear()     # all of its grids are made again here
@@ -545,9 +575,12 @@ class PresetsMixin:
             if active else path.name,
             xalign=0, vexpand=True, valign=Gtk.Align.START))
         sub.add_css_class("dim-label")
+        if active:
+            self._active_preset_note = sub
         apply_btn = Gtk.Button(label=_("Apply"))
         apply_btn.add_css_class("suggested-action")
-        apply_btn.connect("clicked", lambda b, p=path: self._ask_apply_preset(p))
+        apply_btn.set_action_name("win.apply-preset")
+        apply_btn.set_action_target_value(GLib.Variant("s", str(path)))
         save_btn = Gtk.Button(label=_("Save Here"))
         save_btn.set_tooltip_text(_("Save current settings to this preset"))
         save_btn.connect("clicked", lambda b, p=path:
@@ -610,10 +643,8 @@ class PresetsMixin:
                         xalign=0, wrap=True, vexpand=True, valign=Gtk.Align.START,
                         max_width_chars=30)     # else the tiles get too wide
         sub.add_css_class("dim-label")
-        apply_btn = Gtk.Button(label=_("Apply"))
+        apply_btn = Gtk.Button(label=_("Apply"), action_name="win.apply-defaults")
         apply_btn.add_css_class("suggested-action")
-        apply_btn.connect("clicked", lambda b: self._apply_values(
-            SIM_DEFAULTS, _("Sim Racing Defaults")))
         for w in (title, sub, apply_btn):
             tile.append(w)
         return tile
@@ -663,6 +694,17 @@ class PresetsMixin:
         self._rebuild_preset_menu()
         self._update_preset_indicator()
 
+    def _preset_status_changed(self):
+        """Refresh status where the active preset is already displayed."""
+        self._update_preset_indicator()
+        if self._active_preset_note is not None:
+            _checked, note = self.tray_preset_mark()
+            label = _("Active preset")
+            self._active_preset_note.set_label(f"{label} · {note}" if note else label)
+        app = self.get_application()
+        if app is not None and hasattr(app, "tray"):
+            app.tray.update_menu()
+
     def _active_name(self):
         if self.active_preset is None:
             return ""
@@ -710,9 +752,10 @@ class PresetsMixin:
         what it tells, with {name}; ("", "") once applied as asked for or
         saved. Apart from "•", which tells unsaved changes."""
         return {
-            LIMITED_STATE: ("≈", _("Preset “{name}” was applied with limits: "
-                                   "some of its settings are not provided by "
-                                   "the driver here or were adjusted.")),
+            APPLIED_STATE: ("", _("Preset “{name}” matches the values read from the driver.")),
+            CHECKING_STATE: ("…", _("The driver accepted the preset writes. Checking the values.")),
+            LIMITED_STATE: ("≈", _("Preset “{name}” matches the values read "
+                                   "from the driver, with limits.")),
             UNCONFIRMED_STATE: ("?", _("Preset “{name}” is not confirmed by "
                                        "the driver's readback.")),
             PENDING_STATE: ("…", _("Preset “{name}” waits for Apply.")),
@@ -725,8 +768,9 @@ class PresetsMixin:
         only once applied as confirmed, note a few words on anything else
         (or "")."""
         return {
-            APPLIED_STATE: (True, ""),
-            LIMITED_STATE: (True, _("with limits")),
+            APPLIED_STATE: (True, _("driver values match")),
+            LIMITED_STATE: (True, _("driver values match with limits")),
+            CHECKING_STATE: (False, _("checking driver values")),
             UNCONFIRMED_STATE: (False, _("not confirmed")),
             PENDING_STATE: (False, _("waiting for Apply")),
             OFFLINE_STATE: (False, _("not written")),
@@ -769,8 +813,87 @@ class PresetsMixin:
         user, a preset or Undo); not a tile that shows a stand-in for a
         value read that it can't show (_shown_otherwise), nor one that
         can't be used (its value not read or not provided)."""
+        if not self._live_values_usable():
+            return {}
         return {a: r.get() for a, r in self.rows.items()
-                if r.row.get_sensitive() and a not in self._shown_otherwise}
+                if r.has_value and a not in self._shown_otherwise}
+
+    def _save_context(self):
+        """Check the wheelbase now, against the last full read, for saving
+        its values: (context, generation) if it is still the device, tuning
+        menu and slot read then, with nothing seen changed since and no
+        switch held; else None. Reads only (the folder, SLOT, advanced_mode)
+        and lets the guard see the state; separate files, so no atomic
+        snapshot of the firmware is claimed. Unlike
+        _verification_context() also on Auto."""
+        guard = self._guard()
+        if (self._shut_down or guard is None or self._context_blocked()
+                or self._switch_held()):
+            return None
+        mode = self.tuning_mode
+        sample = sample_tuning(self.device_path, mode_optional=mode.path is None)
+        self._observe_state()
+        context = self._value_read_context()
+        if sample is None or context is None or context != self._read_context:
+            return None
+        if sample[1:3] != context[1:3] or (
+                mode.path is not None and sample[3] != context[3]):
+            return None
+        return context, guard.generation(self.device_path)
+
+    def _save_snapshot(self):
+        """(values, token) to save as the current settings, or None if they
+        can't be told to be the wheelbase's now: without a wheelbase the
+        values set here (token None); with one, only from a context checked
+        before and after reading every setting (_save_context(), equal
+        both times and still the last full read's), with each setting the
+        driver provides read as a valid value, so a set that is stale,
+        incomplete or empty is never saved. On Auto, whose values can't be
+        edited, the values are those read just now; elsewhere the tiles,
+        which may hold values set here on purpose. token binds a
+        confirmation to this context. Writes nothing, applies nothing."""
+        if not self.device_path:
+            return self._collect_values(), None
+        if not self._live_values_usable():
+            return None
+        before = self._save_context()
+        if before is None:
+            return None
+        reads = {a: self._read_state(a) for a in self.rows}
+        if any(state not in (VALUE_READY, VALUE_MISSING)
+               for state, _value, _error in reads.values()):
+            return None
+        if self._save_context() != before:
+            return None
+        # Where the tiles can't be edited, the values are those read now
+        if self._values_read_only() or self._interface_blocked():
+            values = {a: v for a, (state, v, _e) in reads.items()
+                      if state == VALUE_READY and a not in self._shown_otherwise}
+        else:
+            values = self._collect_values()
+        return (values, before) if values else None
+
+    def _unsaved_now(self):
+        """Tell once that nothing was saved: the settings can't be told to
+        be the wheelbase's now."""
+        log.info("Preset not saved: the settings of the wheelbase are not "
+                 "known well enough now")
+        self._notify(_("Not saved: the settings of the wheelbase aren't "
+                       "read reliably right now. Try again once they are."))
+
+    def _live_values_usable(self):
+        """Whether the tiles hold values to save: without a wheelbase, those
+        set here; with one, those read from it in a state known for certain
+        (not while a switch is held or the slot or tuning menu isn't read as
+        valid: what the tiles show may be stale then), and on Auto only if
+        every value was read: a whole set, from a fresh read. Whether they
+        may be edited (Auto's may not) plays no part."""
+        if self._context_blocked():
+            return False
+        if self._values_read_only():
+            return not any(state == UNOBSERVED
+                           for state, _cause in self.value_states.values())
+        return True
 
     def _preset_name(self, path):
         """The name of the preset at path, its file name if it can't be read."""
@@ -824,7 +947,10 @@ class PresetsMixin:
         if slot is None:
             self._drop_slot_confirmed("the slot couldn't be read")
             return
-        key, old = (self.tuning_mode.advanced, slot), self._preset_slot
+        mode = self.tuning_mode.current
+        if mode is None or self._mode_needs_read:
+            return
+        key, old = (mode, slot), self._preset_slot
         if key == old:
             # The same slot read again: what the active preset is known to
             # be stays as it is; whether it is still as confirmed, for
@@ -833,6 +959,9 @@ class PresetsMixin:
             if info is not None and not (fresh and self.active_preset == info.path
                                          and self._still_confirmed(info, self.active_values)):
                 self._drop_slot_confirmed("read again otherwise")
+                if self.preset_state in (APPLIED_STATE, LIMITED_STATE):
+                    self.preset_state = UNCONFIRMED_STATE
+                    self._presets_changed()
             return
         self._preset_slot = key
         info, self._confirmed_here = self._confirmed_here, None
@@ -874,10 +1003,6 @@ class PresetsMixin:
             self._set_active_preset(path, values, info.state, dict(info.adjusted))
             self._confirmed_here = info
             self._preset_unwritten = False
-            # Applied as confirmed in this slot and read so again (E9-b):
-            # its name, as when it was applied (D2-1); a preset only found
-            # again in its slot, or none, writes nothing (below, P1)
-            self._show_preset_name(name)
             return
         if info is not None:
             log.info("Slot %s: preset %s not read as confirmed before",
@@ -894,7 +1019,6 @@ class PresetsMixin:
             # now, and nothing of what its tiles showed in that slot
             self._set_active_preset(path, values, UNCONFIRMED_STATE)
         self._preset_unwritten = False      # the slot's own preset, or none
-        self._show_preset_name(name, confirmed=False)   # or clear the display
 
     def _slider_limits(self, ids):
         """{id: (lower, upper, has Auto)} of the sliders among ids, as they
@@ -907,7 +1031,7 @@ class PresetsMixin:
                 limits[attr_id] = (adj.get_lower(), adj.get_upper(), row.has_auto)
         return limits
 
-    def _slot_confirmation(self, path, values, result, shown, state):
+    def _slot_confirmation(self, path, values, result, shown, state, file_stamp):
         """The _SlotConfirmed of a preset just applied as confirmed (result
         APPLIED, also limited; shown as _show_read_back() gave it), None if
         not all of it can be told again later: every setting of it used
@@ -919,8 +1043,9 @@ class PresetsMixin:
         read = {a: shown[a] for a in result.applicable
                 if a in shown and a in result.confirmed}
         if (not applied or not result.batch_reliable or self.device_path is None
+                or mode.current is None or self._mode_needs_read
                 or self._slot_unsure or slot is None or self._switch_held()
-                or self._preset_slot != (mode.advanced, slot)
+                or self._preset_slot != (mode.current, slot)
                 or set(result.confirmed) != applied or set(read) != applied
                 or result.unobserved or self._unobserved_of(values)
                 or any(self.device_values.get(a) != v for a, v in read.items())):
@@ -932,7 +1057,8 @@ class PresetsMixin:
             ignored=frozenset(result.ignored), read=MappingProxyType(read),
             applied=applied, limits=MappingProxyType(self._slider_limits(applied)),
             state=state, adjusted=MappingProxyType(dict(self.preset_adjusted)),
-            device_path=self.device_path, slot_key=(mode.advanced, slot))
+            device_path=self.device_path, slot_key=(mode.current, slot),
+            file_stamp=file_stamp)
 
     def _still_confirmed(self, info, values, ignored=None):
         """Whether the values read just now are still those of the preset
@@ -943,14 +1069,18 @@ class PresetsMixin:
         of them read again as then, and shown so. Looks only."""
         mode = self.tuning_mode
         if (info is None or self.device_path is None or self._slot_unsure
+                or mode.current is None or self._mode_needs_read
                 or info.device_path != self.device_path or self._switch_held()
-                or (mode.advanced, self.device_values.get("SLOT")) != info.slot_key
+                or (mode.current, self.device_values.get("SLOT")) != info.slot_key
                 or dict(values) != dict(info.values)
                 or ignored is not None and frozenset(ignored) != info.ignored
                 or self._unobserved_of(info.values)):
             return False
+        # has_value, not row.get_sensitive(): a read from another state
+        # (Auto, read only; a switch held until now) comes before the
+        # tiles are made editable again
         supported = frozenset(a for a in info.values if a in self.rows
-                              and self.rows[a].row.get_sensitive())
+                              and self.rows[a].has_value)
         return (supported == info.applied
                 and self._slider_limits(info.applied) == dict(info.limits)
                 and all(self.device_values.get(a) == v and self.rows[a].get() == v
@@ -985,6 +1115,14 @@ class PresetsMixin:
         info = self._confirmed_here
         if info is not None and attr_id in info.values:
             self._drop_slot_confirmed(f"{attr_id} changed")
+            if self.preset_state in (APPLIED_STATE, LIMITED_STATE):
+                self.preset_state = UNCONFIRMED_STATE
+                self._preset_status_changed()
+
+    def _invalidate_check_for_edit(self, attr_id):
+        verification = self._preset_check
+        if verification is not None and attr_id in verification.result.requested:
+            self._cancel_preset_check()
 
     def _drop_slot_confirmed(self, why, every=False):
         """The preset confirmed in this slot isn't known to be so any more
@@ -997,6 +1135,15 @@ class PresetsMixin:
             log.info("%s: no preset known as confirmed in a slot any more",
                      why[:1].upper() + why[1:])
             self._slot_confirmed = {}
+
+    def _preset_mode_unknown(self):
+        """The active selection stays, with no confirmation in this context."""
+        self._cancel_preset_check()
+        self._drop_slot_confirmed("the tuning menu mode is unknown", every=True)
+        if (self.active_preset is not None
+                and self.preset_state in (APPLIED_STATE, LIMITED_STATE)):
+            self.preset_state = UNCONFIRMED_STATE
+            self._presets_changed()
 
     def _slot_write_failed(self):
         """Writing the slot reported a failure, but it may have switched all
@@ -1015,6 +1162,8 @@ class PresetsMixin:
         entries its file is known to leave out now, if read (renamed): it
         holds then only if they are the ones left out then."""
         path = pathlib.Path(path)
+        if self._preset_check is not None and self._preset_check.path == path:
+            self._cancel_preset_check()
 
         def holds(info):
             if info.path != path or dict(info.values) != dict(values):
@@ -1024,6 +1173,8 @@ class PresetsMixin:
             return info.ignored == frozenset(ignored)
         if self._confirmed_here is not None and not holds(self._confirmed_here):
             self._drop_slot_confirmed("its file written with other values")
+            if self.preset_state in (APPLIED_STATE, LIMITED_STATE):
+                self.preset_state = UNCONFIRMED_STATE
         self._slot_confirmed = {k: i for k, i in self._slot_confirmed.items()
                                 if holds(i)}
 
@@ -1035,6 +1186,7 @@ class PresetsMixin:
         known to be applied (nor waiting) any more, nor to be in a slot,
         and what its tiles showed on the wheelbase before is no reference
         for its changes any more. Nothing is written, read or shown."""
+        self._cancel_preset_check()
         if self._slot_presets or self._preset_slot is not None:
             log.info("Wheelbase changed: the presets of its slots are forgotten")
         self._slot_presets, self._preset_slot = {}, None
@@ -1055,8 +1207,7 @@ class PresetsMixin:
     def _remove_preset_from_slot(self):
         """Take the active preset out of the slot: no preset is active any
         more, here or when coming back to the slot. Nothing is written: the
-        values stay on the wheelbase and the preset stays as it is. With
-        the option on, the display is cleared as for a slot without one."""
+        values stay on the wheelbase and the preset file stays as it is."""
         if self.active_preset is None:
             return
         name = self._active_name()
@@ -1068,7 +1219,6 @@ class PresetsMixin:
             self._slot_confirmed.pop(self._preset_slot, None)
         self._confirmed_here = None
         self._set_active_preset(None, {})
-        self._show_preset_name(None)
         self._notify(_("“{name}” removed from the slot, its values stay").format(
             name=short(name)))
 
@@ -1079,6 +1229,10 @@ class PresetsMixin:
         adjusted: {attr id: (value asked for, value shown)} of tiles that
         showed another value when it was applied."""
         path = pathlib.Path(path) if path else None
+        verification = self._preset_check
+        if verification is not None and (path != verification.path
+                or dict(values) != dict(verification.result.requested)):
+            self._cancel_preset_check()
         if path != self.active_preset:
             self._preset_unwritten = False  # another preset: see the callers
         ctx = self._pending_preset
@@ -1105,6 +1259,11 @@ class PresetsMixin:
         preset or the game started; with a wheelbase its values are
         written only bound to that, else nothing of it is shown, queued or
         written, and that is told."""
+        if self._tuning_edits_blocked():
+            self._preset_blocked(path, game)
+            return
+        if not self.device_path and bound is not None and (bound[0] is not None or bound[1]):
+            return
         path = pathlib.Path(path)
         try:
             name, values, ignored = self._read_preset_parts(path)
@@ -1126,7 +1285,35 @@ class PresetsMixin:
                 self._preset_refused(name, why, game)
                 return
         result, placed, written = self._apply_preset_values(values, ignored)
-        self._finish_preset(path, name, values, result, placed, written, game)
+        self._finish_preset(path, name, values, result, placed, written, game,
+                            show_name=game is None)
+
+    def _preset_blocked(self, path, game=None):
+        """A preset chosen (also in the tray) or started for a game while no
+        value may be written: told if the driver's tuning interface isn't
+        the one written to (_interface_blocked()) or the wheelbase is on
+        Auto, whose values are read only (_values_read_only()), once for
+        this attempt, also on the desktop while in the background. Never
+        tried again later, no matter whether another slot is chosen
+        afterwards. Other states in which values are blocked (a switch
+        held, a state not read) stay as they were: not told here."""
+        if self._interface_blocked():
+            why = REFUSED_INTERFACE
+        elif self._values_read_only():
+            why = REFUSED_AUTO_READ_ONLY
+        else:
+            return
+        path = pathlib.Path(path)
+        name = self._preset_name(path)
+        log.warning("Preset %s not applied%s: %s", name,
+                    f" for {game}" if game else "", why)
+        text = " ".join((_("Preset “{name}” was not applied.").format(
+            name=short(name)), refusal_text(why)))
+        self._notify(text)
+        if game:
+            self._notify_game_preset(game, name, "refused", text)
+        elif self._in_background:           # chosen in the tray menu
+            self._notify_tray_preset(name, "refused", text)
 
     def _preset_refused(self, name, why, game=None):
         """A preset whose values may not be written (why, see
@@ -1190,7 +1377,9 @@ class PresetsMixin:
                 requested=values, ignored=ignored, skipped=tuple(placed.skipped),
                 unobserved=unobserved,
                 adjusted=placed.adjusted, queued=own, written=ok, failed=failed,
-                readback=readback, device=device, deferred=deferred,
+                cache_readback=readback, device=device, deferred=deferred,
+                checking=bool(ok and not failed and not unobserved
+                              and not written.unmatched),
                 # The value known for the wheelbase matched, but it isn't
                 # known to be the wheelbase's now: not written, not confirmed
                 assumed=placed.left_out,
@@ -1213,13 +1402,14 @@ class PresetsMixin:
         the active preset and what it is known to be, Undo, the display and
         the messages, all as classify() tells the result. Returns that
         Classification, None if result is None (it couldn't be told).
-        show_name False: written by Apply later (_finish_pending_preset()),
-        then the display is left as it is, also when applied."""
+        show_name: the application was explicitly requested by the user."""
         # Whatever it was, a preset was applied in this slot: the one
         # confirmed here before isn't known to be so any more; only one
         # applied as confirmed now is (E9-b, below)
-        self._drop_slot_confirmed("another application")
+        if written is not None:
+            self._keep_preset_baselines(written.attempted)
         if result is None:
+            self._cancel_preset_check()
             self._finish_untold(name, written, game)
             return None
         cls = classify(result)
@@ -1229,6 +1419,7 @@ class PresetsMixin:
                    if written is not None else ())
         unreliable = written is not None and bool(written.unmatched)
         uncertain = ()
+        path = pathlib.Path(path)
         log.info("Preset %s: %s%s, confirmed: %s%s", path.name, outcome,
                  " (limited)" if cls.limited else "",
                  " ".join(result.confirmed) or "none",
@@ -1236,16 +1427,19 @@ class PresetsMixin:
         # The tiles of what was written show what was read back, where they
         # can as it is: the wheelbase's values, of the preset or not. That
         # confirms nothing and changes nothing of the result told above.
-        shown, unshown = (self._show_read_back(written, tuple(written.paths))
+        shown, unshown = (self._show_read_back(written.readback, written.paths)
                           if written is not None else ({}, {}))
         state = {APPLIED: LIMITED_STATE if cls.limited else APPLIED_STATE,
+                 CHECKING: CHECKING_STATE,
                  UNCONFIRMED: UNCONFIRMED_STATE, PENDING: PENDING_STATE,
                  NO_DEVICE: OFFLINE_STATE}.get(outcome)
-        if outcome == PARTLY and result.confirmed:
+        if outcome == PARTLY and result.written:
             state = UNCONFIRMED_STATE       # some of it confirmed, not all
         if outcome == UNCONFIRMED and not result.applicable:
             state = None        # none of it used (E1): nothing of it applied
         if state is not None:
+            self._cancel_preset_check()
+            self._drop_slot_confirmed("another application")
             adjusted = {a: (values[a], v) for a, v in result.adjusted.items()}
             # A tile of it showing the value read back: compared to that,
             # so that only a change by hand counts as one ("•"); whether
@@ -1268,12 +1462,8 @@ class PresetsMixin:
                     values=MappingProxyType(dict(values)),
                     ignored=tuple(result.ignored), placed=placed,
                     device_path=self.device_path,
-                    slot_key=(self.tuning_mode.advanced,
+                    slot_key=(self.tuning_mode.current,
                               self.device_values.get("SLOT")))
-            if outcome == APPLIED and written is not None:
-                # For coming back to this slot (E9-b)
-                self._confirmed_here = self._slot_confirmation(
-                    path, values, result, shown, state)
         else:
             # Nothing of it applied: the preset active before stays. It
             # isn't known to be applied any more where a setting of it was
@@ -1293,14 +1483,6 @@ class PresetsMixin:
             # what Undo goes back to, as before: there is nothing to read
             for row in self.rows.values():
                 row.set_baseline(row.get())
-        else:
-            # Undo goes back to what is confirmed only, nothing else, and
-            # only where the tile shows the value read back
-            for attr_id in result.confirmed:
-                if attr_id in shown:
-                    self.rows[attr_id].set_baseline(shown[attr_id])
-        if outcome == APPLIED and show_name:
-            self._show_preset_name(name)    # by hand or for a game, not by Apply
         # Other settings written with it: as written and read back
         asked = ({a: written.writes[p] for a, p in written.paths.items()}
                  if written is not None else {})
@@ -1318,13 +1500,31 @@ class PresetsMixin:
                    other_unshown=_told(tuple(a for a in others if a in unshown),
                                        asked, read, always=True),
                    other_unread=other_unread)
+        deviates = any(a in unshown and unshown[a] != asked[a] for a in others)
+        if outcome == CHECKING:
+            context = self._verification_context()
+            if context is not None:
+                verification = _PresetCheck(
+                    path, name, result, context, game,
+                    show_name and self._preset_display_enabled(), MappingProxyType(how),
+                    written.failed_ids, failed_write_attempted(written), deviates)
+                self._preset_check = verification
+                GLib.timeout_add(PRESET_READBACK_MS, self._check_preset, verification)
+                self._set_status(checking_status())
+            else:
+                self.preset_state = UNCONFIRMED_STATE
+                self._preset_status_changed()
+                result = dataclasses.replace(result, checking=False)
+                cls = classify(result)
+                outcome = cls.outcome
         # Others not shown that were read back otherwise: not confirmed
         # either, whatever the tile shows (the preset's own: in outcome)
-        deviates = any(a in unshown and unshown[a] != asked[a] for a in others)
         text = _preset_text(name, result, game=game, **how)
         if written is not None and written.failed:
             self._report_written(written, text)
-        else:
+        elif outcome != CHECKING:
+            # While checking, only the status tells it: the result follows
+            # in a message of its own (_check_preset())
             if (outcome == PARTLY or outcome == UNCONFIRMED and result.applicable
                     or uncertain or otherwise or deviates or unreliable):
                 self._set_status(_("Not confirmed by the driver's readback"))
@@ -1344,8 +1544,8 @@ class PresetsMixin:
             self._notify_tray_preset(name, outcome, desktop)
         return cls
 
-    def _show_read_back(self, written, ids):
-        """The tiles of ids, written in written (Written), set to the value
+    def _show_read_back(self, readback, ids):
+        """The tiles of ids, set to the value
         read back, silently: nothing is queued, written or read by that,
         and nothing confirmed. Only where a tile, shown and not greyed out,
         can show that value as it is (_shows_exactly()); else it keeps what
@@ -1356,7 +1556,7 @@ class PresetsMixin:
         are in neither."""
         shown, unshown, moved = {}, {}, []
         for attr_id in ids:
-            read = written.readback.get(attr_id)
+            read = readback.get(attr_id)
             if read is None:
                 continue
             row = self.rows.get(attr_id)
@@ -1396,6 +1596,168 @@ class PresetsMixin:
                      " ".join(f"{a}={v}" for a, v in unshown.items()) or "none")
         return shown, unshown
 
+    def _cancel_preset_check(self):
+        if self._preset_check is not None:
+            self._preset_check = None
+            if self.status_label.get_label() == checking_status():
+                self._set_driver_status()   # nothing is being checked now
+            if self.preset_state == CHECKING_STATE:
+                self.preset_state = UNCONFIRMED_STATE
+                self._preset_status_changed()
+
+    @staticmethod
+    def _preset_file_stamp(path):
+        try:
+            found = pathlib.Path(path).lstat()
+        except OSError:
+            return None
+        if stat.S_ISREG(found.st_mode):
+            return found.st_dev, found.st_ino, found.st_ctime_ns, found.st_size
+        return None
+
+    def _preset_file_matches(self, verification, stamp):
+        if stamp is None:
+            return False
+        try:
+            name, values, ignored = self._read_preset_parts(verification.path)
+        except (OSError, ValueError):
+            return False
+        return (name == verification.name and values == verification.result.requested
+                and ignored == verification.result.ignored
+                and self._preset_file_stamp(verification.path) == stamp)
+
+    def _check_confirmed_preset_file(self):
+        info = self._confirmed_here
+        if info is None:
+            return
+        stamp = self._preset_file_stamp(info.path)
+        if stamp == info.file_stamp:
+            return
+        if stamp is not None:
+            try:
+                _name, values, ignored = self._read_preset_parts(info.path)
+            except (OSError, ValueError):
+                pass
+            else:
+                if (values == info.values and frozenset(ignored) == info.ignored
+                        and self._preset_file_stamp(info.path) == stamp):
+                    self._confirmed_here = dataclasses.replace(info, file_stamp=stamp)
+                    return
+        self._drop_slot_confirmed("its file changed")
+        self.preset_state = UNCONFIRMED_STATE
+        self._presets_changed()
+
+    def _read_preset_check(self, verification):
+        """Read every applicable value within one verified context."""
+        result = verification.result
+        stamp = self._preset_file_stamp(verification.path)
+        if (self.active_preset != verification.path or self.preset_state != CHECKING_STATE
+                or self._verification_context() != verification.context
+                or not self._preset_file_matches(verification, stamp)):
+            return result, {}, stamp
+        reads = {a: self._read_state(a) for a in result.applicable}
+        limitations_hold = all(a not in self.rows
+                               or self._read_state(a)[0] == VALUE_MISSING
+                               for a in result.skipped)
+        if (not limitations_hold or self._verification_context() != verification.context
+                or self._preset_file_stamp(verification.path) != stamp):
+            return result, {}, stamp
+        observed = {a: value for a, (state, value, _) in reads.items()
+                    if state == VALUE_READY}
+        unchanged = tuple(a for a in result.assumed if observed.get(a)
+                          == result.adjusted.get(a, result.requested[a]))
+        result = dataclasses.replace(
+            result, checking=False, unchanged=unchanged,
+            assumed=tuple(a for a in result.assumed if a not in unchanged),
+            readback={a: observed.get(a) for a in result.written})
+        return result, observed, stamp
+
+    def _check_preset(self, verification):
+        """Consume this application's later observation and publish its result."""
+        if self._preset_check is not verification:
+            return GLib.SOURCE_REMOVE
+        self._preset_check = None
+        result, observed, stamp = self._read_preset_check(verification)
+        cls = classify(result)
+        info = None
+        for attr_id, value in observed.items():
+            if value != self.device_values.get(attr_id):
+                self._invalidate_preset_baseline(attr_id)
+            self._set_value_state(attr_id, OBSERVED, value=value)
+        previously_unshown = {a: observed[a] for a in verification.details["unshown"]
+                              if a in observed and result.cache_readback.get(a) == observed[a]}
+        shown, unshown = self._show_read_back(
+            observed, (a for a in observed if a not in previously_unshown))
+        unshown.update(previously_unshown)
+        if observed:
+            adjusted = {a: (result.requested[a], v) for a, v in result.adjusted.items()}
+            for attr_id, value in shown.items():
+                if value != result.requested[attr_id]:
+                    adjusted[attr_id] = (result.requested[attr_id], value)
+            self.preset_adjusted = adjusted
+        if cls.outcome == APPLIED:
+            state = LIMITED_STATE if cls.limited else APPLIED_STATE
+            info = self._slot_confirmation(verification.path, result.requested,
+                                           result, shown, state, stamp)
+        if info is not None:
+            self._confirmed_here = info
+            self._preset_unwritten = False
+            for attr_id in result.written:
+                self.rows[attr_id].set_baseline(shown[attr_id])
+                self._preset_baselines[attr_id] = shown[attr_id]
+        self.preset_state = info.state if info is not None else UNCONFIRMED_STATE
+        how = dict(verification.details, unshown=tuple(unshown))
+        if info is None and (result.checking or cls.outcome == APPLIED):
+            text = desktop = _("Preset “{name}” is not confirmed by the driver's readback.").format(
+                name=short(verification.name))
+        else:
+            text = _preset_text(verification.name, result, game=verification.game, **how)
+            desktop = _preset_text(verification.name, result, game=verification.game,
+                                   desktop=True, **how)
+        if verification.failed:
+            self._set_status(_("Write failed: {names}").format(
+                names=", ".join(verification.failed)))
+            if verification.write_locked:
+                text = f"{text} {failed_write_note()}"
+                desktop = f"{desktop} {desktop_hold_note()}"
+        elif info is None or how["uncertain"] or how["otherwise"] or verification.other_deviates:
+            self._set_status(_("Not confirmed by the driver's readback"))
+        elif how["other_unread"]:
+            self._set_status(_("Written, not read back: {names}").format(
+                names=", ".join(how["other_unread"])))
+        else:
+            self._set_driver_status()
+        self._preset_status_changed()
+        if verification.failed:
+            self._notify_report(text)
+        else:
+            self._notify(text)
+        if verification.game:
+            self._notify_game_preset(verification.game, verification.name,
+                                     self.preset_state, desktop)
+        elif self._in_background:
+            self._notify_tray_preset(verification.name, self.preset_state, desktop)
+        if info is not None and verification.show_name:
+            # The original user action owns this callback. It is dispatched
+            # once and independently of ordinary read-only refreshes.
+            request = self._preset_display_request = (verification, info)
+            GLib.idle_add(self._display_checked_preset, request)
+        return GLib.SOURCE_REMOVE
+
+    def _display_checked_preset(self, request):
+        if self._preset_display_request is not request:
+            return GLib.SOURCE_REMOVE
+        self._preset_display_request = None
+        verification, info = request
+        if (self._confirmed_here is info and self.active_preset == verification.path
+                and self._preset_file_matches(verification, info.file_stamp)
+                and self._verification_context() == verification.context
+                and all(self._read_state(a)[:2] == (VALUE_READY, v)
+                        for a, v in info.read.items())
+                and self._verification_context() == verification.context):
+            self._show_preset_name(verification.name)
+        return GLib.SOURCE_REMOVE
+
     def _pending_preset_touched(self, attr_id):
         """attr_id is queued (or taken out) after the pending preset was
         placed (_queue(), not while it is placed: it isn't there yet). A
@@ -1423,7 +1785,8 @@ class PresetsMixin:
                 and self.device_path is not None
                 and self.device_path == ctx.device_path and not self.writable
                 and not self._switch_held()
-                and (mode.advanced, self.device_values.get("SLOT")) == ctx.slot_key
+                and mode.current is not None and not self._mode_needs_read
+                and (mode.current, self.device_values.get("SLOT")) == ctx.slot_key
                 and all(attr_id in self.pending and self.pending[attr_id] == value
                         for attr_id, value in ctx.placed.queued.items()))
 
@@ -1452,12 +1815,12 @@ class PresetsMixin:
         """After Apply wrote what the pending preset ctx (_PendingPreset)
         was placed as, with written (Written) the facts of that write: what
         became of it, told as for a preset applied right away, from the
-        facts of then and of this write; the display is left as it is
-        (C5-1). Nothing else is written, read or placed."""
+        facts of then and of this write. A complete later read can confirm
+        the application and dispatch its optional display action."""
         result = self._preset_result(ctx.values, ctx.ignored, ctx.placed,
                                      written, deferred=False)
         cls = self._finish_preset(ctx.path, ctx.name, ctx.values, result,
-                                  ctx.placed, written, None, show_name=False)
+                                  ctx.placed, written, None)
         if cls is None or cls.outcome != APPLIED:
             # Only applied as confirmed (also with limits) is it known to be
             # in this slot now; else it stays out of it, the slot keeps the
@@ -1482,6 +1845,7 @@ class PresetsMixin:
         of it counts as applied, the preset active before stays but isn't
         confirmed (nor waiting) any more, and that is told, with what is
         known of failed writes and a way to report it."""
+        self._drop_slot_confirmed("application results could not be matched")
         if self.preset_state in (APPLIED_STATE, LIMITED_STATE, PENDING_STATE):
             self.preset_state = UNCONFIRMED_STATE
         self._presets_changed()
@@ -1547,6 +1911,8 @@ class PresetsMixin:
         dialog = self.fit_dialog(Adw.Dialog(title=short(name)))
         apply_btn = Gtk.Button(label=_("Apply"))
         apply_btn.add_css_class("suggested-action")
+        self.apply_preset_action.bind_property(
+            "enabled", apply_btn, "sensitive", GObject.BindingFlags.SYNC_CREATE)
 
         def apply(_button):
             dialog.close()
@@ -1665,10 +2031,15 @@ class PresetsMixin:
             self._confirm_overwrite(path, new_name=name,
                                     folder=folder or config.KEEP)
             return
+        # What the tiles show may be stale or incomplete: a preset made of
+        # it would be none of the wheelbase's
+        snapshot = self._save_snapshot()
+        if snapshot is None:
+            self._unsaved_now()
+            return
         # A new file only: one there by now (made meanwhile) is no conflict
         # to overwrite without asking
-        if self._write_preset(path, name, self._collect_values(),
-                              config.NEW_PRESET, folder):
+        if self._write_preset(path, name, snapshot[0], config.NEW_PRESET, folder):
             self._notify(_("Preset “{name}” saved").format(name=short(name))
                          + self._unkept_note())
 
@@ -2021,7 +2392,7 @@ class PresetsMixin:
         if not data.folder_kept:
             self._folder_unkept = True      # told with the message of saving
         stored = self._applicable(data["values"])
-        self._preset_file_written(path, stored)
+        self._preset_file_written(path, stored, tuple(a for a in data["values"] if a not in stored))
         self._set_active_preset(path, stored, *self._saved_state(path, stored))
         return True
 
@@ -2040,8 +2411,10 @@ class PresetsMixin:
         showing what changes in it; what else it holds stays. folder: where
         it goes, as at config.write_preset. The file as read now and the
         settings collected now are what is saved, once confirmed
-        (_overwrite_preset()); a file that can't be read as a preset is
-        left as it is, and told so."""
+        (_overwrite_preset()), bound to the wheelbase as it was read then
+        (_save_snapshot()): another device, slot or tuning menu by the time
+        of the answer saves nothing, however equal the values; a file that
+        can't be read as a preset is left as it is, and told so."""
         path = pathlib.Path(path)
         try:
             raw, data = config.read_preset_file(path)
@@ -2051,7 +2424,11 @@ class PresetsMixin:
         name = data.get("name")
         name = new_name or (name if isinstance(name, str) else path.stem)
         stored = data.get("values", {})
-        values = self._collect_values()
+        snapshot = self._save_snapshot()
+        if snapshot is None:
+            self._unsaved_now()
+            return
+        values, token = snapshot
         diff = changes(self._applicable(stored), values)
         body = (_("Settings that change:") if diff else
                 _("The preset already matches the current settings."))
@@ -2069,7 +2446,7 @@ class PresetsMixin:
         dialog.set_response_appearance("overwrite",
                                        Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.connect("response", lambda d, r: self._overwrite_preset(
-            path, name, values, raw, folder) if r == "overwrite" else None)
+            path, name, values, raw, folder, token) if r == "overwrite" else None)
         dialog.present(self)
 
     def confirm_quit(self, quit_now):
@@ -2093,6 +2470,9 @@ class PresetsMixin:
         what it was bound to at a click in the tray menu (apply_from_tray()).
         Applied after the dialog only if it is still so (_apply_preset());
         never bound anew."""
+        if self._tuning_edits_blocked():
+            self._preset_blocked(path)
+            return
         path = pathlib.Path(path)
         name = self._preset_name(path)
         if bound is None:
@@ -2114,7 +2494,7 @@ class PresetsMixin:
         path, name = self.active_preset, self._active_name()
         # What is saved, once asked for: these settings into the preset as
         # it is known now (_save_active_changes())
-        basis, values = dict(self.active_values), self._collect_values()
+        basis, snapshot = dict(self.active_values), self._save_snapshot()
         dialog = Adw.AlertDialog(
             heading=_("Save Changes to “{name}”?").format(name=short(name)), body=body)
         self._show_changes(dialog, diff)
@@ -2132,7 +2512,7 @@ class PresetsMixin:
             log.info("Unsaved changes to preset %s before %s: %s",
                      path.name, what, response)
             if response == "save" and not self._save_active_changes(
-                    path, name, basis, values):
+                    path, name, basis, snapshot):
                 return                      # the error is shown
             if response in ("save", "discard"):
                 then()
@@ -2141,16 +2521,23 @@ class PresetsMixin:
         self._save_dialog = dialog
         dialog.present(self)
 
-    def _save_active_changes(self, path, name, basis, values):
-        """Save values (the settings collected when asked) into the active
-        preset path, as _ask_save_changes() offered: only if it still is
-        the active preset with the values basis it had then, the settings
-        are still values, and its file still holds basis, as far as its
-        values count here (_applicable(); other entries and fields may
-        have changed, they stay). Returns False after an error, shown,
-        nothing written."""
+    def _save_active_changes(self, path, name, basis, snapshot):
+        """Save the settings collected when asked (snapshot, with the
+        context they were read in, _save_snapshot(); None if they couldn't
+        be told to be the wheelbase's) into the active preset path, as
+        _ask_save_changes() offered: only if it still is the active preset
+        with the values basis it had then, the wheelbase is still in that
+        context and the settings are still values, and its file still holds
+        basis, as far as its values count here (_applicable(); other
+        entries and fields may have changed, they stay). Returns False
+        after an error, shown, nothing written."""
+        now = self._save_snapshot()
+        if snapshot is None or now is None:
+            self._unsaved_now()
+            return False
+        values = snapshot[0]
         if (self.active_preset != path or self.active_values != basis
-                or self._collect_values() != values):
+                or now != snapshot):
             self._save_conflict("the active preset or its settings changed")
             return False
         try:
@@ -2171,14 +2558,18 @@ class PresetsMixin:
         if self.active_preset is not None:
             self._confirm_overwrite(self.active_preset)
 
-    def _overwrite_preset(self, path, name, values, expected, folder=config.KEEP):
+    def _overwrite_preset(self, path, name, values, expected, folder=config.KEEP,
+                          token=None):
         """Save values into a preset as _confirm_overwrite() showed it:
         values the settings collected then, expected the bytes its file
-        was read as then. Only if the settings are still values and the
-        file still holds expected; offer undo, which puts back exactly
-        expected."""
-        if self._collect_values() != values:
-            self._save_conflict("the settings changed while asking")
+        was read as then, token the context they were read in. Only if the
+        wheelbase is still in that context (read again now), the settings
+        are still values and the file still holds expected; offer undo,
+        which puts back exactly expected."""
+        snapshot = self._save_snapshot()
+        if snapshot is None or snapshot[1] != token or snapshot[0] != values:
+            self._save_conflict("the settings or the state of the wheelbase "
+                                "changed while asking")
             return
         try:
             old_values = self._applicable(
@@ -2786,6 +3177,8 @@ class PresetsMixin:
                            "get none applied.").format(games=join_names(games))
 
     def _forget_preset_associations(self, path, reason):
+        if self._preset_check is not None and self._preset_check.path == path:
+            self._cancel_preset_check()
         ctx = self._pending_preset
         if ctx is not None and ctx.path == path:
             self._drop_pending_preset(reason)

@@ -49,6 +49,36 @@
          update, and the release build takes the GitHub notes from here.
          Translations: the same element again with xml:lang. -->
     <releases>
+        <release version="2.4.0-beta.5" date="2026-12-22" type="development">
+            <description>
+                <p>Before you update: from this version on, changing tuning values, slots and the tuning menu needs the tuning interface of hid-fanatecff 0.3.0 or newer. With an incompatible driver these writes stay locked. Update the driver first, or keep the Understeer version you use now.</p>
+                <p xml:lang="de">Vor dem Update: Ab dieser Version brauchst du zum Ändern von Tuning-Werten, Slots und Tuning-Menü die Tuning-Schnittstelle von hid-fanatecff 0.3.0 oder neuer. Mit einem inkompatiblen Treiber bleiben diese Schreibfunktionen gesperrt. Aktualisiere zuerst den Treiber oder bleib bei deiner bisherigen Understeer-Version.</p>
+                <p>This beta makes writing tuning settings and handling your files more careful.</p>
+                <p xml:lang="de">Diese Beta geht beim Schreiben von Tuning-Einstellungen und beim Umgang mit deinen Dateien sorgfältiger vor.</p>
+                <ul>
+                    <li>A banner tells you when the tuning interface of the driver can't be used; values can still be read and saved as presets</li>
+                    <li xml:lang="de">Ein Hinweisbalken sagt dir, wenn sich die Tuning-Schnittstelle des Treibers nicht nutzen lässt. Werte lassen sich weiterhin lesen und als Preset speichern</li>
+                    <li>Values are only written while the wheelbase, tuning slot and tuning menu they are meant for can be checked. After a failed write or switch, nothing is written again by itself</li>
+                    <li xml:lang="de">Werte werden nur geschrieben, solange sich die Wheelbase, der Tuning-Slot und das Tuning-Menü prüfen lassen, für die sie gedacht sind. Nach einem fehlgeschlagenen Schreiben oder Umschalten wird nichts von selbst erneut geschrieben</li>
+                    <li>The setup “Auto” is read-only: its values are shown and can be saved as a preset, but not changed</li>
+                    <li xml:lang="de">Das Setup „Auto“ ist schreibgeschützt: Seine Werte werden angezeigt und lassen sich als Preset speichern, aber nicht ändern</li>
+                    <li>Messages about presets and values say what the driver confirmed when reading back, stay long enough to read and keep the reason for a lock on screen</li>
+                    <li xml:lang="de">Meldungen zu Presets und Werten sagen, was der Treiber beim Zurücklesen bestätigt hat, bleiben lang genug stehen und zeigen den Grund einer Sperre dauerhaft an</li>
+                    <li>The information about a setting can be opened while the setting is locked</li>
+                    <li xml:lang="de">Die Informationen zu einer Einstellung lassen sich auch öffnen, während die Einstellung gesperrt ist</li>
+                    <li>Understeer no longer installs a udev rule of its own and no longer asks for a password; without write access, changes are not written</li>
+                    <li xml:lang="de">Understeer installiert keine eigene udev-Regel mehr und fragt nicht mehr nach einem Passwort. Ohne Schreibzugriff werden Änderungen nicht geschrieben</li>
+                    <li>Reset All Tuning Slots has been removed</li>
+                    <li xml:lang="de">„Alle Tuning-Slots zurücksetzen“ wurde entfernt</li>
+                    <li>Paddle Mode 1 is now labelled Clutch Bite Point (CbP)</li>
+                    <li xml:lang="de">Der Paddle-Modus 1 heißt jetzt „Kupplungsschleifpunkt (CbP)“</li>
+                    <li>Saving, renaming and deleting presets and folders, restoring from the trash and importing backups handle failures more safely</li>
+                    <li xml:lang="de">Speichern, Umbenennen und Löschen von Presets und Ordnern, das Wiederherstellen aus dem Papierkorb und das Importieren von Backups gehen mit Fehlern sicherer um</li>
+                </ul>
+                <p>This remains a beta release. It must be downloaded manually from the official GitHub release page. Keep your previous AppImage and back up your settings and presets before switching versions.</p>
+                <p xml:lang="de">Dies ist weiterhin eine Beta. Sie muss von Hand über die offizielle Release-Seite auf GitHub heruntergeladen werden. Behalte dein bisheriges AppImage und sichere deine Einstellungen und Presets, bevor du die Version wechselst.</p>
+            </description>
+        </release>
         <release version="2.4.0-beta.4" date="2026-11-28" type="development">
             <description>
                 <p>Security &amp; Reliability Update: this beta focuses on improving the security and reliability of Understeer's update mechanism and backup handling. It introduces no new hardware features or changes to wheelbase control.</p>

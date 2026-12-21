@@ -11,6 +11,7 @@ UNOBSERVED = "unobserved"       # (2) it couldn't be read reliably
 OBSERVED = "observed"           # (3) read as a valid value
 # Why a value is UNOBSERVED (for the log and the tile)
 MISSING_UNCONFIRMED = "missing-unconfirmed"     # no file, not known why
+CONTEXT_UNCONFIRMED = "context-unconfirmed"     # read from an unbound context
 NO_PERMISSION = "no permission"
 READ_ERROR = "read error"
 INVALID_VALUE = "invalid value"
@@ -27,8 +28,14 @@ def usable(state, cause=None):
 class SettingTile:
     """Wraps the widgets of one setting and exposes get/set of its value.
 
-    `row` is the tile widget; its sensitivity tells whether it can be
-    used, which only set_state() decides (usable()).
+    `card` is the tile widget. `row` is its part with the value and the
+    controls: its sensitivity tells whether the tile can be used, which
+    depends on observation and the current tuning context. The head (name,
+    undo, info) stays outside it, so that the information about a setting
+    can be opened also while it can't be changed.
+
+    on_state, if set, is called whenever the value shown, the baseline or
+    whether it can be used may have changed.
     """
 
     def __init__(self, setting, on_change):
@@ -36,7 +43,9 @@ class SettingTile:
         self.on_change = on_change
         self.baseline = None
         self.state, self.cause = OBSERVED, None     # see set_state()
+        self._tuning_editable = True
         self._silent = False
+        self.on_state = None
         # Auto (value 0 of a setting with "auto") is no place on the
         # slider: the slider then sits at its end and the value says Auto.
         # Hardware without Auto takes its largest value instead.
@@ -45,9 +54,10 @@ class SettingTile:
         self._placing = False       # set() moves the slider, not the user
         kind = setting.get("kind", "slider")
 
-        tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
-                       css_classes=["card", "tile"])
+        tile = self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                                   spacing=6, css_classes=["card", "tile"])
         tile.set_tooltip_text(_(setting["desc"]))
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
 
         # Icon, name, undo and info
         head = Gtk.Box(spacing=10)
@@ -73,6 +83,9 @@ class SettingTile:
         info.add_css_class("flat")
         info.add_css_class("circular")
         info.set_tooltip_text(_("About this setting"))
+        info.update_property([Gtk.AccessibleProperty.LABEL,
+                              Gtk.AccessibleProperty.DESCRIPTION],
+                             [_("About this setting"), _(setting["label"])])
         pop_label = margins(Gtk.Label(label=_(setting["desc"]), wrap=True,
                                       max_width_chars=40), 8)
         popover = Gtk.Popover()
@@ -95,7 +108,7 @@ class SettingTile:
         self.id_label.add_css_class("tile-id")
         value_line.append(self.value_label)
         value_line.append(self.id_label)
-        tile.append(value_line)
+        body.append(value_line)
         self.value_line = value_line
         self.compact = False
 
@@ -135,9 +148,10 @@ class SettingTile:
                 control.set_has_origin(False)
                 control.add_mark(0, Gtk.PositionType.BOTTOM, None)
             self.adj.connect("value-changed", lambda *a: self._slid())
-        tile.append(control)
+        body.append(control)
+        tile.append(body)
 
-        self.row = tile
+        self.row = body
         self._update_label()
 
     def set_compact(self, compact):
@@ -187,6 +201,8 @@ class SettingTile:
     def set(self, value, silent=True):
         """Show value; a slider takes the nearest value it has. Unless
         silent, on_change() follows if the value changed."""
+        if not silent and not self.row.is_sensitive():
+            return
         before = self.get()
         self._silent = self._placing = True
         try:
@@ -224,8 +240,31 @@ class SettingTile:
         self._update_label()
 
     def revert(self):
-        if self.baseline is not None and self.baseline != self.get():
+        if (self.row.is_sensitive() and self.baseline is not None
+                and self.baseline != self.get()):
             self.set(self.baseline, silent=False)
+
+    @property
+    def has_value(self):
+        """Whether the tile shows a value that is a value of the wheelbase
+        (read as valid, or written and not read back, D1), whether it may
+        be edited now or not: unlike row.get_sensitive(), which is that and
+        editable (set_tuning_editable())."""
+        return usable(self.state, self.cause)
+
+    def set_tuning_editable(self, editable):
+        self._tuning_editable = editable
+        self._set_sensitive(editable and usable(self.state, self.cause))
+
+    def _set_sensitive(self, sensitive):
+        """Whether the value and the controls can be used; the head stays."""
+        self.row.set_sensitive(sensitive)
+        if sensitive:
+            self.card.remove_css_class("unusable")
+        else:
+            self.card.add_css_class("unusable")
+        self._update_id_line()
+        self._update_label()        # the undo button follows
 
     def set_state(self, state, cause=None):
         """What is known of the value of the setting (NOT_PROVIDED,
@@ -233,7 +272,7 @@ class SettingTile:
         usable() tells and says why not; a value written and not read back
         (D1) can be used and says so. Shows nothing else, sets no value."""
         self.state, self.cause = state, cause
-        self.row.set_sensitive(usable(state, cause))
+        self._set_sensitive(self._tuning_editable and usable(state, cause))
         if state == OBSERVED:
             text = None
         elif state == NOT_PROVIDED:
@@ -249,7 +288,6 @@ class SettingTile:
         self.id_label.set_label(self.setting["id"] if text is None
                                 else f"{text}  ·  {self.setting['id']}")
         self.id_label.set_tooltip_text(tip)
-        self._update_id_line()
 
     def set_supported(self, supported):
         """Kept for callers of before: OBSERVED or NOT_PROVIDED."""
@@ -271,7 +309,7 @@ class SettingTile:
 
     def _changed(self):
         self._update_label()
-        if not self._silent:
+        if not self._silent and self.row.is_sensitive():
             self.on_change(self)
 
     def format(self, v):
@@ -282,10 +320,13 @@ class SettingTile:
         self.value_label.set_label(self.format(self.get()))
         modified = self.baseline is not None and self.get() != self.baseline
         self.revert_btn.set_opacity(1 if modified else 0)
-        self.revert_btn.set_sensitive(modified)
+        self.revert_btn.set_sensitive(modified and self.row.get_sensitive())
         # Compact tiles have no room to keep for it.
         self.revert_btn.set_visible(modified or not self.compact)
-        if modified:
-            self.row.add_css_class("modified")
-        else:
-            self.row.remove_css_class("modified")
+        for widget in (self.card, self.row):
+            if modified:
+                widget.add_css_class("modified")
+            else:
+                widget.remove_css_class("modified")
+        if self.on_state is not None:
+            self.on_state()

@@ -851,7 +851,7 @@ def test_tuning_mode_source_writes_nothing():
             f = node.func
             called.add(f.attr if isinstance(f, ast.Attribute)
                        else getattr(f, "id", None))
-    assert called == {"read_advanced_mode"}
+    assert called == {"read_mode_strict"}
 
 
 def test_tuning_mode_never_writes(mode_file, tmp_path, monkeypatch):
@@ -920,6 +920,67 @@ def test_mode_file_gone_keeps_last_mode(mode_file):
     mode.attach(str(mode_file))
     mode_file.unlink()
     assert mode.poll() is None and mode.advanced is True
+    assert mode.current is None
+
+
+@pytest.mark.parametrize("text, advanced", [("0\n", False), ("1\n", True)])
+def test_first_strict_mode_after_invalid_observation(mode_file, text, advanced):
+    mode_file.write_text("auto\n")
+    mode = device.TuningMode()
+    mode.attach(str(mode_file))
+    assert mode.current is None and mode.advanced is None
+    mode_file.write_text(text)
+    assert mode.poll() is None and mode.current is advanced
+    assert mode.advanced is advanced
+
+
+@pytest.mark.parametrize("error", [errno.EIO, errno.EACCES, errno.ENOENT])
+@pytest.mark.parametrize("restored, event", [(True, None), (False, "changed")])
+def test_mode_observation_recovers_after_open_failure(mode_file, monkeypatch,
+                                                      error, restored, event):
+    path = str(mode_file)
+    mode = device.TuningMode()
+    replacement = mode_file.with_name("restored-mode")
+    replacement.write_text("1\n" if restored else "0\n")
+    _refuse_writes(monkeypatch)
+    mode.attach(path)
+    assert mode.current is True
+    open_read_only = os.open
+
+    def fail_mode(name, flags, *args, **kwargs):
+        if name == path and not flags & (os.O_WRONLY | os.O_RDWR):
+            raise OSError(error, "synthetic mode read failure", path)
+        return open_read_only(name, flags, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "open", fail_mode)
+        for _ in range(2):
+            assert mode.poll() is None and mode.current is None
+            assert mode.advanced is True
+
+    os.replace(replacement, mode_file)       # the fake driver recovers
+    assert mode.poll() == event and mode.current is restored
+    assert mode.advanced is restored and mode.poll() is None
+
+
+@pytest.mark.parametrize("text", ["auto", "00", "+1", "2", "", "bad"])
+def test_invalid_mode_contents_are_not_current(mode_file, text):
+    mode = device.TuningMode()
+    mode.attach(str(mode_file))
+    mode_file.write_text(text)
+    assert mode.poll() is None and mode.current is None and mode.advanced is True
+
+
+def test_same_mode_path_for_another_identity_starts_without_a_hold(mode_file):
+    mode = device.TuningMode()
+    path = str(mode_file)
+    mode.attach(path, identity="first wheelbase")
+    assert mode.current is True
+    mode_file.write_text("auto\n")
+    mode.attach(path, identity="replacement wheelbase")
+    assert mode.path == path and mode.current is None and mode.advanced is None
+    mode_file.write_text("0\n")
+    assert mode.poll() is None and mode.current is False and mode.advanced is False
 
 
 def test_mode_file_read_only(mode_file, no_write_access):
@@ -945,9 +1006,12 @@ def test_attach_again_reads_the_new_file(mode_file, tmp_path):
 
 
 def test_slots_in_menu():
-    """Standard has Auto and Custom (auto and 1), Advanced the slots."""
+    """Standard has Auto and Custom (auto and 1), Advanced the slots; Auto
+    first in either, in Advanced only for a model shown to take it."""
     assert device.slots_in_menu(False, 5) == [0, 1]
+    assert device.slots_in_menu(False, 5, True) == [0, 1]
     assert device.slots_in_menu(True, 5) == [1, 2, 3, 4, 5]
+    assert device.slots_in_menu(True, 5, auto=True) == [0, 1, 2, 3, 4, 5]
     assert device.slots_in_menu(None, 6) == [1, 2, 3, 4, 5, 6]   # no mode file
 
 
@@ -1953,7 +2017,9 @@ def test_building_blocks_only_look(sysfs, tmp_path, no_center_opened, denied_pat
     """None of them writes: every byte below the fake sysfs stays. Giving
     a permit and checking it again write nothing either."""
     _denied, attempts = denied_paths
-    d, _hid = _tuning(sysfs, tmp_path, SLOT="auto", advanced_mode=0, FF=50)
+    d, _hid = _tuning(sysfs, tmp_path, SLOT="1", advanced_mode=0, FF=50)
+    on_auto, _ahid = _tuning(sysfs, tmp_path, name="0003:0EB7:0020.0007",
+                             SLOT="auto", advanced_mode=0, FF=50)
     before = _contents(tmp_path)
     device.slot_interface(str(d))
     device.read_slot_strict(str(d / "SLOT"), 5)
@@ -1963,6 +2029,12 @@ def test_building_blocks_only_look(sysfs, tmp_path, no_center_opened, denied_pat
     guard = device.TuningGuard()
     permit = _permit(guard, _expect(guard, d), attrs={"FF"})
     assert device.revalidate(permit) is None
+    # Auto: values are refused, a switch from it is given and checked as any
+    expected = _expect(guard, on_auto)
+    assert device.check_tuning(guard, expected, device.OP_VALUES, {"FF"}) == (
+        None, device.REFUSED_AUTO_READ_ONLY)
+    switch = _permit(guard, expected, device.OP_SLOT, {"SLOT"}, 1)
+    assert device.revalidate(switch) is None
     assert attempts == []
     assert driver.opened == []
     assert _contents(tmp_path) == before
@@ -2033,7 +2105,7 @@ def test_the_app_writes_the_wheelbase_only_under_the_guard():
         ("understeer/ui/window.py", "_observe_state")]
     assert [(p, o) for p, o, c, _l in sites["release"]
             if ast.unparse(c.func).endswith("guard.release")] == [
-        ("understeer/ui/window.py", "_follow_switch")]
+        ("understeer/ui/window.py", "_load_from_device")]
     # The only flags that open to write, only in _write_in(); open() to
     # write only in write_values(), which refuses tuning paths
     tree = ast.parse((ROOT / "understeer" / "device.py").read_text(encoding="utf-8"))
@@ -2046,6 +2118,30 @@ def test_the_app_writes_the_wheelbase_only_under_the_guard():
                     isinstance(a, ast.Constant) and isinstance(a.value, str)
                     and set(a.value) & set("wax+") for a in call.args[1:2]):
                 assert fn.name == "write_values", text
+
+
+def test_no_special_permit_is_left_to_switch_a_held_guard():
+    """RT.6a: the RT.4 special permit (a single slot write inside a held
+    Advanced Auto guard) is gone with the reason for it: Auto is a valid
+    state, released and switched from like any other, with the regular
+    expectation, permit and switch. No name of it is left in the app, and
+    nothing in it bypasses guard.busy."""
+    gone = {"can_recover_slot", "check_slot_recovery", "_auto_recovery_state",
+            "_auto_recovery", "_auto_recovery_used", "_slot_recovery_ready",
+            "_advanced_auto", "recovery", "permitted_slots"}
+    for file in sorted((ROOT / "understeer").rglob("*.py")):
+        tree = ast.parse(file.read_text(encoding="utf-8"))
+        names = ({n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+                 | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+                 | {n.name for n in ast.walk(tree)
+                    if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+                 | {a.arg for n in ast.walk(tree) if isinstance(n, ast.arguments)
+                    for a in n.args + n.kwonlyargs}
+                 | {t.target.id for t in ast.walk(tree)
+                    if isinstance(t, ast.AnnAssign) and isinstance(t.target, ast.Name)})
+        assert not names & gone, (file, names & gone)
+    # The only reasons a switch is let go are the ones release() reads now
+    assert "recovery" not in inspect.getsource(device)
 
 
 def test_reset_center_and_the_tuning_menu_are_never_written():
@@ -2099,7 +2195,7 @@ def test_nothing_is_written_again_or_by_itself():
         ("understeer/ui/presets.py", "_ask_apply_preset"),
         ("understeer/ui/window.py", "_check_games")]
     automatic = {"_check_device", "_check_plugged", "_detect_device",
-                 "_check_tuning_mode", "_follow_switch", "_read_after_switch",
+                 "_check_tuning_mode", "_follow_switch", "_check_preset",
                  "_switch_ended", "_load_from_device", "_observe_state",
                  "_check_wheel", "_check_capabilities", "_refresh_device_state",
                  "_device_changed"}
@@ -2107,7 +2203,8 @@ def test_nothing_is_written_again_or_by_itself():
               "_flush_pending", "flush_live", "_flush_live", "_flush_before_switch",
               "_apply_values", "_apply_preset", "_apply_preset_values",
               "_ask_apply_preset", "apply_from_tray", "_on_slot_selected",
-              "_on_mode_chosen", "set_selected", "set_active"}
+              "_show_preset_name", "check_slot_recovery",
+              "_preset_blocked", "_on_mode_chosen", "set_selected", "set_active"}
     seen = set()
     for file in sorted((ROOT / "understeer" / "ui").glob("*.py")):
         tree = ast.parse(file.read_text(encoding="utf-8"))
@@ -2122,7 +2219,7 @@ def test_nothing_is_written_again_or_by_itself():
                 name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
                 assert name not in acting, (fn.name, ast.unparse(call))
     assert {"_check_device", "_check_plugged", "_detect_device", "_check_tuning_mode",
-            "_follow_switch", "_read_after_switch", "_load_from_device",
+            "_follow_switch", "_check_preset", "_load_from_device",
             "_observe_state"} <= seen
 
 
@@ -2258,19 +2355,64 @@ def test_read_mode_strict(tmp_path):
 @pytest.mark.parametrize("advanced, count, slots", [
     (False, 5, (0, 1)),
     (False, 15, (0, 1)),
-    (True, 5, (1, 2, 3, 4, 5)),
-    (True, 15, (1, 2, 3, 4, 5)),
-    (True, 3, (1, 2, 3)),
-    (True, 0, ()),
+    (True, 5, (0, 1, 2, 3, 4, 5)),
+    (True, 15, (0, 1, 2, 3, 4, 5)),
+    (True, 3, (0, 1, 2, 3)),
+    (True, 0, (0,)),
     (None, 5, ()),
     (1, 5, ()),
     (True, "5", ()),
     (True, True, ()),
 ])
-def test_permitted_slots(advanced, count, slots):
-    """Standard: Auto and slot 1; Advanced: slots 1 to at most 5, never
-    Auto."""
-    assert device.permitted_slots(advanced, count) == slots
+def test_observable_slots(advanced, count, slots):
+    """The states the wheelbase may be read in and be valid: Standard Auto
+    and slot 1; Advanced Auto and slots 1 to at most 5. Auto is one of them
+    in both menus: it says nothing about what may be written or switched
+    to."""
+    assert device.observable_slots(advanced, count) == slots
+
+
+@pytest.mark.parametrize("advanced, count, auto, slots", [
+    (False, 5, False, (0, 1)),
+    (False, 5, True, (0, 1)),
+    (True, 5, False, (1, 2, 3, 4, 5)),
+    (True, 15, False, (1, 2, 3, 4, 5)),
+    (True, 5, True, (0, 1, 2, 3, 4, 5)),
+    (True, 3, True, (0, 1, 2, 3)),
+    (True, 0, False, ()),
+    (None, 5, True, ()),
+    (1, 5, True, ()),
+    (True, "5", True, ()),
+    (True, True, True, ()),
+])
+def test_selectable_slots(advanced, count, auto, slots):
+    """What may be switched to: in Standard Auto and slot 1, in Advanced
+    slots 1 to at most 5, and Auto only where it is offered."""
+    assert device.selectable_slots(advanced, count, auto) == slots
+
+
+def test_advanced_auto_is_offered_for_no_model_yet():
+    """The only identification is the USB product id, shared by the CSL DD,
+    DD Pro and ClubSport DD (and not told apart by the driver either):
+    nothing is offered Auto in the Advanced menu from it alone. An Advanced
+    menu found on Auto is another matter (observable_slots())."""
+    assert device.ADVANCED_AUTO_MODELS == frozenset()
+    for hid in (f"/sys/devices/x/{BASE}", BASE, "0003:0EB7:0020.0001",
+                "0003:0EB7:0E03.0005", "0003:0EB7:0006.0003", "0020", "x",
+                "", None, 20, b"0003:0EB7:0020.0005"):
+        assert device.advanced_auto_offered(hid) is False
+
+
+def test_advanced_auto_is_offered_for_the_models_listed(monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(device, "ADVANCED_AUTO_MODELS", frozenset({"0EB7:0020"}))
+        assert device.advanced_auto_offered(f"/sys/devices/x/{BASE}") is True
+        assert device.advanced_auto_offered("0003:0eb7:0020.0009") is True
+        for hid in ("0003:0EB7:0E03.0005", "0003:0EB7:0006.0003", "0020",
+                    "", None, 20, b"0003:0EB7:0020.0005",
+                    "0003:0EB7:00200.0005"):
+            assert device.advanced_auto_offered(hid) is False
+    assert device.advanced_auto_offered(f"/sys/devices/x/{BASE}") is False
 
 
 # -- writing tuning settings under a permit ----------------------------------
@@ -2478,6 +2620,11 @@ def _alter(tmp_path, d, hid, change):
         _set(d, "advanced_mode", "0\n")
     elif change == "Auto in Advanced":
         _set(d, "SLOT", "auto\n")
+    elif change == "slot 3 in Standard":
+        _set(d, "SLOT", "3\n")
+        _set(d, "advanced_mode", "0\n")
+    elif change == "slot 6 in Advanced":
+        _set(d, "SLOT", "6\n")
     elif change == "slot not ready":
         _set(d, "SLOT", "-1\n")
     elif change == "slot invalid":
@@ -2774,7 +2921,9 @@ def test_write_tuning_checks_what_it_opened(sysfs, tmp_path, monkeypatch,
 @pytest.mark.parametrize("change, reason", [
     ("slot", device.REFUSED_SLOT),
     ("mode", device.REFUSED_MODE),
-    ("Auto in Advanced", device.REFUSED_NOT_PERMITTED),
+    ("Auto in Advanced", device.REFUSED_SLOT),
+    ("slot 3 in Standard", device.REFUSED_MODE),
+    ("slot 6 in Advanced", device.REFUSED_SLOT),
     ("slot not ready", device.REFUSED_SLOT),
     ("slot invalid", device.REFUSED_SLOT),
     ("mode invalid", device.REFUSED_MODE),
@@ -2891,6 +3040,207 @@ def test_read_back_after_a_failed_write_proves_nothing(sysfs, tmp_path, driver):
     again = device.write_tuning(permit, values)
     assert again.refused and not again.written
     assert [n for n, _b in driver.writes] == ["FF", "SEN"]
+
+
+# -- Auto: a valid state whose values are never written ----------------------
+ALL_VALUES = tuple(sorted(device._OP_ATTRS[device.OP_VALUES]))
+
+
+@pytest.mark.parametrize("mode", ["0", "1"])
+def test_the_values_of_auto_are_never_written(sysfs, tmp_path, driver, mode):
+    """Auto, in the Standard and in the Advanced menu: no permit for any
+    setting, alone or together, nothing opened, nothing written. The
+    guard says so itself (REFUSED_AUTO_READ_ONLY), whatever the app does."""
+    d, _hid = _base(sysfs, tmp_path, slot="auto", mode=mode)
+    guard = device.TuningGuard()
+    expected = _expect(guard, d)
+    assert (expected.slot, expected.advanced) == (0, mode == "1")
+    for attrs in [{name} for name in ALL_VALUES] + [set(ALL_VALUES), {"FF", "SEN"}]:
+        assert device.check_tuning(guard, expected, device.OP_VALUES, attrs) == (
+            None, device.REFUSED_AUTO_READ_ONLY)
+    # What is wrong with the request itself is told first, as always
+    assert device.check_tuning(guard, expected, device.OP_VALUES, {"SLOT"}) == (
+        None, device.REFUSED_ATTRIBUTE)
+    assert device.check_tuning(guard, expected, device.OP_VALUES, {"FF"}, 3) == (
+        None, device.REFUSED_VALUE)
+    assert driver.opened == [] and driver.writes == []
+    assert not guard.busy
+
+
+@pytest.mark.parametrize("mode", ["0", "1"])
+def test_a_permit_for_values_is_refused_again_on_auto_before_each_write(
+        sysfs, tmp_path, driver, mode):
+    """A permit however it came about (here: made by hand for an
+    expectation bound to Auto and registered with the guard, as no path of
+    the app can) writes nothing: the guard asks again before every write."""
+    d, _hid = _base(sysfs, tmp_path, slot="auto", mode=mode)
+    guard = device.TuningGuard()
+    expected = _expect(guard, d)
+    forged = device.TuningPermit(guard, expected, device.OP_VALUES, frozenset({"FF", "SEN"}))
+    guard._register_permit(forged)
+    assert device.revalidate(forged) == device.REFUSED_AUTO_READ_ONLY
+    result = device.write_tuning(forged, {"FF": 1, "SEN": 2})
+    assert result.refused == (("FF", device.REFUSED_AUTO_READ_ONLY),)
+    assert result.not_tried == ("SEN",) and not result.written
+    assert driver.opened == [] and driver.writes == []
+
+
+@pytest.mark.parametrize("mode", ["0", "1"])
+def test_a_values_permit_goes_stale_when_the_wheelbase_moves_to_auto(
+        sysfs, tmp_path, driver, mode):
+    """A permit for slot 1 made before, the wheelbase on Auto by the time
+    of the write: refused for what is read now (REFUSED_SLOT), nothing
+    opened."""
+    d, _hid = _base(sysfs, tmp_path, slot="1", mode=mode)
+    guard = device.TuningGuard()
+    permit = _permit(guard, _expect(guard, d), attrs={"FF", "SEN"})
+    _set(d, "SLOT", "auto\n")              # chosen on the wheelbase
+    assert device.revalidate(permit) == device.REFUSED_SLOT
+    result = device.write_tuning(permit, {"FF": 1, "SEN": 2})
+    assert result.refused == (("FF", device.REFUSED_SLOT),)
+    assert driver.opened == [] and driver.writes == []
+
+
+@pytest.mark.parametrize("stale, reason", [
+    ("slot", device.REFUSED_SLOT),
+    ("mode", device.REFUSED_MODE),
+    ("slot 6 in Advanced", device.REFUSED_SLOT),
+    ("plugged in again", device.REFUSED_GENERATION),
+    ("no CENTER", device.REFUSED_INTERFACE),
+    ("gone", device.REFUSED_GENERATION),
+])
+def test_auto_read_only_never_hides_the_real_reason_of_a_stale_context(
+        sysfs, tmp_path, driver, stale, reason):
+    """The state read now comes first: an expectation bound to Auto that
+    no longer fits is told as that, not as Auto being read only."""
+    d, hid = _base(sysfs, tmp_path, slot="auto", mode="1")
+    guard = device.TuningGuard()
+    expected = _expect(guard, d)
+    _alter(tmp_path, d, hid, stale)
+    assert device.check_tuning(guard, expected, device.OP_VALUES, {"FF"}) == (
+        None, reason)
+    assert driver.opened == []
+
+
+def test_a_seen_change_still_comes_before_auto_read_only(sysfs, tmp_path, driver):
+    """Auto, seen otherwise in between and back: stale (REFUSED_GENERATION),
+    as for any state."""
+    d, _hid = _base(sysfs, tmp_path, slot="auto", mode="1")
+    guard = device.TuningGuard()
+    expected = _expect(guard, d)
+    _set(d, "SLOT", "2\n")
+    guard.observe(d)
+    _set(d, "SLOT", "auto\n")
+    assert device.check_tuning(guard, expected, device.OP_VALUES, {"FF"}) == (
+        None, device.REFUSED_GENERATION)
+
+
+@pytest.mark.parametrize("mode, target, text", [
+    ("0", 1, b"1"),         # Standard: Auto -> Custom
+    ("1", 3, b"3"),         # Advanced: Auto -> slot 3
+])
+def test_leaving_auto_is_a_regular_switch(sysfs, tmp_path, driver, mode, target, text):
+    d, _hid, guard, clock, _e, change = _slot_change(
+        sysfs, tmp_path, driver, target, slot="auto", mode=mode)
+    assert driver.writes == [("SLOT", text)]
+    assert guard.busy and change.state == device.CHANGE_WAITING
+    _set(d, "SLOT", f"{target}\n")
+    clock.now = 101.0
+    assert change.poll() == device.CHANGE_CONFIRMED
+    assert guard.release(change, folder=d, sample=device.sample_tuning(d)) is None
+    fresh = _expect(guard, d)
+    assert fresh.slot == target
+    assert device.check_tuning(guard, fresh, device.OP_VALUES, {"FF"})[1] is None
+    assert driver.writes == [("SLOT", text)]
+
+
+def test_entering_auto_in_standard_is_a_regular_switch(sysfs, tmp_path, driver):
+    d, _hid, guard, clock, _e, change = _slot_change(
+        sysfs, tmp_path, driver, 0, slot="1", mode="0")
+    assert driver.writes == [("SLOT", b"auto")]
+    _set(d, "SLOT", "auto\n")
+    clock.now = 101.0
+    assert change.poll() == device.CHANGE_CONFIRMED
+    assert guard.release(change, folder=d, sample=device.sample_tuning(d)) is None
+    assert not guard.busy
+    fresh = _expect(guard, d)
+    assert (fresh.slot, fresh.advanced) == (0, False)
+    assert device.check_tuning(guard, fresh, device.OP_VALUES, {"FF"}) == (
+        None, device.REFUSED_AUTO_READ_ONLY)
+
+
+def test_auto_is_no_target_in_the_advanced_menu_of_a_model_not_listed(
+        sysfs, tmp_path, driver, monkeypatch):
+    """Switching to Auto in the Advanced menu only for a model listed
+    (ADVANCED_AUTO_MODELS): none yet, so nothing opened; listed, the same
+    wheelbase takes it as a regular switch. Standard's Auto isn't bound to
+    it."""
+    d, _hid = _base(sysfs, tmp_path, slot="2", mode="1")
+    guard = device.TuningGuard()
+    expected = _expect(guard, d)
+    assert expected.auto is False
+    assert device.check_tuning(guard, expected, device.OP_SLOT, {"SLOT"}, 0) == (
+        None, device.REFUSED_VALUE)
+    assert driver.opened == []
+    with monkeypatch.context() as m:
+        m.setattr(device, "ADVANCED_AUTO_MODELS", frozenset({"0EB7:0020"}))
+        listed = _expect(guard, d)
+        assert listed.auto is True
+        # what was asked of the state before still isn't the listed one's
+        assert device.check_tuning(guard, expected, device.OP_SLOT, {"SLOT"}, 0) == (
+            None, device.REFUSED_VALUE)
+        permit = _permit(guard, listed, device.OP_SLOT, {"SLOT"}, 0)
+        change = device.SlotChange.start(permit, _Clock())
+    assert driver.writes == [("SLOT", b"auto")]
+    _set(d, "SLOT", "auto\n")
+    assert change.poll() == device.CHANGE_CONFIRMED
+    assert guard.release(change) is None
+    assert _expect(guard, d).slot == 0
+    # a model with another product id isn't offered it
+    other, _ohid = _plug_new(sysfs, tmp_path, name="0003:0EB7:0E03.0005", slot="2")
+    with monkeypatch.context() as m:
+        m.setattr(device, "ADVANCED_AUTO_MODELS", frozenset({"0EB7:0020"}))
+        guard2 = device.TuningGuard()
+        assert _expect(guard2, other).auto is False
+
+
+@pytest.mark.parametrize("mode", ["0", "1"])
+def test_a_value_lock_survives_a_visit_to_auto(sysfs, tmp_path, driver, mode):
+    """A failed value write holds values back until another slot or menu is
+    read: switching to Auto and back to the slot it failed in lifts
+    nothing (Auto is no way around it); the hold is not asked on Auto,
+    which refuses values for its own reason."""
+    slot = "1"
+    d, _hid = _base(sysfs, tmp_path, slot=slot, mode=mode)
+    guard, clock = device.TuningGuard(), _Clock()
+    expected = _expect(guard, d)
+    permit = _permit(guard, expected, attrs={"FF", "SEN"})
+    driver.fail["SEN"] = errno.EIO
+    result = device.write_tuning(permit, {"FF": 11, "SEN": 900})
+    assert [n for n, _e in result.failed] == ["SEN"]
+    driver.fail.clear()
+    _values_refused(guard, d)
+    # into Auto, regularly (Auto is a target in Standard; in Advanced of a
+    # model listed)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(device, "ADVANCED_AUTO_MODELS", frozenset({"0EB7:0020"}))
+        to_auto = device.SlotChange.start(
+            _permit(guard, _expect(guard, d), device.OP_SLOT, {"SLOT"}, 0), clock)
+    _set(d, "SLOT", "auto\n")
+    assert to_auto.poll() == device.CHANGE_CONFIRMED
+    assert guard.release(to_auto) is None
+    on_auto = _expect(guard, d)
+    assert device.check_tuning(guard, on_auto, device.OP_VALUES, {"FF"}) == (
+        None, device.REFUSED_AUTO_READ_ONLY)
+    # ... and back to the slot it failed in
+    back = device.SlotChange.start(
+        _permit(guard, on_auto, device.OP_SLOT, {"SLOT"}, int(slot)), clock)
+    _set(d, "SLOT", f"{slot}\n")
+    clock.now = 101.0
+    assert back.poll() == device.CHANGE_CONFIRMED
+    assert guard.release(back) is None
+    _values_refused(guard, d)
+    assert [n for n, _b in driver.writes] == ["FF", "SEN", "SLOT", "SLOT"]
 
 
 # -- switching slot and tuning menu ------------------------------------------
@@ -3119,6 +3469,202 @@ def test_mode_switch_to_a_menu_without_the_slot(sysfs, tmp_path, driver):
     assert guard.release(change) is None
     assert _expect(guard, d).slot == 0
     assert driver.writes == [("advanced_mode", b"0")]
+
+
+@pytest.mark.parametrize("start_slot", ["2", "auto", "1"])
+def test_standard_auto_to_advanced_auto_is_released(sysfs, tmp_path, driver, start_slot):
+    """Auto is a valid state in the Advanced menu too: a switch to it is let
+    go like any other once it is read back (it used to stay held until a
+    slot was chosen on the wheelbase). Replaces the held-guard test of
+    RT.4 (test_advanced_auto_waits_for_a_manual_slot)."""
+    d, _hid = _base(sysfs, tmp_path, slot=start_slot)
+    guard, clock = device.TuningGuard(), _Clock()
+    expected = _expect(guard, d)
+    to_standard = device.ModeChange.start(
+        _permit(guard, expected, device.OP_MODE, {"advanced_mode"}, False), clock)
+    _set(d, "advanced_mode", "0\n")
+    _set(d, "SLOT", "auto\n")
+    assert to_standard.poll() == device.CHANGE_CONFIRMED
+    assert guard.release(to_standard) is None
+    assert not guard.busy
+    to_advanced = device.ModeChange.start(
+        _permit(guard, _expect(guard, d), device.OP_MODE, {"advanced_mode"}, True), clock)
+    _set(d, "advanced_mode", "1\n")
+    assert to_advanced.poll() == device.CHANGE_CONFIRMED
+    assert device.sample_tuning(d)[2:] == (0, True)
+    assert (to_advanced.slot, to_advanced.slot_permitted) == (0, True)
+    assert guard.busy and device.expect_tuning(guard, str(d), 5) == (
+        None, device.REFUSED_BUSY)
+    assert guard.release(to_advanced, folder=d, sample=device.sample_tuning(d)) is None
+    assert not guard.busy
+    fresh = _expect(guard, d)
+    assert (fresh.slot, fresh.advanced) == (0, True)
+    assert device.check_tuning(guard, fresh, device.OP_VALUES, {"FF"}) == (
+        None, device.REFUSED_AUTO_READ_ONLY)
+    assert driver.writes == [("advanced_mode", b"0"), ("advanced_mode", b"1")]
+
+
+def test_advanced_auto_to_standard_auto_is_released(sysfs, tmp_path, driver):
+    d, _hid = _base(sysfs, tmp_path, slot="auto", mode="1")
+    guard, clock = device.TuningGuard(), _Clock()
+    change = device.ModeChange.start(
+        _permit(guard, _expect(guard, d), device.OP_MODE, {"advanced_mode"}, False), clock)
+    assert guard.busy and driver.writes == [("advanced_mode", b"0")]
+    assert change.poll() == device.CHANGE_WAITING
+    assert guard.release(change) == device.REFUSED_BUSY      # still waiting
+    _set(d, "advanced_mode", "0\n")
+    assert change.poll() == device.CHANGE_CONFIRMED
+    assert (change.slot, change.slot_changed, change.slot_permitted) == (0, False, True)
+    assert guard.release(change) is None
+    fresh = _expect(guard, d)
+    assert (fresh.slot, fresh.advanced) == (0, False)
+    assert driver.writes == [("advanced_mode", b"0")]
+
+
+@pytest.mark.parametrize(("observed_slot", "now", "state"), [
+    (2, 101.0, device.CHANGE_CONFIRMED),
+    (2, 102.0, device.CHANGE_TIMED_OUT),
+    (1, 101.0, device.CHANGE_ELSEWHERE),
+    (0, 102.0, device.CHANGE_TIMED_OUT),
+])
+def test_slot_from_advanced_auto_is_a_regular_single_write(
+        sysfs, tmp_path, driver, observed_slot, now, state):
+    """From Advanced Auto a manual slot is chosen with the regular
+    expectation, permit and switch: one write, held until a new state is
+    read. What RT.4's special permit did (test_advanced_auto_app_slot_is_a_
+    single_write) is this."""
+    d, _hid, guard, clock, mode = _mode_change(sysfs, tmp_path, driver, True, slot="auto")
+    _set(d, "advanced_mode", "1\n")
+    assert mode.poll() == device.CHANGE_CONFIRMED
+    assert guard.release(mode) is None
+    expected = _expect(guard, d)
+    assert (expected.slot, expected.advanced) == (0, True)
+    for invalid in (0, 6, True, "2", None, -1):
+        assert device.check_tuning(guard, expected, device.OP_SLOT, {"SLOT"},
+                                   invalid) == (None, device.REFUSED_VALUE)
+    permit = _permit(guard, expected, device.OP_SLOT, {"SLOT"}, 2)
+    assert device.write_tuning(permit, {"FF": 40}).refused
+    assert device.write_tuning(permit, {"SLOT": 1}).refused
+    change = device.SlotChange.start(permit, clock)
+    assert guard.busy and guard.change is change
+    assert device.revalidate(permit) == device.REFUSED_SPENT
+    assert device.check_tuning(guard, expected, device.OP_SLOT, {"SLOT"}, 1) == (
+        None, device.REFUSED_BUSY)
+    _set(d, "SLOT", f"{observed_slot}\n" if observed_slot else "auto\n")
+    clock.now = now
+    assert change.poll() == state
+    if not observed_slot:
+        assert guard.release(change) == device.REFUSED_UNCHANGED
+        _set(d, "SLOT", "2\n")
+        assert change.poll() == state
+    assert guard.release(change, folder=d, sample=device.sample_tuning(d)) is None
+    assert driver.writes == [("advanced_mode", b"1"), ("SLOT", b"2")]
+
+
+@pytest.mark.parametrize("change_", ["slot", "mode", "identity", "interface"])
+def test_a_permit_from_advanced_auto_goes_stale(
+        sysfs, tmp_path, driver, monkeypatch, change_):
+    """The permit to leave Advanced Auto is an ordinary one: another state
+    seen, another folder or another interface before the write refuse it,
+    nothing is opened to write, nothing is held."""
+    d, _hid = _base(sysfs, tmp_path, slot="auto")
+    guard, clock = device.TuningGuard(), _Clock()
+    permit = _permit(guard, _expect(guard, d), device.OP_SLOT, {"SLOT"}, 2)
+    with monkeypatch.context():
+        if change_ in ("slot", "mode"):
+            attr = "SLOT" if change_ == "slot" else "advanced_mode"
+            _set(d, attr, "1\n" if change_ == "slot" else "0\n")
+            guard.observe(d)
+            _set(d, attr, "auto\n" if change_ == "slot" else "1\n")
+        elif change_ == "identity":
+            _replug(tmp_path, d)
+        else:
+            (d / device.CENTER).rename(d / "was-center")
+        refused = device.SlotChange.start(permit, clock)
+    assert refused.result.refused and not refused.result.attempted
+    assert not guard.busy
+    assert device.revalidate(permit) == device.REFUSED_SPENT
+    assert driver.writes == [] and driver.opened == []
+
+
+def test_advanced_auto_observed_at_start_is_a_valid_state(sysfs, tmp_path, driver):
+    """An Advanced menu found on Auto (the app started there, or the wheel
+    was set to it) is read, bound and switched from like any state; only
+    its values are never written. It used to be refused as a slot the menu
+    doesn't offer, with a guard held after Standard to Advanced."""
+    d, _hid = _base(sysfs, tmp_path, slot="auto")
+    guard = device.TuningGuard()
+    assert device.sample_tuning(d)[2:] == (0, True)
+    expected, why = device.expect_tuning(guard, str(d), 5)
+    assert why is None
+    assert (expected.slot, expected.advanced) == (0, True)
+    assert device.check_tuning(guard, expected, device.OP_VALUES, {"FF"}) == (
+        None, device.REFUSED_AUTO_READ_ONLY)
+    assert device.check_tuning(guard, expected, device.OP_MODE,
+                               {"advanced_mode"}, False)[1] is None
+    assert device.check_tuning(guard, expected, device.OP_SLOT, {"SLOT"}, 3)[1] is None
+    for name in ("can_recover_slot", "check_slot_recovery", "_auto_recovery_state"):
+        assert not hasattr(device, name), name
+    assert "recovery" not in {f.name for f in dataclasses.fields(device.TuningPermit)}
+    assert driver.writes == [] and driver.opened == []
+
+
+def test_advanced_auto_rechecks_context_at_the_write(sysfs, tmp_path, driver):
+    """The wheelbase switches menu between permit and write: the regular
+    check right before the write refuses it (REFUSED_MODE); nothing opened."""
+    d, _hid = _base(sysfs, tmp_path, slot="auto")
+    guard, clock = device.TuningGuard(), _Clock()
+    permit = _permit(guard, _expect(guard, d), device.OP_SLOT, {"SLOT"}, 2)
+    _set(d, "advanced_mode", "0\n")
+    refused = device.SlotChange.start(permit, clock)
+    assert refused.result.refused == (("SLOT", device.REFUSED_MODE),)
+    assert not refused.result.attempted and not guard.busy
+    assert driver.writes == [] and driver.opened == []
+
+
+def test_advanced_auto_slot_write_failure_keeps_guard_held(sysfs, tmp_path, driver):
+    d, _hid = _base(sysfs, tmp_path, slot="auto")
+    guard, clock = device.TuningGuard(), _Clock()
+    permit = _permit(guard, _expect(guard, d), device.OP_SLOT, {"SLOT"}, 2)
+    driver.fail["SLOT"] = errno.EIO
+    change = device.SlotChange.start(permit, clock)
+    assert change.result.attempted == ("SLOT",)
+    assert change.state == device.CHANGE_NOT_WRITTEN
+    assert guard.busy and guard.change is change
+    assert device.expect_tuning(guard, str(d), 5) == (None, device.REFUSED_BUSY)
+    assert guard.release(change) == device.REFUSED_UNCHANGED
+    _set(d, "SLOT", "1\n")
+    sample = device.sample_tuning(d)
+    _set(d, "SLOT", "2\n")
+    assert guard.release(change, folder=d, sample=sample) == device.REFUSED_GENERATION
+    assert guard.change is change
+    _set(d, "SLOT", "1\n")
+    assert guard.release(change, folder=d, sample=sample) is None
+    assert driver.writes == [("SLOT", b"2")]
+
+
+@pytest.mark.parametrize("state, reason", [
+    (("6", "1"), device.REFUSED_SLOT),          # the driver switches to 1-5 only
+    (("3", "0"), device.REFUSED_NOT_PERMITTED),  # Standard has Auto and Custom
+    (("2", "0"), device.REFUSED_NOT_PERMITTED),
+    (("-1", "1"), device.REFUSED_SLOT),
+    (("0", "1"), device.REFUSED_SLOT),
+    (("1", "2"), device.REFUSED_MODE),
+    (("x", "0"), device.REFUSED_SLOT),
+])
+def test_release_stays_held_for_a_state_that_isnt_valid(
+        sysfs, tmp_path, driver, state, reason):
+    """Auto is valid; every other state a menu doesn't have, unreadable or
+    unstable still holds the switch (nothing written, no permit)."""
+    d, _hid, guard, _clock, _e, change = _slot_change(sysfs, tmp_path, driver, 3)
+    slot, mode = state
+    _set(d, "SLOT", f"{slot}\n")
+    _set(d, "advanced_mode", f"{mode}\n")
+    change.poll()
+    assert guard.release(change) == reason
+    assert guard.busy
+    assert device.expect_tuning(guard, str(d), 5) == (None, device.REFUSED_BUSY)
+    assert driver.writes == [("SLOT", b"3")]
 
 
 def test_mode_switch_not_read_back_in_time(sysfs, tmp_path, driver):
@@ -3369,12 +3915,13 @@ def test_no_release_for_a_folder_not_found_now(sysfs, tmp_path, driver, which):
     ("slot not ready", device.REFUSED_SLOT),
     ("slot invalid", device.REFUSED_SLOT),
     ("mode invalid", device.REFUSED_MODE),
-    ("Auto in Advanced", device.REFUSED_NOT_PERMITTED),
+    ("slot 3 in Standard", device.REFUSED_NOT_PERMITTED),
+    ("slot 6 in Advanced", device.REFUSED_SLOT),
 ])
 def test_no_release_for_an_unfit_new_folder(sysfs, tmp_path, driver, change_,
                                             reason):
     """A new folder with another interface, a slot or menu not ready, or
-    a slot the menu doesn't offer: held, nothing written."""
+    a slot the menu doesn't have: held, nothing written."""
     d, guard, _expected, change = _held(sysfs, tmp_path, driver, "slot")
     writes = list(driver.writes)
     _unplug(tmp_path, d)
@@ -3944,6 +4491,21 @@ def test_a_change_seen_lets_no_held_switch_go(sysfs, tmp_path, driver, op):
     fresh = _expect(guard, d)
     assert device.write_tuning(_permit(guard, fresh, attrs={"FF"}),
                                {"FF": 4}).written == ("FF",)
+
+
+def test_asking_for_a_value_lock_lifts_nothing(sysfs, tmp_path, driver):
+    """values_locked() only tells: held back on the slot and menu of the
+    failure, not on another; asking changes nothing in the guard."""
+    d, _hid, guard, _spare = _locked(sysfs, tmp_path, driver, slot="1")
+    locks = dict(guard._locks)
+    (identity, lock), = locks.items()
+    slot, advanced = lock.baseline
+    assert guard.values_locked(identity, slot, advanced)
+    assert not guard.values_locked(identity, slot + 1, advanced)
+    assert not guard.values_locked(None, slot, advanced)
+    assert guard._locks == locks
+    _values_refused(guard, d)
+    assert [n for n, _b in driver.writes] == ["FF", "SEN"]
 
 
 def test_a_change_seen_lifts_no_value_lock(sysfs, tmp_path, driver):
