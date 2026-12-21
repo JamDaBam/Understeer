@@ -34,11 +34,17 @@ A modern, GTK4/Libadwaita graphical utility for adjusting Fanatec wheelbases and
 
 ![Presets page with presets without a folder and in a folder](docs/presets.png)
 
+![Values of a preset before applying it, with the settings that differ from the current ones marked](docs/preset-values.png)
+
 ![Choosing presets to delete them at once](docs/select.png)
+
+![Community Library with search, filters and how each preset's wheelbase compares, shown with made-up example entries](docs/library.png)
 
 ![Games page with a preset for each game and BeamNG.drive running](docs/games.png)
 
 ![Health check on the Axes tab of Diagnostics: steering and throttle ready, the brake doesn't reach full travel](docs/diagnostics.png)
+
+![Hardware information in the preferences: wheelbase, steering wheel, firmware and device details. Example data of a simulated wheelbase, not measured on real hardware](docs/hardware.png)
 
 In a maximized window, e.g. on a Full HD or 4K screen, the pages use the width: the settings get wider tiles with longer sliders, and the Presets and Games pages show more tiles per row.
 
