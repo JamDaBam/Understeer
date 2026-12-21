@@ -5,26 +5,31 @@
 
 Runs Understeer on an invisible screen (Xvfb) with its own home folder in
 the work folder (a new folder in /tmp if none is given; it is left there
-for a look afterwards), a fake wheelbase, example presets and games, and
-saves docs/screenshot.png, presets.png, select.png, games.png and
-diagnostics.png in a 1040 px window, and wide.png, the Tuning view in a
-maximized Full HD window. Nothing of your own configuration is read or changed;
+for a look afterwards), a fake wheelbase, example presets, games and
+community catalog, and saves docs/screenshot.png, presets.png,
+preset-values.png, select.png, library.png, games.png, diagnostics.png and
+hardware.png in a 1040 px window (higher for hardware.png, to show the
+device details whole), and wide.png, the Tuning view in a maximized Full HD
+window. Nothing of your own configuration is read or changed;
 only the covers of the example games are copied from your Steam cache if
-it has them (otherwise the tiles show their name). Nothing goes to the
-network.
+it has them (otherwise the tiles show their name). Real hardware and the
+network are never used: an attempt is refused and makes the run fail.
 
 Needs Xvfb, like the UI test.
 """
+import json
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 SIZE = (1050, 770)      # the window; its shadow takes 5 px of each side
+TALL = (1050, 860)      # for the preferences with the device details
 WIDE = (1930, 1090)     # a maximized window on a Full HD screen
 
 GAMES = [   # Steam app id, name, preset
@@ -47,6 +52,15 @@ PRESETS = [     # name, folder, changes to BASE
     ("BeamNG Rally", "BeamNG.drive", {"SEN": 720, "FF": 65}),
     ("Rally Stage", "DiRT Rally 2.0", {"SEN": 540, "FF": 80, "DRI": 1}),
 ]
+CATALOG = [     # made-up entries: name, game, wheelbase, drive, changes to BASE
+    ("Example GT3", "Assetto Corsa Competizione", "CSL DD", "direct_drive",
+     {"SEN": 480, "FF": 70}),
+    ("Example Drift", "BeamNG.drive", "CSL DD", "direct_drive",
+     {"SEN": 540, "FF": 55, "DRI": 2}),
+    ("Example Rally", "DiRT Rally 2.0", "ClubSport Wheel Base V2.5", "belt",
+     {"SEN": 540, "FF": 80}),
+]
+SHOTS = 9       # pictures a complete run saves
 
 
 def steam_covers(target):
@@ -75,10 +89,11 @@ def outer(work):
     os.close(write)
     with os.fdopen(read) as f:
         display = f.readline().strip()
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
-                        "LANGUAGE", "LC_ALL", "LC_MESSAGES")}
-    env.update({
+    runtime = work / "run"
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    # Only what is needed: nothing of your session changes the pictures
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath),
         "DISPLAY": f":{display}", "GDK_BACKEND": "x11",
         "GSK_RENDERER": "cairo", "NO_AT_BRIDGE": "1", "LANG": "C.UTF-8",
         "ADW_DISABLE_PORTAL": "1", "GDK_DEBUG": "no-portals",
@@ -87,13 +102,14 @@ def outer(work):
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "XDG_CACHE_HOME": str(home / ".cache"),
         "XDG_STATE_HOME": str(home / ".local" / "state"),
+        "XDG_RUNTIME_DIR": str(runtime),
         "PYTHONPATH": str(ROOT),
-    })
+    }
     command = [sys.executable, __file__, "--inner", str(work)]
     if shutil.which("dbus-run-session"):
         command = ["dbus-run-session", "--", *command]
     try:
-        result = subprocess.run(command, env=env, cwd=ROOT, timeout=120,
+        result = subprocess.run(command, env=env, cwd=ROOT, timeout=150,
                                 stdin=subprocess.DEVNULL)
     finally:
         xvfb.terminate()
@@ -103,24 +119,93 @@ def outer(work):
 
 
 # -- inside the fake home, on the invisible screen ---------------------------
-def inner(work):
-    sysfs = work / "sysfs"
-    dev = sysfs / "ftec_tuning" / "0003:0EB7:0020.0005"
-    dev.mkdir(parents=True, exist_ok=True)
-    for k, v in dict(BASE, SLOT=1, RESET=0).items():
-        (dev / k).write_text(f"{v}\n")
-    hid = sysfs / "hid-device"
-    hid.mkdir(exist_ok=True)
-    for k, v in {"fw_version": 1537, "rim_id": 0x0A, "fw_version_rim": 8}.items():
-        (hid / k).write_text(f"{v}\n")
+def guard():
+    """Refuse real hardware paths and network connections. Returns the list
+    that records each attempt."""
+    attempts = []
+
+    def hook(event, args):
+        what = None
+        if event in ("open", "os.listdir", "os.scandir") and args:
+            if isinstance(args[0], (str, bytes, os.PathLike)):
+                path = os.fsdecode(args[0])
+                if path == "/sys" or path.startswith(("/sys/", "/dev/input",
+                                                      "/dev/hidraw")):
+                    what = f"{event} {path}"
+        elif event == "socket.connect" and isinstance(args[1], tuple):
+            what = f"connect {args[1]}"
+        elif event == "socket.getaddrinfo":
+            what = f"look up {args[0]}"
+        if what:
+            attempts.append(what)
+            raise PermissionError(f"blocked for screenshots: {what}")
+
+    sys.addaudithook(hook)
+    return attempts
+
+
+def fake_sysfs(sysfs):
+    """A CSL DD with the tuning interface of hid-fanatecff 0.3.x (CENTER and
+    rim_id), and the driver module. All values are examples."""
+    name = "0003:0EB7:0020.0005"
+    hid = sysfs / "hid" / name
+    dev = sysfs / "ftec_tuning" / name
+    module = sysfs / "module" / "hid_fanatec"
+    for folder in (hid, dev, module):
+        folder.mkdir(parents=True, exist_ok=True)
+    files = {dev: dict(BASE, SLOT=1, RESET=0, CENTER=0, advanced_mode=1),
+             hid: {"fw_version": 1537, "rim_id": 0x0A, "fw_version_rim": 8,
+                   "range": 540, "display": "",
+                   "uevent": "HID_ID=0003:00000EB7:00000020\n"
+                             "HID_NAME=FANATEC CSL DD Wheel Base"},
+             module: {"version": "0.3.2",
+                      "srcversion": "7A3F19C4E2B85D06A91F4C2"}}
+    for folder, values in files.items():
+        for k, v in values.items():
+            (folder / k).write_text(f"{v}\n")
     if not (dev / "device").exists():
         (dev / "device").symlink_to(hid)
 
-    from understeer import capabilities, config, device, games
+
+def catalog():
+    """The bytes of a community catalog with the CATALOG entries."""
+    presets = [{
+        "id": name.lower().replace(" ", "-"),
+        "meta": {"author": "Understeer Examples", "game": game,
+                 "wheelbase": wheelbase, "drive": drive,
+                 "description": "Example entry with made-up values.",
+                 "tags": ["example"]},
+        "preset": {"understeer_preset": 1, "name": name,
+                   "values": dict(BASE, **changes)},
+    } for name, game, wheelbase, drive, changes in CATALOG]
+    return json.dumps({"understeer_library": 1, "presets": presets}).encode()
+
+
+def inner(work):
+    sysfs = work / "sysfs"
+    fake_sysfs(sysfs)
+    attempts = guard()
+
+    from understeer import (capabilities, community, config, device,
+                            device_info, games, inputs, log)
     device.SYSFS_GLOB = str(sysfs / "ftec_tuning" / "*")
     device.RUMBLE_GLOB = str(sysfs / "none" / "*" / "rumble")
-    for name in ("HID_GLOB", "LEDS_GLOB", "WHEEL_GLOB"):
+    device.OLD_UDEV_RULE_PATH = str(sysfs / "none" / "rule")
+    capabilities.HID_GLOB = str(sysfs / "hid" / "*")
+    for name in ("LEDS_GLOB", "WHEEL_GLOB"):
         setattr(capabilities, name, str(sysfs / "none" / "*"))
+    module = str(sysfs / "module" / "hid_fanatec")
+    device_info.MODULE_DIR = module
+    device_info.collect.__defaults__ = (module,)    # bound at definition
+    log._driver.__defaults__ = (module,)
+    inputs.find_input_devices = lambda: []
+
+    def offline():
+        raise community.Error("offline", "screenshots run offline")
+    community.download = offline
+    # A fresh cache, so the library shows it and loads nothing
+    community.CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    community.CACHE_FILE.write_bytes(catalog())
     games.running_games = lambda proc=None: {f"steam:{RUNNING}"}
 
     for key, value in {"language": "en", "theme": "carbon", "layout": "full",
@@ -142,8 +227,20 @@ def inner(work):
     gi.require_version("Gtk", "4.0")
     gi.require_version("Adw", "1")
     gi.require_version("Graphene", "1.0")
-    from gi.repository import GLib, Graphene, Gtk
-    from understeer import app, inputs
+    from gi.repository import Adw, GLib, Graphene, Gtk
+    from understeer import app
+
+    saved = []
+
+    def widgets(root):
+        todo = [root]
+        while todo:
+            widget = todo.pop()
+            yield widget
+            child = widget.get_first_child()
+            while child is not None:
+                todo.append(child)
+                child = child.get_next_sibling()
 
     def shoot(win, name):
         width, height = win.get_width(), win.get_height()
@@ -153,7 +250,35 @@ def inner(work):
         texture = win.get_renderer().render_texture(
             node, Graphene.Rect().init(0, 0, width, height))
         texture.save_to_png(str(DOCS / f"{name}.png"))
+        saved.append(name)
         print(f"docs/{name}.png: {width}×{height}")
+
+    def capture(win, name):
+        def unhover():      # the pointer of the invisible screen is over it
+            for widget in widgets(win):
+                widget.unset_state_flags(Gtk.StateFlags.PRELIGHT)
+        yield unhover
+        yield lambda: shoot(win, name)
+
+    def settle(n=3):
+        """Wait for n steps, e.g. until a dialog is shown."""
+        for _ in range(n):
+            yield lambda: None
+
+    def row(win, title):
+        for widget in widgets(win.get_visible_dialog()):
+            if isinstance(widget, Adw.PreferencesRow) and \
+                    widget.get_title() == title:
+                return widget
+        raise RuntimeError(f"{title} not found")
+
+    def check_whole(win, last):
+        """The preferences show everything down to the row last."""
+        widget = row(win, last)
+        scroll = widget.get_ancestor(Gtk.ScrolledWindow)
+        below = widget.compute_bounds(scroll)[1]
+        if below.get_y() + below.get_height() > scroll.get_height():
+            raise RuntimeError(f"{last} is cut off")
 
     def axis(device_name, code, lo, hi, value):
         return inputs.Axis(device_name, code, lo, hi, value)
@@ -177,27 +302,59 @@ def inner(work):
             win.axis_diagnostics.rebuild()
             win._update_inputs()
             win._select_page("tuning")
-        yield live_inputs
-        yield lambda: None          # BeamNG.drive found running, preset applied
-        yield lambda: None
+        def live_inputs_still():
+            Gtk.Settings.get_default().set_property("gtk-enable-animations",
+                                                    False)
+            live_inputs()
+        yield live_inputs_still
+        yield from settle()         # BeamNG.drive found running, preset applied
 
         def no_toast():
             if win._toast is not None:
                 win._toast.dismiss()
         yield no_toast
-        yield lambda: shoot(win, "screenshot")
+        yield from settle()
+        yield from capture(win, "screenshot")
         yield lambda: win._select_page("presets")
-        yield lambda: shoot(win, "presets")
+        yield from settle()
+        yield from capture(win, "presets")
 
         def select():
             win.preset_selection.start()
             for name in ("GT3 Endurance", "Spa GT3"):
                 win.preset_selection.toggle(str(config.preset_path(name)))
         yield select
-        yield lambda: shoot(win, "select")
-        yield lambda: (win.preset_selection.stop(), win._select_page("games"))
-        yield lambda: None
-        yield lambda: shoot(win, "games")
+        yield from settle()
+        yield from capture(win, "select")
+        yield lambda: win.preset_selection.stop()
+        yield from settle()
+
+        def dialog(show, name, prepare=()):
+            yield show
+            yield from settle(5)
+            for step in prepare:
+                yield step
+                yield from settle(5)
+            yield from capture(win, name)
+            yield lambda: win.get_visible_dialog().force_close()
+            yield from settle()
+
+        yield from dialog(
+            lambda: win._show_preset(config.preset_path("Spa GT3")),
+            "preset-values")
+        yield from dialog(lambda: win._show_library(), "library")
+        yield lambda: win.set_default_size(*TALL)
+        yield from settle()
+        yield from dialog(
+            lambda: win._show_preferences("wheelbase"), "hardware",
+            (lambda: row(win, "Device Details").set_expanded(True),
+             lambda: check_whole(win, "Advanced Tuning Menu")))
+        yield lambda: win.set_default_size(*SIZE)
+        yield from settle()
+
+        yield lambda: win._select_page("games")
+        yield from settle()
+        yield from capture(win, "games")
 
         def diagnostics():
             win._select_page("diagnostics")
@@ -215,8 +372,8 @@ def inner(work):
                 brake.update(v)
             win._update_inputs()
         yield diagnostics
-        yield lambda: None
-        yield lambda: shoot(win, "diagnostics")
+        yield from settle()
+        yield from capture(win, "diagnostics")
 
         def wide():
             win.set_default_size(*WIDE)
@@ -225,8 +382,8 @@ def inner(work):
             win._select_page("tuning")
             win._update_inputs()
         yield wide
-        yield lambda: None
-        yield lambda: shoot(win, "wide")
+        yield from settle()
+        yield from capture(win, "wide")
 
     application = app.TunerApplication()
 
@@ -240,20 +397,31 @@ def inner(work):
             except StopIteration:
                 application.quit()
                 return False
+            except Exception:
+                traceback.print_exc()
+                application.quit()
+                return False
             return True
         GLib.timeout_add(400, next_step)
         return False
 
     application.connect("activate",
                         lambda a: GLib.timeout_add(1500, run_steps))
-    GLib.timeout_add_seconds(60, application.quit)
+    GLib.timeout_add_seconds(90, application.quit)
     application.run([])
+    for what in attempts:
+        print(f"Blocked: {what}", file=sys.stderr)
+    if len(saved) != SHOTS or attempts:
+        print(f"Failed: {len(saved)} of {SHOTS} pictures saved", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "--inner":
-        inner(pathlib.Path(sys.argv[2]))
+        sys.exit(inner(pathlib.Path(sys.argv[2])))
     else:
         work = pathlib.Path(sys.argv[1] if len(sys.argv) > 1
                             else tempfile.mkdtemp(prefix="understeer-shots-"))
+        work = work.resolve()
         sys.exit(outer(work))
