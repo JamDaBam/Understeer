@@ -229,18 +229,42 @@ def shipped_releases():
     return root.findall("releases/release")
 
 
+def test_the_shipped_stable_2_4_0_is_dated_and_ready():
+    """2.4.0 is in the metainfo file as the newest release, a stable one
+    with notes in English and German and the day it is released: it is
+    released as the latest release, not as a prerelease."""
+    entries = shipped_releases()
+    stable = entries[0]
+    assert stable.get("version") == "2.4.0"
+    assert stable.get("type") is None and stable.get("date") == "2026-12-22"
+    description = stable.find("description")
+    for tag in ("p", "ul/li"):
+        english = [e.text for e in description.findall(tag) if e.get(LANG) is None]
+        german = [e.text for e in description.findall(tag) if e.get(LANG) == "de"]
+        assert english and len(english) == len(german)
+        assert all(text and text.strip() for text in english + german)
+    headings = ["Breaking Changes", "Community Preset Library", "Highlights",
+                "New Features", "Improvements", "Bug Fixes"]
+    paragraphs = [e.text for e in description.findall("p") if e.get(LANG) is None]
+    assert [text for text in paragraphs if text in headings] == headings
+    release_tag.check_metainfo("v2.4.0")
+    done = run("v2.4.0")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "version=2.4.0\nkind=stable\nflags=\n"
+
+
 def test_the_shipped_beta_5_is_dated_and_ready(metainfo):
-    """2.4.0-beta.5 is in the metainfo file as the newest release, a test
+    """2.4.0-beta.5 is in the metainfo file right below 2.4.0, a test
     version with notes in English and German that start with the driver it
     needs, and the day it is released: it is released as a beta, a
     prerelease that doesn't become the latest. The same entry without its
     date can't be released."""
     entries = shipped_releases()
     versions = [e.get("version") for e in entries]
-    assert versions[:6] == ["2.4.0-beta.5", "2.4.0-beta.4", "2.4.0-beta.3",
-                            "2.4.0-beta.2", "2.4.0-beta.1", "2.3.3"]
+    assert versions[1:7] == ["2.4.0-beta.5", "2.4.0-beta.4", "2.4.0-beta.3",
+                             "2.4.0-beta.2", "2.4.0-beta.1", "2.3.3"]
     assert len(versions) == len(set(versions))          # each exactly once
-    beta5 = entries[0]
+    beta5 = entries[1]
     assert beta5.get("type") == "development" and beta5.get("date") == "2026-12-22"
     description = beta5.find("description")
     for tag in ("p", "ul/li"):
@@ -281,10 +305,10 @@ def test_the_shipped_beta_4_is_dated_and_ready(metainfo):
     below it stay as they are."""
     entries = shipped_releases()
     versions = [e.get("version") for e in entries]
-    assert versions[1:6] == ["2.4.0-beta.4", "2.4.0-beta.3", "2.4.0-beta.2",
+    assert versions[2:7] == ["2.4.0-beta.4", "2.4.0-beta.3", "2.4.0-beta.2",
                              "2.4.0-beta.1", "2.3.3"]
     assert len(versions) == len(set(versions))          # each exactly once
-    beta4 = entries[1]
+    beta4 = entries[2]
     assert beta4.get("type") == "development"
     assert beta4.get("date") == "2026-11-28"
     description = beta4.find("description")
@@ -318,9 +342,9 @@ def test_the_shipped_beta_3_is_dated_and_ready():
     version with notes in English and German and the day it was released."""
     entries = shipped_releases()
     versions = [e.get("version") for e in entries]
-    assert versions[2:6] == ["2.4.0-beta.3", "2.4.0-beta.2", "2.4.0-beta.1", "2.3.3"]
+    assert versions[3:7] == ["2.4.0-beta.3", "2.4.0-beta.2", "2.4.0-beta.1", "2.3.3"]
     assert len(versions) == len(set(versions))          # each exactly once
-    beta3 = entries[2]
+    beta3 = entries[3]
     assert beta3.get("type") == "development"
     assert beta3.get("date") == "2026-11-22"
     description = beta3.find("description")
@@ -731,6 +755,30 @@ def test_build_sh_text():
     assert 'BUILD_KIND="$(python3 tools/release_tag.py --build-kind "$VERSION")"' \
         in text
     assert subprocess.run(["bash", "-n", str(BUILD)]).returncode == 0
+
+
+def test_appstream_copy_orders_test_versions_first(tmp_path):
+    """The line of build.sh that writes the copy appimagetool validates:
+    AppStream orders "2.4.0-beta.5" after "2.4.0", only "2.4.0~beta.5"
+    before it. Nothing but the versions of test releases changes."""
+    app_id = "io.github.JamDaBam.Understeer"
+    lines = [line for line in BUILD.read_text(encoding="utf-8").splitlines()
+             if line.endswith("/$APP_ID.appdata.xml")]
+    assert len(lines) == 1
+    (tmp_path / "AppDir/usr/share/metainfo").mkdir(parents=True)
+    shutil.copy(ROOT / f"{app_id}.metainfo.xml", tmp_path)
+    subprocess.run(["bash", "-euc", lines[0]], cwd=tmp_path, check=True,
+                   env={"PATH": os.environ["PATH"], "APP_ID": app_id})
+    source = (ROOT / f"{app_id}.metainfo.xml").read_text(encoding="utf-8")
+    copy = (tmp_path / "AppDir/usr/share/metainfo" /
+            f"{app_id}.appdata.xml").read_text(encoding="utf-8")
+    versions = re.findall(r'<release version="([^"]+)"', source)
+    assert any("-beta." in v for v in versions)
+    assert re.findall(r'<release version="([^"]+)"', copy) == [
+        v.replace("-beta.", "~beta.") for v in versions]
+    assert all(
+        a == b or a.lstrip().startswith("<release version=")
+        for a, b in zip(source.splitlines(), copy.splitlines(), strict=True))
 
 
 # -- the workflow's last two steps, with stand-ins for readelf and gh ----------

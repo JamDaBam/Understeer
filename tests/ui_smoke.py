@@ -3764,8 +3764,11 @@ def steps(win):
         check(win.interface == device.INTERFACE_OK and not win.banner.get_revealed(),
               f"supported interface, no notice: {win.interface}")
         real_interface = window_module.slot_interface
-        older = "Changing tuning settings needs a newer hid-fanatecff driver"
-        unreliable = "Understeer can't reliably use the tuning interface"
+        older = ("Changing tuning settings needs a newer hid-fanatecff driver",
+                 "See “Updating the driver” in the README on GitHub.")
+        unreliable = ("Understeer can't reliably use the tuning interface",
+                      "See “Updating the driver” in the README on GitHub for "
+                      "what the driver needs.")
         try:
             for what, found, notice in (
                     ("outdated", device.INTERFACE_OUTDATED, older),
@@ -3780,7 +3783,8 @@ def steps(win):
                 mark = drv.mark()
                 win._check_device()
                 check(win.interface == found and win.banner.get_revealed()
-                      and win.banner.get_title().startswith(notice)
+                      and win.banner.get_title().startswith(notice[0])
+                      and win.banner.get_title().endswith(notice[1])
                       and not win.banner.get_button_label(),
                       f"{what}: told for good: {win.interface} "
                       f"{win.banner.get_title()!r}")
@@ -14851,6 +14855,8 @@ def steps(win):
     yield "wait for key check", lambda: None
     yield "wait for key check", lambda: None
     yield "refused key marked", lambda: (
+        # the row's timer and the answer from its thread, then the checks
+        settle(lambda: key_entry().row.has_css_class("error")),
         check(config.get_setting(key) == "bad", "key saved after typing stops"),
         check(key_entry().row.has_css_class("error"), "refused key marked red"),
         key_entry().row.set_text(""), key_entry().row.emit("entry-activated"),
@@ -15311,6 +15317,8 @@ def steps(win):
         beta_answer["before"] = before
     yield "beta switched off while asking", switched_off_while_asking
     yield "late answer after switching off", lambda: (
+        # the answer comes from a thread: checked once it has arrived
+        settle(lambda: not win._beta_looking),
         check(len(beta_fetched) == beta_answer["before"] + 1,
               f"one request only: {beta_fetched[beta_answer['before']:]}"),
         check(not win._beta_looking, "done asking"),

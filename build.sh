@@ -34,8 +34,12 @@ chmod +x AppDir/usr/bin/understeer
 # App metadata files
 cp $APP_ID.desktop AppDir/
 cp $APP_ID.desktop AppDir/usr/share/applications/
-# appimagetool only looks for the older .appdata.xml file name
-cp $APP_ID.metainfo.xml AppDir/usr/share/metainfo/$APP_ID.appdata.xml
+# appimagetool only looks for the older .appdata.xml file name. AppStream
+# writes a test version as 2.4.0~beta.5, which it orders before 2.4.0;
+# "-beta" it would order after it, and appimagetool refuses the file then.
+# Only this copy differs: the app reads the one below, with the versions as
+# the tags have them.
+sed -E 's/(<release version="[0-9.]+)-beta\./\1~beta./' $APP_ID.metainfo.xml > AppDir/usr/share/metainfo/$APP_ID.appdata.xml
 # The app reads its release notes from it, next to the package as in git
 cp $APP_ID.metainfo.xml AppDir/usr/share/understeer/
 # ... and shows this picture as its tray icon

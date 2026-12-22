@@ -6,6 +6,7 @@ A modern, GTK4/Libadwaita graphical utility for adjusting Fanatec wheelbases and
 
 ## Features
 
+- **Community Library (new in 2.4.0):** Browse presets that others shared online, look at their values and whether they were made on your wheelbase model, and import the ones you like; or offer one of yours for the catalog. Still experimental, see [Community Preset Library](#community-preset-library).
 - **Live tuning:** Changes reach the wheelbase while you move a control, so you feel them immediately. Undo single settings or everything since loading. Switching the slot or changing a value on the wheelbase shows up in the app right away.
 - **Everything on one view:** *Tuning* shows the live steering angle and pedals on top and all settings below in three tabs: steering & force feedback, wheel feel, pedals & paddles. Rarely changed signal settings are folded away. *Presets*, *Games* and *Diagnostics* are one click away in the header bar; everything else is in the *Preferences* (main menu or Ctrl+,).
 - **Live input display:** See the current steering angle and how far each pedal is pressed, including the maximum reached. Useful to find the brake force you need for 100 %.
@@ -13,13 +14,12 @@ A modern, GTK4/Libadwaita graphical utility for adjusting Fanatec wheelbases and
 - **Wheel feel:** Natural damper, friction and inertia, wheel vibration and drift mode.
 - **Pedals:** Load cell brake force, brake level LED and FullForce, plus a rumble test for ClubSport V3 / CSL Elite pedals.
 - **Steering wheel display test:** Not every steering wheel has an LED display, and the driver can't tell. *Preferences → Wheelbase* shows a short text on it (`888` lights every segment) and clears it, so you can see whether yours has one and Understeer can write to it. Nothing is written until you click *Show* or *Clear*, and the text stays when Understeer closes; a game that uses the display replaces it. Shown are digits, letters except K, M, V, W and X, `- _ [ ]`, and a point or comma after a character lights its point. Needs write access to the `display` file of hid-fanatecff (its udev rule allows it for its group, usually `games`).
-- **Standard or Advanced tuning menu:** *Preferences → Wheelbase* shows which tuning menu the wheelbase has on its display and switches it: Advanced has all settings and the tuning slots, Standard a short menu without them. Understeer changes the settings in both, so this is only needed to use the tuning slots. In Standard mode the slot menu offers the two setups of that menu, *Auto* and *Custom* (e.g. A SET and C SET), which can be named under *Slot Names in the Standard Menu*; *Slot Names* names Auto and slots 1–5 of the Advanced menu. Understeer remembers the slot last used in each mode and goes back to it after switching, also when the menu is switched on the wheelbase; in Advanced mode the slot menu shows *Auto* while the wheelbase is on that setup. Switching the menu on the wheelbase is followed right away. Shown when the driver offers it (hid-fanatecff 0.1.1 or newer); from Understeer 2.4.0-beta.5, switching needs the tuning interface of hid-fanatecff 0.3.0 or newer (see [Prerequisites](#prerequisites)).
+- **Standard or Advanced tuning menu:** *Preferences → Wheelbase* shows which tuning menu the wheelbase has on its display and switches it: Advanced has all settings and the tuning slots, Standard a short menu without them. Understeer changes the settings in both, so this is only needed to use the tuning slots. In Standard mode the slot menu offers the two setups of that menu, *Auto* and *Custom* (e.g. A SET and C SET), which can be named under *Slot Names in the Standard Menu*; *Slot Names* names Auto and slots 1–5 of the Advanced menu. Understeer remembers the slot last used in each mode and goes back to it after switching, also when the menu is switched on the wheelbase; in Advanced mode the slot menu shows *Auto* while the wheelbase is on that setup. Switching the menu on the wheelbase is followed right away. Shown when the driver offers it (hid-fanatecff 0.1.1 or newer); from Understeer 2.4.0, switching needs the tuning interface of hid-fanatecff 0.3.0 or newer (see [Prerequisites](#prerequisites)).
 - **Preset name on the wheel display:** Optional, off by default (*Preferences → Wheelbase → Show Preset Name on Wheel Display*). When a preset is applied immediately and its application is confirmed, whether by hand, from the tray menu or when a game starts, the steering wheel display shows the first three characters of its name that it can show: accents are dropped, spaces and characters it can't show (K, M, V, W, X, ...) are left out, e.g. *Rally 1* → `Ral`, *F1 2024* → `F12`. When returning to a slot, Understeer shows the preset name again only if its previous application in that slot can still be confirmed. Otherwise, Understeer leaves the display unchanged (switching in its own menu, the wheelbase uses the display itself and may cover the name). In both cases where Understeer would show the preset name, a name with nothing it can show clears the display instead. No preset name is sent while a preset waits for *Apply* or when it is subsequently applied using the *Apply* button. A later confirmed return to its slot can still show its name. Nothing is written for an unconfirmed application or when the same text is what Understeer wrote last. A game that uses the display replaces the name.
 - **Tuning slots & presets:** Switch between the 5 tuning slots of the wheelbase, name them like on its display, and keep named presets for your games. Apply a preset with one click (its values are then what Undo goes back to), save your changes back into it, rename it with the pencil next to its name, and look at its values first in its ⋮ menu (what differs from your current settings is marked); before a preset is overwritten, Understeer lists every setting that changes in it (e.g. 70 % → 85 %). Quitting or applying a preset with unsaved changes to the active preset asks whether to save them first. Balanced sim racing defaults are built in. A preset belongs to the slot it was applied in: after switching slots, here or on the wheelbase, the preset last applied in the new slot is active again (or none), so another slot's values are never offered for saving into it. *Remove “…” from Slot* in the *Presets* menu takes the active preset out of the slot again: its values stay on the wheelbase and the preset stays as it is.
 - **Deleting and the trash:** *Select* on the *Presets* and *Games* page lets you pick several tiles and delete them at once; one is deleted from its ⋮ menu. Nothing is gone right away: the message offers *Undo*, and deleted presets and games stay in the trash for 30 days. *Trash* next to *Select* opens it, on each page for its own kind; there you can restore them or delete them for good. A game comes back with its preset and picture; a game that uses a deleted preset gets it back once the preset is restored.
 - **Folders for presets:** Several presets for one game, e.g. for drifting, crawling and rally in BeamNG.drive? Make a folder with *New Folder…* on the *Presets* page and drag presets onto it, or drop a preset on *New Folder…* to make one with it. The *Presets* menu and the tray menu show each folder as a submenu.
 - **Share presets:** Found the perfect setup? Share it with others. *Share* in the ⋮ menu of a preset saves it as a file or copies it as readable text, ready for Discord or a forum post, or as plain JSON. Got presets from someone else? *Paste Text…* on the *Presets* page takes anything you copied, even a whole forum thread: Understeer finds every preset in it, shows their values and lets you pick which ones to add. If you already have one with the same name, you see what differs and choose to replace it or keep both. Only known settings within their ranges are taken, so pasted text can't do anything else. *Import File…* does the same with files.
-- **Community Library (beta):** Browse presets that others shared online, look at their values and how well they fit your wheelbase, and import the ones you like; or offer one of yours for the catalog. Still experimental, see [Community Preset Library (Beta)](#community-preset-library-beta).
 - **Moving to another computer:** *Preferences → Data* exports presets, games with their pictures and all settings into one ZIP file and imports them on the other computer.
 - **Plug and play:** Switch the wheelbase on or plug it in while Understeer is open, it is found by itself.
 - **Presets per game:** Give each game a preset on the *Games* page. While Understeer runs, it applies the preset as soon as the game starts, or once the wheelbase is switched on if that comes later. Steam games (native, Flatpak or Snap Steam, all libraries) are found automatically and shown with their cover. Other games (Lutris, Heroic, Wine, native) are recognised by their program: pick it from the running programs or choose its file. Covers come from Steam's local cache; downloading missing ones is optional and off by default. Any game can get its own picture, also chosen from [SteamGridDB](https://www.steamgriddb.com) with your free personal API key.
@@ -54,22 +54,36 @@ In a maximized window, e.g. on a Full HD or 4K screen, the pages use the width: 
 
 This application requires the [hid-fanatecff](https://github.com/gotzl/hid-fanatecff) kernel driver to be installed and active on your system. Without it, your system will not expose the hardware tuning paths required by this interface.
 
-> **Before you update to 2.4.0-beta.5 or newer:** changing tuning values, slots and the tuning menu needs the tuning interface of hid-fanatecff 0.3.0 or newer. With an incompatible driver these writes stay locked. Update the driver first, or keep the Understeer version you use now.
+> **Before you update to 2.4.0 or newer:** changing tuning values, slots and the tuning menu needs the tuning interface of hid-fanatecff 0.3.0 or newer. With an incompatible driver these writes stay locked. [Update the driver](#updating-the-driver) first, or keep the Understeer version you use now.
 
 Which driver you need depends on the Understeer version:
 
 | Understeer | Reading values | Changing tuning values, slots and the tuning menu |
 |---|---|---|
-| 2.3.3 (latest stable release) and the betas up to 2.4.0-beta.4 | hid-fanatecff 0.1 or newer | hid-fanatecff 0.1 or newer; switching the tuning menu needs 0.1.1 |
-| 2.4.0-beta.5 and newer | hid-fanatecff 0.1 or newer | the tuning interface of hid-fanatecff 0.3.0 or newer (tested with 0.3.2) |
+| 2.3.3 and the betas up to 2.4.0-beta.4 | hid-fanatecff 0.1 or newer | hid-fanatecff 0.1 or newer; switching the tuning menu needs 0.1.1 |
+| 2.4.0 (and its betas from 2.4.0-beta.5) and newer | hid-fanatecff 0.1 or newer | the tuning interface of hid-fanatecff 0.3.0 or newer (tested with 0.3.2) |
 
-From 2.4.0-beta.5, Understeer looks at the tuning interface the driver offers, not at its version number, so a driver that reports no version is not treated as incompatible for that. If the interface is older, contradictory or can't be checked, a banner says so: tuning sliders and quick values, slot and tuning menu switching, applying presets, *Apply* and *Undo* are locked, while values can still be read and saved as a preset. Older drivers may number the tuning slots differently from the wheelbase, so Understeer shows no tuning slot then. Functions that don't use the tuning interface, such as the display test, keep their own checks.
+From 2.4.0, Understeer looks at the tuning interface the driver offers, not at its version number, so a driver that reports no version is not treated as incompatible for that. If the interface is older, contradictory or can't be checked, a banner says so: tuning sliders and quick values, slot and tuning menu switching, applying presets, *Apply* and *Undo* are locked, while values can still be read and saved as a preset. Older drivers may number the tuning slots differently from the wheelbase, so Understeer shows no tuning slot then. Functions that don't use the tuning interface, such as the display test, keep their own checks.
 
 The firmware version of the wheelbase needs hid-fanatecff 0.2.3 or newer. The steering wheel, its firmware and its LEDs need the current `master` of hid-fanatecff (October 2026 or newer); there is no numbered release with them yet. What a driver doesn't offer is left out.
 
-Understeer is developed and tested with a CSL DD (firmware 1537) and a Podium Steering Wheel GT (firmware 8). Other Fanatec hardware should work as far as hid-fanatecff supports it, but hasn't been tried by me.
+Understeer is developed and tested with a CSL DD and a Podium Steering Wheel GT (firmware 8). Earlier testing used wheelbase firmware 1537. The real-hardware tests for 2.4.0 used firmware 2305 with hid-fanatecff 0.3.2 and covered reading, switching slots and the tuning menu, undo, and saving and applying presets, not every function. Other Fanatec hardware should work as far as hid-fanatecff supports it, but hasn't been tried by me.
 
 The AppImage uses Python 3 with PyGObject, GTK 4 and Libadwaita 1.5 or newer from your system, as found for example in Ubuntu 24.04, Fedora 40 and Debian 13.
+
+### Updating the driver
+
+From 2.4.0, changing tuning values, slots and the tuning menu needs the tuning interface that hid-fanatecff introduced with 0.3.0, or a newer one compatible with it. Tested with real hardware: hid-fanatecff 0.3.2 with a CSL DD. Understeer checks the interface itself: some installations report no version number at all, and that alone doesn't make a driver incompatible.
+
+Understeer never installs or updates the driver. To update it yourself:
+
+1. Note the names of your tuning slots and [back up your Understeer data](#back-up-your-data).
+2. Update the driver the way you installed it: through your distribution's package, or from source with DKMS or `make install`. Follow the [driver's instructions](https://github.com/gotzl/hid-fanatecff#installation) and those of your distribution; there is no single way for all of them. The `install.sh` of 0.3.2 doesn't replace a version already installed with DKMS (it stops and says so): remove the old one first.
+3. Restart the computer (or reload the driver as its instructions say) and connect the wheelbase again.
+4. Check what you have now:
+   - **Interface:** Understeer no longer shows a banner about the tuning interface of the driver. That only means the interface fits, not that you have write access or that every function of the hardware works.
+   - **Access rights:** Understeer shows no banner about write access. Otherwise see [Hardware Permissions](#hardware-permissions).
+   - **Slot names:** older drivers may number the tuning slots differently from the wheelbase, so a name you gave a slot may now sit on another one.
 
 ## Installation
 
@@ -79,15 +93,52 @@ The AppImage of a stable release contains embedded update information, which App
 
 Download Understeer only from the official GitHub repository, and only import backups from sources you trust. To be able to go back, keep the AppImage you used before.
 
-## Community Preset Library (Beta)
+### Test versions
 
-The Community Library is new and still experimental. It is in the test versions (betas) of 2.4.0, published on the [releases page](https://github.com/JamDaBam/Understeer/releases) as *Pre-release*; the [latest release](https://github.com/JamDaBam/Understeer/releases/latest) stays the stable version. Betas are not offered by *Look for New Versions*. A beta is installed by hand: download it from its release page yourself. A beta AppImage carries no embedded update information, so it gives AppImage managers no stable update information to follow; download a newer version yourself, and keep the AppImage you used before to go back to it by hand. With *Look for New Versions* on, a beta still shows a note once a newer stable version is out. In a version that has it, *Preferences → General → Notify About Test Versions* is optional and off by default; it works together with *Look for New Versions*. It looks once a day. Running a stable version, it tells you at most once per upcoming release series when a test version of it is out (e.g. once for all betas of 2.5.0). Running a test version, it tells you once about each newer test version (e.g. about 2.4.0-beta.3 while you use 2.4.0-beta.2). A newer stable version always comes first: while one is available, no test version is mentioned. It only opens that version's page on GitHub and never downloads or installs a test version.
+Test versions (betas) are published on the [releases page](https://github.com/JamDaBam/Understeer/releases) as *Pre-release*; the [latest release](https://github.com/JamDaBam/Understeer/releases/latest) stays the stable version. They are not offered by *Look for New Versions*. A beta is installed by hand: download it from its release page yourself. A beta AppImage carries no embedded update information, so it gives AppImage managers no stable update information to follow; download a newer version yourself, and keep the AppImage you used before to go back to it by hand. With *Look for New Versions* on, a beta still shows a note once a newer stable version is out. In a version that has it, *Preferences → General → Notify About Test Versions* is optional and off by default; it works together with *Look for New Versions*. It looks once a day. Running a stable version, it tells you at most once per upcoming release series when a test version of it is out (e.g. once for all betas of 2.5.0). Running a test version, it tells you once about each newer test version (e.g. about 2.4.0-beta.3 while you use 2.4.0-beta.2). A newer stable version always comes first: while one is available, no test version is mentioned. It only opens that version's page on GitHub and never downloads or installs a test version.
 
-- **Browsing:** *Community Library…* on the *Presets* page loads the catalog from [Understeer-Presets](https://github.com/JamDaBam/Understeer-Presets), which needs no account. Search the presets, filter them by game, wheelbase and tag, or tick *Only my wheelbase*. Without a connection the catalog loaded last is shown.
-- **Importing:** A preset's page shows its author, game, wheelbase, values and whether it was made on the same model as yours. *Import Preset* adds it to your presets after you confirm, with only the settings Understeer knows, within their ranges. Nothing is written to the wheelbase until you apply the preset yourself.
+### Back up your data
+
+Do this before you update Understeer to 2.4.0 (or one of its betas), and again before you go back.
+
+1. For an extra safeguard, use *Preferences → Data → Export…*. The export is not a full copy: it doesn't contain the trash, and importing it merges into what is there (presets and games of the same name are replaced, the rest is kept), so it doesn't restore exactly the same state.
+2. Quit Understeer completely (*Quit* in the main menu or the tray menu), so that nothing keeps running in the background.
+3. Copy the folder `~/.config/Understeer` to a folder that doesn't exist yet, for example:
+
+   ```bash
+   cp -a ~/.config/Understeer ~/Understeer-backup-before-update
+   ```
+
+To restore the copy, quit Understeer, rename the current `~/.config/Understeer` (don't delete it) and copy the backup back under that name.
+
+### Going back to 2.3.3
+
+If you can't or don't want to update the driver, you can go back to Understeer 2.3.3. It reads the presets, games and slot names of 2.4.0, but going back is not fully compatible: read the limits below first.
+
+1. [Back up your data](#back-up-your-data).
+2. In the version you use now, turn off *Preferences → General → Look for New Versions*, then quit Understeer. The setting is shared, so 2.3.3 doesn't offer 2.4.0 again. While it is on, *Update Now* in 2.3.3 would replace it with the newer version again. Turn it on again when you want updates.
+3. Download `Understeer-2.3.3-x86_64.AppImage` from the [2.3.3 release page](https://github.com/JamDaBam/Understeer/releases/tag/v2.3.3) into a new folder. After an in-app update, the file you already have may still carry the old version in its name but contain the newer one, so don't go by the file name.
+4. Make it executable, start it and check the version under *About Understeer*.
+5. If you use *Start at Login*: autostart points to the Understeer you started last, so it follows whichever file you start.
+
+Limits of going back:
+
+- **Updates:** AppImage managers may offer the newer version again.
+- **Write protection:** 2.3.3 doesn't lock writes through a driver with another tuning interface the way 2.4.0 does. With older drivers it may show the tuning slot shifted against the wheelbase.
+- **Don't click Set Up** in 2.3.3. It installs a udev rule that lets every user of the computer write to the wheelbase. Use the [`games` group](#join-the-games-group) instead. Without write access, 2.3.3 asks for your password to write changes.
+- **Editing presets:** if you save over a preset in 2.3.3, values it doesn't show on your setup and fields it doesn't know are dropped. Renaming or moving a preset in 2.3.3 keeps its values, but drops fields it doesn't know.
+- **Trash:** presets you deleted in 2.4.0 don't appear in the trash of 2.3.3. Their files stay, and 2.4.0 shows them again if the 30 days aren't over yet.
+- **Slot names:** after changing the driver, check them; they are kept by slot number.
+
+## Community Preset Library
+
+The Community Library is the most important new feature of Understeer 2.4.0: presets that others shared, built into the app. It is still experimental, and I want to develop it further based on the experience and feedback of the community.
+
+- **Browsing:** *Community Library…* on the *Presets* page loads the catalog from [Understeer-Presets](https://github.com/JamDaBam/Understeer-Presets), which needs no account. Search the presets, filter them by game, wheelbase and tag, or tick *Only my wheelbase*. Without a connection the catalog loaded last is shown. Entries marked *Example* only show what the library looks like and are not recommended setups.
+- **Importing:** A preset's page shows its author, game, wheelbase, values and whether it was made on the same model as yours. *Import Preset* adds it to your presets after you confirm, with only the settings Understeer knows, within their ranges. Nothing is written to the wheelbase until you apply the preset yourself. For another or an unknown wheelbase model you first confirm that you checked the values. A matching model doesn't mean that every value suits your wheelbase: variants of a model can differ, the values aren't checked against it, and the attached steering wheel is currently not taken into account.
 - **Sharing:** *Share → Share with Community…* in the ⋮ menu of a saved preset asks for its name, game, wheelbase, author name and a description (tags are optional), checks them and shows the entry for review. *Continue on GitHub…* then opens the [submission form](https://github.com/JamDaBam/Understeer-Presets/issues/new?template=community-preset.yml) in your browser with the entry filled in. The entry travels in the address of that page, so GitHub receives it as soon as the page opens; Understeer itself sends nothing else. No issue and no catalog entry is made until you submit the form yourself (needs a GitHub account), and a submission is checked before it appears in the catalog. Shared presets are public under CC0.
 
-Whether the library stays in Understeer for good is still open. A discussion or poll in the community about it is planned; until then, bugs, ideas and feedback on the library are very welcome in the [issue tracker](https://github.com/JamDaBam/Understeer/issues).
+Bug reports, ideas and suggestions for improvement are welcome in the [issue tracker](https://github.com/JamDaBam/Understeer/issues); a discussion or poll in the community may follow.
 
 ## Hardware Permissions
 
@@ -95,7 +146,7 @@ Understeer writes changes to the wheelbase live while you move a control, which 
 
 ### Join the `games` group
 
-The `hid-fanatecff` driver installs a udev rule (`fanatec.rules`) that is meant to give the `games` group access to the wheelbase. Which of its functions that covers, for example the LEDs or the input devices, depends on the driver and its rule. Understeer therefore looks at the actual permissions: it offers joining the group only where that would give access that is missing, and says so when joining would help for only some of it. The **Join Group** button in the app's banner (or under *Preferences → Wheelbase*) adds your user to the group after asking for your password once; you can also do it by hand:
+The `hid-fanatecff` driver installs a udev rule (`71-fanatec.rules` with driver 0.3.2; older versions and distribution packages may use another name or folder) that is meant to give the `games` group access to the wheelbase. Which of its functions that covers, for example the LEDs or the input devices, depends on the driver and its rule. Understeer therefore looks at the actual permissions: it offers joining the group only where that would give access that is missing, and says so when joining would help for only some of it. The **Join Group** button in the app's banner (or under *Preferences → Wheelbase*) adds your user to the group after asking for your password once; you can also do it by hand:
 
 ```bash
 getent group games                # check that the group exists
@@ -114,10 +165,18 @@ The live input display (current steering angle and pedal travel) reads the wheel
 
 Older versions of Understeer installed their own udev rule (**Set Up**), or this README told you to: `/etc/udev/rules.d/99-fanatec-tuner.rules`. There were three versions of it. What they allow differs between the versions; all of them change access to the wheelbase beside the driver's rule, and none of them is needed any more. Understeer never changes or removes that file. Under *Preferences → Wheelbase* it tells you whether the file is one of the three versions, something else, or a file it can't check.
 
-You may remove the file by hand, with administrator rights, but only if it is exactly one of the three versions. Check that right before removing it:
+Such a rule stays on your system until you take it away yourself, and it can give users more write access to the wheelbase than they need. You can switch it off by hand, with administrator rights. Do that only if you know the file came from Understeer or its old README, and it is exactly one of the three versions. If a package or a configuration tool of yours manages the file, change it there instead.
+
+**First make sure the driver's own access works** without it:
+
+- `id -nG` lists `games`. If not, [join the group](#join-the-games-group) and log in again.
+- The driver's own udev rule is installed. Look for it with `ls /etc/udev/rules.d/ /usr/lib/udev/rules.d/ | grep -i fanatec`. With driver 0.3.2 installed from source it is `/etc/udev/rules.d/71-fanatec.rules`; other driver versions and distribution packages may use another name or folder. If the only rule listed is `99-fanatec-tuner.rules`, install the driver's rule first.
+
+**Then check the file:**
 
 ```bash
 ls -l /etc/udev/rules.d/99-fanatec-tuner.rules       # a plain file: the line starts with "-"
+cat /etc/udev/rules.d/99-fanatec-tuner.rules         # what it does
 sha256sum /etc/udev/rules.d/99-fanatec-tuner.rules   # exactly one of the three values below
 ```
 
@@ -127,11 +186,22 @@ sha256sum /etc/udev/rules.d/99-fanatec-tuner.rules   # exactly one of the three 
 | README from July 2026, the app until November 2026 | `4594d37784a661bbf995e837eae3ed637bbd9b6b931f77ff4e0bd9a33230b357` |
 | README and the app until version 2.4.0-beta.4 | `f58033f2eb28cfeb086e0933480eae8f8a9f5e293fed1068cd57976eab9ead25` |
 
-Only if both checks pass, and nothing changed the file since, remove it. Then reload the udev rules and connect the wheelbase again (switch it off and on, or reconnect it), so that the removed rule no longer applies:
+Only if these checks pass, move the file aside instead of deleting it (udev reads only files ending in `.rules`, and `-i` asks before anything is overwritten). Then reload the udev rules and connect the wheelbase again (switch it off and on, or reconnect it):
 
 ```bash
+sudo mv -i /etc/udev/rules.d/99-fanatec-tuner.rules /etc/udev/rules.d/99-fanatec-tuner.rules.disabled
 sudo udevadm control --reload-rules
 ```
+
+**Check the access rights afterwards:**
+
+```bash
+ls -l /sys/class/ftec_tuning/*/FF
+```
+
+With driver 0.3.2 and its rule the line shows `-rw-rw-r--` and `root games`: the group may write, others may only read. Other drivers or distributions may differ; what matters is that you can write through your group and not every user can. Also check that Understeer shows no banner about write access, and look at *Preferences → Wheelbase*: without the old rule, whether your user can read the wheel's input devices depends on the driver and your system.
+
+To undo it, move the file back to its old name, reload the rules and reconnect the wheelbase.
 
 Leave the file as it is if it is a link or not a plain file, if its value is none of the three (even one changed character makes a different value), or if you can't read or check it: then it is not, or can't be shown to be, a rule of an older Understeer. Understeer leaves such a file alone as well and only says what it found.
 

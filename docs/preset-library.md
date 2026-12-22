@@ -72,7 +72,7 @@ metadata (`meta`).
 
 ### Identifiers
 
-- `id` is chosen once by the catalog maintainers and never changes, also
+- `id` is chosen once by the catalog's maintainer and never changes, also
   when the values of the preset are updated later. Recommended:
   `<game>-<preset name>`, lower case, words joined with `-`, with
   `-<author>` added when the name is taken.
@@ -182,8 +182,8 @@ submission.entry_json(result.entry)   # the entry as text, deterministic
   settings end up in the entry: no folder, no path, no device data.
 - **Id:** proposed as `<game>-<preset name>` in `a-z`, `0-9` and `-`;
   when taken, `-<author>`, then `-2`, `-3`, … is added. Without latin
-  letters it is `preset-` and the fingerprint. Maintainers may still
-  choose another id when they add the entry; once published, it stays.
+  letters it is `preset-` and the fingerprint. The maintainer may still
+  choose another id when adding the entry; once published, it stays.
 - **Read back:** finally the entry is read with `parse_catalog`; unless
   the parser takes it exactly as prepared, it is refused.
 

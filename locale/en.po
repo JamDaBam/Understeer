@@ -3436,389 +3436,389 @@ msgid "Not saved: {file} couldn't be written. The change holds until Understeer 
 msgstr "Not saved: {file} couldn't be written. The change holds until Understeer is closed."
 
 #: understeer/ui/window.py:1153
-msgid "Changing tuning settings needs a newer hid-fanatecff driver with the tuning interface of 0.3.0 or newer. Values can still be read."
-msgstr "Changing tuning settings needs a newer hid-fanatecff driver with the tuning interface of 0.3.0 or newer. Values can still be read."
+msgid "Changing tuning settings needs a newer hid-fanatecff driver with the tuning interface of 0.3.0 or newer. Values can still be read. See “Updating the driver” in the README on GitHub."
+msgstr "Changing tuning settings needs a newer hid-fanatecff driver with the tuning interface of 0.3.0 or newer. Values can still be read. See “Updating the driver” in the README on GitHub."
 
-#: understeer/ui/window.py:1156
-msgid "Understeer can't reliably use the tuning interface of this driver, so changes to tuning settings, slots and the tuning menu are locked."
-msgstr "Understeer can't reliably use the tuning interface of this driver, so changes to tuning settings, slots and the tuning menu are locked."
+#: understeer/ui/window.py:1157
+msgid "Understeer can't reliably use the tuning interface of this driver, so changes to tuning settings, slots and the tuning menu are locked. See “Updating the driver” in the README on GitHub for what the driver needs."
+msgstr "Understeer can't reliably use the tuning interface of this driver, so changes to tuning settings, slots and the tuning menu are locked. See “Updating the driver” in the README on GitHub for what the driver needs."
 
-#: understeer/ui/window.py:1435
+#: understeer/ui/window.py:1437
 msgid "The tuning slot is unavailable."
 msgstr "The tuning slot is unavailable."
 
-#: understeer/ui/window.py:1449
+#: understeer/ui/window.py:1451
 msgid "No Fanatec wheelbase found. Check that it is switched on and the hid-fanatecff driver is loaded."
 msgstr "No Fanatec wheelbase found. Check that it is switched on and the hid-fanatecff driver is loaded."
 
-#: understeer/ui/window.py:1451
+#: understeer/ui/window.py:1453
 msgid "Retry"
 msgstr "Retry"
 
-#: understeer/ui/window.py:1460
+#: understeer/ui/window.py:1462
 msgid "No write access to the wheelbase settings. Join the “{group}” group to tune live."
 msgstr "No write access to the wheelbase settings. Join the “{group}” group to tune live."
 
-#: understeer/ui/window.py:1463
+#: understeer/ui/window.py:1465
 msgid "Join Group"
 msgstr "Join Group"
 
-#: understeer/ui/window.py:1465
+#: understeer/ui/window.py:1467
 msgid "Log out and back in to finish joining the “{group}” group. Until then, changes can't be written."
 msgstr "Log out and back in to finish joining the “{group}” group. Until then, changes can't be written."
 
-#: understeer/ui/window.py:1472
+#: understeer/ui/window.py:1474
 msgid "No write access to the wheelbase settings: the udev rule of hid-fanatecff doesn't give it to the “{group}” group here."
 msgstr "No write access to the wheelbase settings: the udev rule of hid-fanatecff doesn't give it to the “{group}” group here."
 
-#: understeer/ui/window.py:1502
+#: understeer/ui/window.py:1504
 msgid "No read access to input devices of the wheel. They belong to the “{group}” group, which may read them, and your user is not in it."
 msgstr "No read access to input devices of the wheel. They belong to the “{group}” group, which may read them, and your user is not in it."
 
-#: understeer/ui/window.py:1507
+#: understeer/ui/window.py:1509
 msgid "No read access to input devices of the wheel. Joining the “{group}” group gives access to some of them, not to all: for the others it doesn't help, or that can't be checked."
 msgstr "No read access to input devices of the wheel. Joining the “{group}” group gives access to some of them, not to all: for the others it doesn't help, or that can't be checked."
 
-#: understeer/ui/window.py:1514
+#: understeer/ui/window.py:1516
 msgid "Your user is not in the “{group}” group that the hid-fanatecff driver uses for the tuning settings."
 msgstr "Your user is not in the “{group}” group that the hid-fanatecff driver uses for the tuning settings."
 
-#: understeer/ui/window.py:1520
+#: understeer/ui/window.py:1522
 msgid "Log out and back in to finish joining the “{group}” group."
 msgstr "Log out and back in to finish joining the “{group}” group."
 
-#: understeer/ui/window.py:1524
+#: understeer/ui/window.py:1526
 msgid "Even then, not every input device of the wheel can be read: for some of them the group doesn't help, or that can't be checked."
 msgstr "Even then, not every input device of the wheel can be read: for some of them the group doesn't help, or that can't be checked."
 
-#: understeer/ui/window.py:1529
+#: understeer/ui/window.py:1531
 msgid "The udev rule of hid-fanatecff gives the “{group}” group access to the wheelbase. Here it is missing or doesn't apply: install the driver as its instructions say, then connect the wheelbase again."
 msgstr "The udev rule of hid-fanatecff gives the “{group}” group access to the wheelbase. Here it is missing or doesn't apply: install the driver as its instructions say, then connect the wheelbase again."
 
-#: understeer/ui/window.py:1536
+#: understeer/ui/window.py:1538
 msgid "No read access to input devices of the wheel. Joining the “{group}” group wouldn't help here, or that can't be checked."
 msgstr "No read access to input devices of the wheel. Joining the “{group}” group wouldn't help here, or that can't be checked."
 
-#: understeer/ui/window.py:1542
+#: understeer/ui/window.py:1544
 msgid "{path} is a udev rule an older version of Understeer installed. Depending on its version, it changes access to the wheelbase beside the rule of hid-fanatecff. It isn't needed any more; the README tells how to check it and remove it by hand."
 msgstr "{path} is a udev rule an older version of Understeer installed. Depending on its version, it changes access to the wheelbase beside the rule of hid-fanatecff. It isn't needed any more; the README tells how to check it and remove it by hand."
 
-#: understeer/ui/window.py:1549
+#: understeer/ui/window.py:1551
 msgid "{path} is not a udev rule of an older version of Understeer. It is left as it is."
 msgstr "{path} is not a udev rule of an older version of Understeer. It is left as it is."
 
-#: understeer/ui/window.py:1554
+#: understeer/ui/window.py:1556
 msgid "Understeer can't check what {path} is. It is left as it is."
 msgstr "Understeer can't check what {path} is. It is left as it is."
 
-#: understeer/ui/window.py:1568
+#: understeer/ui/window.py:1570
 msgid "Setting up permissions failed"
 msgstr "Setting up permissions failed"
 
-#: understeer/ui/window.py:1571
+#: understeer/ui/window.py:1573
 msgid "Added to “{group}”. Log out and back in to tune live."
 msgstr "Added to “{group}”. Log out and back in to tune live."
 
-#: understeer/ui/window.py:1626
+#: understeer/ui/window.py:1628
 msgid "Wheelbase connected"
 msgstr "Wheelbase connected"
 
-#: understeer/ui/window.py:1628
+#: understeer/ui/window.py:1630
 msgid "Wheelbase disconnected"
 msgstr "Wheelbase disconnected"
 
-#: understeer/ui/window.py:1673
+#: understeer/ui/window.py:1675
 msgid "No device"
 msgstr "No device"
 
-#: understeer/ui/window.py:1917
+#: understeer/ui/window.py:1919
 msgid "Writing…"
 msgstr "Writing…"
 
-#: understeer/ui/window.py:2063
+#: understeer/ui/window.py:2065
 msgid "Readback values cannot be shown: {values}"
 msgstr "Readback values cannot be shown: {values}"
 
-#: understeer/ui/window.py:2086
+#: understeer/ui/window.py:2088
 msgid "Written, read back otherwise: {names}"
 msgstr "Written, read back otherwise: {names}"
 
-#: understeer/ui/window.py:2111
+#: understeer/ui/window.py:2113
 msgid "Not written: {names}"
 msgstr "Not written: {names}"
 
-#: understeer/ui/window.py:2118
+#: understeer/ui/window.py:2120
 msgid "Written: {names}."
 msgstr "Written: {names}."
 
-#: understeer/ui/window.py:2121
+#: understeer/ui/window.py:2123
 msgid "Not tried after that: {names}."
 msgstr "Not tried after that: {names}."
 
-#: understeer/ui/window.py:2136
+#: understeer/ui/window.py:2138
 msgid "Could not write: {names}."
 msgstr "Could not write: {names}."
 
-#: understeer/ui/window.py:2166
+#: understeer/ui/window.py:2168
 msgid "Pending changes: {n}"
 msgstr "Pending changes: {n}"
 
-#: understeer/ui/window.py:2168
+#: understeer/ui/window.py:2170
 msgid "Changes not applied yet"
 msgstr "Changes not applied yet"
 
-#: understeer/ui/window.py:2184
+#: understeer/ui/window.py:2186
 msgid "Tuning changes are locked"
 msgstr "Tuning changes are locked"
 
-#: understeer/ui/window.py:2186
+#: understeer/ui/window.py:2188
 msgid "The tuning menu mode could not be read reliably."
 msgstr "The tuning menu mode could not be read reliably."
 
-#: understeer/ui/window.py:2194
+#: understeer/ui/window.py:2196
 msgid "Some tuning values or the slot could not be read reliably"
 msgstr "Some tuning values or the slot could not be read reliably"
 
-#: understeer/ui/window.py:2199
+#: understeer/ui/window.py:2201
 msgid "In sync with the driver"
 msgstr "In sync with the driver"
 
-#: understeer/ui/window.py:2270
+#: understeer/ui/window.py:2272
 msgid "No applicable settings."
 msgstr "No applicable settings."
 
-#: understeer/ui/window.py:2273
+#: understeer/ui/window.py:2275
 msgid "Changes shown locally. No device is connected."
 msgstr "Changes shown locally. No device is connected."
 
-#: understeer/ui/window.py:2278
+#: understeer/ui/window.py:2280
 msgid "Values match the last readings from the driver."
 msgstr "Values match the last readings from the driver."
 
-#: understeer/ui/window.py:2285
+#: understeer/ui/window.py:2287
 msgid "The driver accepted the changes and readback matched."
 msgstr "The driver accepted the changes and readback matched."
 
-#: understeer/ui/window.py:2288
+#: understeer/ui/window.py:2290
 msgid "Skipped settings: {names}."
 msgstr "Skipped settings: {names}."
 
-#: understeer/ui/window.py:2290
+#: understeer/ui/window.py:2292
 msgid "{action} — {result}"
 msgstr "{action} — {result}"
 
-#: understeer/ui/window.py:2317
+#: understeer/ui/window.py:2319
 msgid "Undo All"
 msgstr "Undo All"
 
-#: understeer/ui/window.py:2462
+#: understeer/ui/window.py:2464
 msgid "Slot changed on the wheelbase: {name}. Unapplied changes were discarded."
 msgstr "Slot changed on the wheelbase: {name}. Unapplied changes were discarded."
 
-#: understeer/ui/window.py:2463
+#: understeer/ui/window.py:2465
 msgid "Slot changed on the wheelbase: {name}"
 msgstr "Slot changed on the wheelbase: {name}"
 
-#: understeer/ui/window.py:2545
+#: understeer/ui/window.py:2547
 msgid "Unknown wheel (ID {id})"
 msgstr "Unknown wheel (ID {id})"
 
-#: understeer/ui/window.py:2584
+#: understeer/ui/window.py:2586
 msgid "Steering wheel changed: {name}"
 msgstr "Steering wheel changed: {name}"
 
-#: understeer/ui/window.py:2596
+#: understeer/ui/window.py:2598
 msgid "Firmware {version}"
 msgstr "Firmware {version}"
 
-#: understeer/ui/window.py:2597
+#: understeer/ui/window.py:2599
 msgid "Firmware: {state}"
 msgstr "Firmware: {state}"
 
-#: understeer/ui/window.py:2600
+#: understeer/ui/window.py:2602
 msgid "Not connected"
 msgstr "Not connected"
 
-#: understeer/ui/window.py:2619
+#: understeer/ui/window.py:2621
 msgid "Not supported by the installed driver"
 msgstr "Not supported by the installed driver"
 
-#: understeer/ui/window.py:2620
+#: understeer/ui/window.py:2622
 msgid "Not available"
 msgstr "Not available"
 
-#: understeer/ui/window.py:2621
+#: understeer/ui/window.py:2623
 msgid "Unknown"
 msgstr "Unknown"
 
-#: understeer/ui/window.py:2622
+#: understeer/ui/window.py:2624
 msgid "not connected"
 msgstr "not connected"
 
-#: understeer/ui/window.py:2623
+#: understeer/ui/window.py:2625
 msgid "no steering wheel reported"
 msgstr "no steering wheel reported"
 
-#: understeer/ui/window.py:2624
+#: understeer/ui/window.py:2626
 msgid "could not be read"
 msgstr "could not be read"
 
-#: understeer/ui/window.py:2625
+#: understeer/ui/window.py:2627
 msgid "hid-fanatecff not loaded"
 msgstr "hid-fanatecff not loaded"
 
-#: understeer/ui/window.py:2626
+#: understeer/ui/window.py:2628
 msgid "not known to Understeer"
 msgstr "not known to Understeer"
 
-#: understeer/ui/window.py:2627
+#: understeer/ui/window.py:2629
 msgid "not reported by the driver"
 msgstr "not reported by the driver"
 
-#: understeer/ui/window.py:2628
+#: understeer/ui/window.py:2630
 msgid "invalid value"
 msgstr "invalid value"
 
-#: understeer/ui/window.py:2640
+#: understeer/ui/window.py:2642
 msgid "Device information copied"
 msgstr "Device information copied"
 
-#: understeer/ui/window.py:2758
+#: understeer/ui/window.py:2760
 msgid "The current tuning menu mode could not be read. Last known mode: {mode}."
 msgstr "The current tuning menu mode could not be read. Last known mode: {mode}."
 
-#: understeer/ui/window.py:2760
+#: understeer/ui/window.py:2762
 msgid "Advanced"
 msgstr "Advanced"
 
-#: understeer/ui/window.py:2762
+#: understeer/ui/window.py:2764
 msgid "The current tuning menu mode could not be read."
 msgstr "The current tuning menu mode could not be read."
 
-#: understeer/ui/window.py:2795
+#: understeer/ui/window.py:2797
 msgid "Auto is selected. Its tuning values cannot be changed. Choose another tuning slot to edit settings."
 msgstr "Auto is selected. Its tuning values cannot be changed. Choose another tuning slot to edit settings."
 
-#: understeer/ui/window.py:2798
+#: understeer/ui/window.py:2800
 msgid "Auto is selected. Its tuning values cannot be changed. Choose another tuning slot on the wheelbase to edit settings."
 msgstr "Auto is selected. Its tuning values cannot be changed. Choose another tuning slot on the wheelbase to edit settings."
 
-#: understeer/ui/window.py:2801
+#: understeer/ui/window.py:2803
 msgid "Tuning changes are locked. Choose a tuning slot on the wheelbase if the switch does not finish."
 msgstr "Tuning changes are locked. Choose a tuning slot on the wheelbase if the switch does not finish."
 
-#: understeer/ui/window.py:2805
+#: understeer/ui/window.py:2807
 msgid "Tuning changes are locked until the slot and mode can be read reliably."
 msgstr "Tuning changes are locked until the slot and mode can be read reliably."
 
-#: understeer/ui/window.py:2869
+#: understeer/ui/window.py:2871
 msgid "Could not switch the tuning menu. The change may still have occurred. Tuning value writes and further slot or tuning menu changes are blocked until the required state checks pass."
 msgstr "Could not switch the tuning menu. The change may still have occurred. Tuning value writes and further slot or tuning menu changes are blocked until the required state checks pass."
 
-#: understeer/ui/window.py:2874
+#: understeer/ui/window.py:2876
 msgid "Could not switch the tuning menu"
 msgstr "Could not switch the tuning menu"
 
-#: understeer/ui/window.py:2942
+#: understeer/ui/window.py:2944
 msgid "Tuning menu changed on the wheelbase: {mode}"
 msgstr "Tuning menu changed on the wheelbase: {mode}"
 
-#: understeer/ui/window.py:2968
+#: understeer/ui/window.py:2970
 msgid "Unapplied changes were discarded because their device association is no longer valid."
 msgstr "Unapplied changes were discarded because their device association is no longer valid."
 
-#: understeer/ui/window.py:2971
+#: understeer/ui/window.py:2973
 msgid "Unapplied changes were discarded because the tuning menu mode could not be read."
 msgstr "Unapplied changes were discarded because the tuning menu mode could not be read."
 
-#: understeer/ui/window.py:3001
+#: understeer/ui/window.py:3003
 msgid "Not switched: the changes made before weren't all read back as written. Switch again if you still want to."
 msgstr "Not switched: the changes made before weren't all read back as written. Switch again if you still want to."
 
-#: understeer/ui/window.py:3010
+#: understeer/ui/window.py:3012
 msgid "The driver can only switch to slots 1–{n}. Choose this slot on the wheelbase."
 msgstr "The driver can only switch to slots 1–{n}. Choose this slot on the wheelbase."
 
-#: understeer/ui/window.py:3037
+#: understeer/ui/window.py:3039
 msgid "Switching: waiting for the wheelbase…"
 msgstr "Switching: waiting for the wheelbase…"
 
-#: understeer/ui/window.py:3045
+#: understeer/ui/window.py:3047
 msgid "Could not switch slot. The change may still have occurred. Tuning value writes and further slot or tuning menu changes are blocked until the required state checks pass."
 msgstr "Could not switch slot. The change may still have occurred. Tuning value writes and further slot or tuning menu changes are blocked until the required state checks pass."
 
-#: understeer/ui/window.py:3057
+#: understeer/ui/window.py:3059
 msgid "Could not switch slot"
 msgstr "Could not switch slot"
 
-#: understeer/ui/window.py:3105
+#: understeer/ui/window.py:3107
 msgid "Switch held: choose a tuning slot or tuning menu on the wheelbase"
 msgstr "Switch held: choose a tuning slot or tuning menu on the wheelbase"
 
-#: understeer/ui/window.py:3130
+#: understeer/ui/window.py:3132
 msgid "Switch held: release not possible yet"
 msgstr "Switch held: release not possible yet"
 
-#: understeer/ui/window.py:3154
+#: understeer/ui/window.py:3156
 msgid "The wheelbase shows another tuning slot or tuning menu than the one chosen: the switch wasn't seen as chosen. Choose again if you still want it."
 msgstr "The wheelbase shows another tuning slot or tuning menu than the one chosen: the switch wasn't seen as chosen. Choose again if you still want it."
 
-#: understeer/ui/window.py:3164
+#: understeer/ui/window.py:3166
 msgid "The requested change was not observed in the driver values in time. Tuning value writes and further slot or tuning menu changes remain blocked until the required state checks pass. A timeout does not establish that the device state is safe."
 msgstr "The requested change was not observed in the driver values in time. Tuning value writes and further slot or tuning menu changes remain blocked until the required state checks pass. A timeout does not establish that the device state is safe."
 
-#: understeer/ui/window.py:3170
+#: understeer/ui/window.py:3172
 msgid "The tuning slot or tuning menu could not be read reliably from the driver. Tuning value writes and further slot or tuning menu changes remain blocked until the required state checks pass."
 msgstr "The tuning slot or tuning menu could not be read reliably from the driver. Tuning value writes and further slot or tuning menu changes remain blocked until the required state checks pass."
 
-#: understeer/ui/window.py:3192
+#: understeer/ui/window.py:3194
 msgid "Enter up to three characters."
 msgstr "Enter up to three characters."
 
-#: understeer/ui/window.py:3194
+#: understeer/ui/window.py:3196
 msgid "“{character}” can't be shown on the display."
 msgstr "“{character}” can't be shown on the display."
 
-#: understeer/ui/window.py:3197
+#: understeer/ui/window.py:3199
 msgid "A point or comma has to follow a character."
 msgstr "A point or comma has to follow a character."
 
-#: understeer/ui/window.py:3198
+#: understeer/ui/window.py:3200
 msgid "Only three characters fit on the display."
 msgstr "Only three characters fit on the display."
 
-#: understeer/ui/window.py:3210
+#: understeer/ui/window.py:3212
 msgid "No display output: no wheelbase connected, or the driver offers none."
 msgstr "No display output: no wheelbase connected, or the driver offers none."
 
-#: understeer/ui/window.py:3213
+#: understeer/ui/window.py:3215
 msgid "No permission to write to the display. The udev rule of hid-fanatecff allows it for the members of its group, usually “games”."
 msgstr "No permission to write to the display. The udev rule of hid-fanatecff allows it for the members of its group, usually “games”."
 
-#: understeer/ui/window.py:3219
+#: understeer/ui/window.py:3221
 msgid "Digits, letters except K, M, V, W and X, - _ [ ] and a space for a dark position. A point or comma after a character lights its point."
 msgstr "Digits, letters except K, M, V, W and X, - _ [ ] and a space for a dark position. A point or comma after a character lights its point."
 
-#: understeer/ui/window.py:3241
+#: understeer/ui/window.py:3243
 msgid "Sent to the display: {text}"
 msgstr "Sent to the display: {text}"
 
-#: understeer/ui/window.py:3249
+#: understeer/ui/window.py:3251
 msgid "Display cleared"
 msgstr "Display cleared"
 
-#: understeer/ui/window.py:3288
+#: understeer/ui/window.py:3290
 msgid "The display is not available any more. Is the wheelbase still connected?"
 msgstr "The display is not available any more. Is the wheelbase still connected?"
 
-#: understeer/ui/window.py:3290
+#: understeer/ui/window.py:3292
 msgid "No permission to write to the display"
 msgstr "No permission to write to the display"
 
-#: understeer/ui/window.py:3291
+#: understeer/ui/window.py:3293
 msgid "Could not write to the display"
 msgstr "Could not write to the display"
 
-#: understeer/ui/window.py:3339
+#: understeer/ui/window.py:3341
 msgid "Could not send rumble"
 msgstr "Could not send rumble"
