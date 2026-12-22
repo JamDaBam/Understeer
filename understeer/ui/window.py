@@ -1152,10 +1152,12 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if self.interface == INTERFACE_OUTDATED:
             return _("Changing tuning settings needs a newer hid-fanatecff "
                      "driver with the tuning interface of 0.3.0 or newer. "
-                     "Values can still be read.")
+                     "Values can still be read. See “Updating the driver” in "
+                     "the README on GitHub.")
         return _("Understeer can't reliably use the tuning interface of this "
                  "driver, so changes to tuning settings, slots and the tuning "
-                 "menu are locked.")
+                 "menu are locked. See “Updating the driver” in the README on "
+                 "GitHub for what the driver needs.")
 
     def _apply_steering_range(self):
         """Let the steering angle go as far as the wheelbase allows."""

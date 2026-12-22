@@ -49,6 +49,104 @@
          update, and the release build takes the GitHub notes from here.
          Translations: the same element again with xml:lang. -->
     <releases>
+        <release version="2.4.0" date="2026-12-22">
+            <description>
+                <p>Stable release 2.4.0, with the changes since 2.3.3.</p>
+                <p xml:lang="de">Stable-Release 2.4.0 mit den Änderungen seit 2.3.3.</p>
+
+                <p>Breaking Changes</p>
+                <p xml:lang="de">Inkompatible Änderungen</p>
+                <ul>
+                    <li>Changing tuning settings, tuning slots and the tuning menu now needs the tuning interface introduced with hid-fanatecff 0.3.0, or a compatible newer one. With an older, incompatible driver, update the driver to keep changing values (see “Updating the driver” in the README on GitHub). Tested with real hardware: hid-fanatecff 0.3.2 with a CSL DD</li>
+                    <li xml:lang="de">Zum Ändern von Tuning-Einstellungen, Tuning-Slots und Tuning-Menü brauchst du jetzt die mit hid-fanatecff 0.3.0 eingeführte Tuning-Schnittstelle oder eine kompatible neuere. Mit einem älteren, inkompatiblen Treiber musst du ihn aktualisieren, um weiter Werte zu ändern (siehe „Updating the driver“ im README auf GitHub). Mit echter Hardware getestet: hid-fanatecff 0.3.2 mit einer CSL DD</li>
+                    <li>With an incompatible or uncheckable interface, tuning writes are locked for safety. Supported values can still be read and saved as presets. Understeer checks the interface itself, not just the reported version</li>
+                    <li xml:lang="de">Ist die Schnittstelle inkompatibel oder nicht prüfbar, werden Tuning-Schreibfunktionen aus Sicherheitsgründen gesperrt. Unterstützte Werte kannst du weiterhin lesen und als Preset speichern. Entscheidend ist die Schnittstelle selbst, nicht allein die gemeldete Version</li>
+                    <li>Understeer no longer writes to the wheelbase with a password prompt. Without write access (usually through the “games” group), nothing is written</li>
+                    <li xml:lang="de">Understeer schreibt nicht mehr per Passwortabfrage auf die Wheelbase. Ohne Schreibzugriff (meist über die Gruppe „games“) wird nichts geschrieben</li>
+                    <li>Understeer no longer installs a udev rule of its own</li>
+                    <li xml:lang="de">Understeer installiert keine eigene udev-Regel mehr</li>
+                    <li>“Reset All Tuning Slots” has been removed</li>
+                    <li xml:lang="de">„Alle Tuning-Slots zurücksetzen“ wurde entfernt</li>
+                    <li>If you can't or don't want to update the driver, you can go back to Understeer 2.3.3. Read “Going back to 2.3.3” in the README first: it has limits</li>
+                    <li xml:lang="de">Wenn du den Treiber nicht aktualisieren kannst oder willst, kannst du zu Understeer 2.3.3 zurückkehren. Lies vorher „Going back to 2.3.3“ im README: Es gibt Einschränkungen</li>
+                </ul>
+                <p>Back up your data before you update; the README says how. A udev rule installed by an older Understeer stays on your system; the README tells how to check it and switch it off by hand. After updating the driver, check your tuning slot names.</p>
+                <p xml:lang="de">Sichere vor dem Update deine Daten; das README beschreibt, wie. Eine udev-Regel, die ein älteres Understeer installiert hat, bleibt auf deinem System; das README beschreibt, wie du sie prüfst und von Hand abschaltest. Prüfe nach dem Treiberupdate die Namen deiner Tuning-Slots.</p>
+
+                <p>Community Preset Library</p>
+                <p xml:lang="de">Community-Bibliothek für Presets</p>
+                <p>The most important new feature of 2.4.0: a library of presets that others shared, built into Understeer. The Community Library is still experimental. I want to develop it further based on your experience and feedback. Bug reports, ideas and suggestions for improvement are welcome in the GitHub issue tracker.</p>
+                <p xml:lang="de">Die wichtigste Neuerung in 2.4.0: eine in Understeer eingebaute Bibliothek mit Presets, die andere geteilt haben. Die Community-Bibliothek befindet sich noch im experimentellen Stadium. Ich möchte sie anhand eurer Erfahrungen und Rückmeldungen weiterentwickeln. Fehlerberichte, Ideen und Verbesserungsvorschläge sind im GitHub-Issue-Tracker willkommen.</p>
+                <ul>
+                    <li>Find presets: Community Library… on the Presets page. Search and filter by game, wheelbase and tag, or show only presets made on your wheelbase model with Only my wheelbase</li>
+                    <li xml:lang="de">Presets finden: „Community-Bibliothek …“ auf der Seite Presets. Suche und filtere nach Spiel, Wheelbase und Schlagwort, oder zeige mit „Nur meine Wheelbase“ nur Presets, die auf deinem Wheelbase-Modell entstanden sind</li>
+                    <li>Look before you import: each preset shows its author, game, wheelbase, drive, description and values, your current value where it differs, and whether it was made on the same model as yours</li>
+                    <li xml:lang="de">Vor dem Import ansehen: Jedes Preset zeigt Autor, Spiel, Wheelbase, Antrieb, Beschreibung und Werte, bei Abweichungen auch deinen aktuellen Wert, und ob es auf demselben Modell wie deinem entstanden ist</li>
+                    <li>Import safely: Import Preset adds it to your presets only after you confirm, and nothing is written to the wheelbase until you apply it yourself. For another or an unknown model you first confirm that you checked the values. Settings your version doesn't know are left out, and values are adjusted to the steps of their setting</li>
+                    <li xml:lang="de">Sicher importieren: „Preset importieren“ fügt es erst nach deiner Bestätigung zu deinen Presets hinzu, und an die Wheelbase wird nichts geschrieben, bis du es selbst anwendest. Bei einem anderen oder unbekannten Modell bestätigst du vorher, dass du die Werte geprüft hast. Einstellungen, die deine Version nicht kennt, werden ausgelassen, und Werte an die Schritte ihrer Einstellung angepasst</li>
+                    <li>Share your own: in the ⋮ menu of a saved preset, Share → Share with Community… asks for name, game, wheelbase, author name and a description (tags are optional) and shows everything for review. Continue on GitHub… opens the form filled in, so these details reach GitHub with that page. Nothing is submitted until you do that there yourself (needs a GitHub account)</li>
+                    <li xml:lang="de">Eigene teilen: Im Menü ⋮ eines gespeicherten Presets fragt „Teilen → Mit der Community teilen …“ nach Name, Spiel, Wheelbase, Autorname und Beschreibung (Schlagwörter sind freiwillig) und zeigt alles zum Überprüfen. „Auf GitHub fortfahren …“ öffnet das Formular ausgefüllt; diese Angaben gelangen also mit dieser Seite zu GitHub. Eingereicht wird erst, wenn du das dort selbst tust (braucht ein GitHub-Konto)</li>
+                    <li>Reviewed before publishing: I check every submission and may accept it, ask for changes or decline it. Shared presets are public under CC0</li>
+                    <li xml:lang="de">Geprüft vor der Veröffentlichung: Ich prüfe jede Einreichung und kann sie annehmen, um Änderungen bitten oder ablehnen. Geteilte Presets sind unter CC0 öffentlich</li>
+                    <li>Offline: without a connection, the catalog loaded last is shown, with its date</li>
+                    <li xml:lang="de">Offline: Ohne Verbindung wird der zuletzt geladene Katalog mit seinem Datum gezeigt</li>
+                </ul>
+                <p>Good to know: “Same wheelbase model” only means that the model matches. Variants of a model can differ, and the values are not checked against your wheelbase. The attached steering wheel is currently not taken into account when compatibility is assessed. So check the values before you apply a preset. Entries marked Example only show what the library looks like and are not recommended setups. Looking and importing need no account; Understeer only downloads the catalog file for it, and only when you use the library.</p>
+                <p xml:lang="de">Gut zu wissen: „Gleiches Wheelbase-Modell“ heißt nur, dass das Modell übereinstimmt. Varianten eines Modells können sich unterscheiden, und die Werte werden nicht mit deiner Wheelbase abgeglichen. Das angeschlossene Lenkrad wird bei der Kompatibilitätsbewertung derzeit nicht berücksichtigt. Prüfe die Werte also, bevor du ein Preset anwendest. Einträge mit der Markierung „Beispiel“ zeigen nur, wie die Bibliothek aussieht, und sind keine empfohlenen Einstellungen. Ansehen und Importieren brauchen kein Konto; Understeer lädt dafür nur die Katalogdatei herunter, und nur, wenn du die Bibliothek nutzt.</p>
+
+                <p>Highlights</p>
+                <p xml:lang="de">Höhepunkte</p>
+                <ul>
+                    <li>More careful tuning: values are only written while the wheelbase, tuning slot and tuning menu they are meant for can be checked</li>
+                    <li xml:lang="de">Sorgfältigeres Tuning: Werte werden nur geschrieben, solange sich die Wheelbase, der Tuning-Slot und das Tuning-Menü prüfen lassen, für die sie gedacht sind</li>
+                    <li>Clearer messages: they say what the driver confirmed when reading back, stay long enough to read and keep the reason for a lock on screen</li>
+                    <li xml:lang="de">Verständlichere Meldungen: Sie sagen, was der Treiber beim Zurücklesen bestätigt hat, bleiben lang genug stehen und zeigen den Grund einer Sperre dauerhaft an</li>
+                </ul>
+
+                <p>New Features</p>
+                <p xml:lang="de">Neue Funktionen</p>
+                <ul>
+                    <li>Notify About Test Versions under Preferences → General, optional and off by default: together with Look for New Versions it tells you when a test version is out, and never downloads or installs one</li>
+                    <li xml:lang="de">„Über Testversionen informieren“ unter Einstellungen → Allgemein, freiwillig und standardmäßig aus: Zusammen mit „Nach neuen Versionen suchen“ sagt es dir Bescheid, wenn eine Testversion erschienen ist, und lädt oder installiert nie eine</li>
+                </ul>
+
+                <p>Improvements</p>
+                <p xml:lang="de">Verbesserungen</p>
+                <ul>
+                    <li>The setup “Auto” is read-only: its values are shown and can be saved as a preset, but not changed</li>
+                    <li xml:lang="de">Das Setup „Auto“ ist schreibgeschützt: Seine Werte werden angezeigt und lassen sich als Preset speichern, aber nicht ändern</li>
+                    <li>The information about a setting can be opened while the setting is locked</li>
+                    <li xml:lang="de">Die Informationen zu einer Einstellung lassen sich auch öffnen, während die Einstellung gesperrt ist</li>
+                    <li>Paddle Mode 1 is now labelled Clutch Bite Point (CbP)</li>
+                    <li xml:lang="de">Der Paddle-Modus 1 heißt jetzt „Kupplungsschleifpunkt (CbP)“</li>
+                    <li>Self-updates are stricter: Understeer asks GitHub again right before installing, only replaces an AppImage in a folder only you can change (otherwise Download is offered) and gives up on a download that takes too long</li>
+                    <li xml:lang="de">Die Selbstaktualisierung ist strenger: Understeer fragt GitHub direkt vor dem Installieren noch einmal, ersetzt ein AppImage nur in einem Ordner, den nur du ändern kannst (sonst wird „Herunterladen“ angeboten), und bricht einen zu lange dauernden Download ab</li>
+                    <li>Data from the internet has size and time limits, pictures follow redirects only to HTTPS addresses, and your SteamGridDB API key is never sent along with a redirect</li>
+                    <li xml:lang="de">Daten aus dem Internet haben Größen- und Zeitgrenzen, Bilder folgen Umleitungen nur zu HTTPS-Adressen, und dein SteamGridDB-API-Schlüssel wird nie bei einer Umleitung mitgeschickt</li>
+                    <li>Backups no longer contain the settings about updates and test versions; older backups still work</li>
+                    <li xml:lang="de">Backups enthalten keine Einstellungen zu Updates und Testversionen mehr; ältere Backups lassen sich weiterhin verwenden</li>
+                    <li>Revised German translation</li>
+                    <li xml:lang="de">Überarbeitete deutsche Übersetzung</li>
+                </ul>
+
+                <p>Bug Fixes</p>
+                <p xml:lang="de">Fehlerbehebungen</p>
+                <ul>
+                    <li>Saving the current settings over a preset no longer discards values your hardware doesn't offer or other data in the file</li>
+                    <li xml:lang="de">Beim Speichern der aktuellen Einstellungen über ein Preset gehen keine Werte mehr verloren, die deine Hardware nicht anbietet, und auch keine anderen Daten der Datei</li>
+                    <li>Renaming a preset keeps its data and game assignments</li>
+                    <li xml:lang="de">Beim Umbenennen eines Presets bleiben seine Daten und Spielzuordnungen erhalten</li>
+                    <li>Failures while saving, moving and deleting presets and folders, restoring from the trash, importing backups and writing settings files are handled more safely</li>
+                    <li xml:lang="de">Fehler beim Speichern, Verschieben und Löschen von Presets und Ordnern, beim Wiederherstellen aus dem Papierkorb, beim Importieren von Backups und beim Schreiben von Einstellungsdateien werden sicherer behandelt</li>
+                    <li>Very deeply nested preset files are refused instead of causing errors</li>
+                    <li xml:lang="de">Sehr tief verschachtelte Preset-Dateien werden abgelehnt, statt Fehler auszulösen</li>
+                    <li>Broken or cut-short answers from the internet are handled as network errors and leave no half covers behind</li>
+                    <li xml:lang="de">Kaputte oder abgebrochene Antworten aus dem Internet werden als Netzwerkfehler behandelt und hinterlassen keine halben Cover</li>
+                    <li>Rebuilding the preset and axis lists no longer keeps old tiles around</li>
+                    <li xml:lang="de">Beim Neuaufbau der Preset- und Achsenlisten bleiben keine alten Kacheln mehr zurück</li>
+                </ul>
+            </description>
+        </release>
         <release version="2.4.0-beta.5" date="2026-12-22" type="development">
             <description>
                 <p>Before you update: from this version on, changing tuning values, slots and the tuning menu needs the tuning interface of hid-fanatecff 0.3.0 or newer. With an incompatible driver these writes stay locked. Update the driver first, or keep the Understeer version you use now.</p>
