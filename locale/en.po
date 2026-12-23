@@ -1559,343 +1559,351 @@ msgstr "Language"
 msgid "System language"
 msgstr "System language"
 
-#: understeer/ui/preferences.py:84
+#: understeer/ui/preferences.py:86
 msgid "Hardware"
 msgstr "Hardware"
 
-#: understeer/ui/preferences.py:86
+#: understeer/ui/preferences.py:88
 msgid "Copy Device Information"
 msgstr "Copy Device Information"
 
-#: understeer/ui/preferences.py:93
+#: understeer/ui/preferences.py:95
 msgid "Steering Wheel"
 msgstr "Steering Wheel"
 
-#: understeer/ui/preferences.py:97
+#: understeer/ui/preferences.py:99
 msgid "Device Details"
 msgstr "Device Details"
 
-#: understeer/ui/preferences.py:98
+#: understeer/ui/preferences.py:100
 msgid "Device name, USB IDs and kernel driver"
 msgstr "Device name, USB IDs and kernel driver"
 
-#: understeer/ui/preferences.py:100
+#: understeer/ui/preferences.py:102
 msgid "Device Name"
 msgstr "Device Name"
 
-#: understeer/ui/preferences.py:101
+#: understeer/ui/preferences.py:103
 msgid "USB Vendor ID"
 msgstr "USB Vendor ID"
 
-#: understeer/ui/preferences.py:102
+#: understeer/ui/preferences.py:104
 msgid "USB Product ID"
 msgstr "USB Product ID"
 
-#: understeer/ui/preferences.py:103
+#: understeer/ui/preferences.py:105
 msgid "Kernel Driver"
 msgstr "Kernel Driver"
 
-#: understeer/ui/preferences.py:104
+#: understeer/ui/preferences.py:106
 msgid "Driver Version"
 msgstr "Driver Version"
 
-#: understeer/ui/preferences.py:105
+#: understeer/ui/preferences.py:107
 msgid "Driver Build"
 msgstr "Driver Build"
 
-#: understeer/ui/preferences.py:116
+#: understeer/ui/preferences.py:118
 msgid "Slot Names"
 msgstr "Slot Names"
 
-#: understeer/ui/preferences.py:117
+#: understeer/ui/preferences.py:119
 msgid "Name the slots like on the display of your wheelbase, e.g. “A” or “Set 1”. The names are saved for this wheelbase model."
 msgstr "Name the slots like on the display of your wheelbase, e.g. “A” or “Set 1”. The names are saved for this wheelbase model."
 
-#: understeer/ui/preferences.py:126
+#: understeer/ui/preferences.py:128
 msgid "Slot Names in the Standard Menu"
 msgstr "Slot Names in the Standard Menu"
 
-#: understeer/ui/preferences.py:127
+#: understeer/ui/preferences.py:129
 msgid "The Standard tuning menu has two setups of its own, e.g. “A SET” and “C SET”."
 msgstr "The Standard tuning menu has two setups of its own, e.g. “A SET” and “C SET”."
 
-#: understeer/ui/preferences.py:130
+#: understeer/ui/preferences.py:132
 msgid "Custom"
 msgstr "Custom"
 
-#: understeer/ui/preferences.py:140
+#: understeer/ui/preferences.py:142
 msgid "Permissions"
 msgstr "Permissions"
 
-#: understeer/ui/preferences.py:141
+#: understeer/ui/preferences.py:143
 msgid "Set Up"
 msgstr "Set Up"
 
-#: understeer/ui/preferences.py:151
+#: understeer/ui/preferences.py:153
 msgid "Pedal Rumble Test"
 msgstr "Pedal Rumble Test"
 
-#: understeer/ui/preferences.py:152
+#: understeer/ui/preferences.py:154
 msgid "Sends a single rumble command to ClubSport Pedals V3 or CSL Elite/LC pedals."
 msgstr "Sends a single rumble command to ClubSport Pedals V3 or CSL Elite/LC pedals."
 
-#: understeer/ui/preferences.py:155
+#: understeer/ui/preferences.py:157
 msgid "Throttle Motor"
 msgstr "Throttle Motor"
 
-#: understeer/ui/preferences.py:156
+#: understeer/ui/preferences.py:158
 msgid "Brake Motor"
 msgstr "Brake Motor"
 
-#: understeer/ui/preferences.py:157
+#: understeer/ui/preferences.py:159
 msgid "Duration (×10 ms)"
 msgstr "Duration (×10 ms)"
 
-#: understeer/ui/preferences.py:163
+#: understeer/ui/preferences.py:165
 msgid "Send Rumble"
 msgstr "Send Rumble"
 
-#: understeer/ui/preferences.py:164
+#: understeer/ui/preferences.py:166
 msgid "Send"
 msgstr "Send"
 
-#: understeer/ui/preferences.py:180
+#: understeer/ui/preferences.py:182
 msgid "Data"
 msgstr "Data"
 
-#: understeer/ui/preferences.py:182
+#: understeer/ui/preferences.py:184
 msgid "Transfer"
 msgstr "Transfer"
 
-#: understeer/ui/preferences.py:183
+#: understeer/ui/preferences.py:185
 msgid "Presets, games with their pictures and all settings in one file, e.g. to move them to another computer."
 msgstr "Presets, games with their pictures and all settings in one file, e.g. to move them to another computer."
 
-#: understeer/ui/preferences.py:187
+#: understeer/ui/preferences.py:189
 msgid "Export"
 msgstr "Export"
 
-#: understeer/ui/preferences.py:187
+#: understeer/ui/preferences.py:189
 msgid "Saves everything except your SteamGridDB API key to a ZIP file."
 msgstr "Saves everything except your SteamGridDB API key to a ZIP file."
 
-#: understeer/ui/preferences.py:188
+#: understeer/ui/preferences.py:190
 msgid "Export…"
 msgstr "Export…"
 
-#: understeer/ui/preferences.py:189
+#: understeer/ui/preferences.py:191
 msgid "Adds the presets and games from an exported file. Ones with the same name are replaced."
 msgstr "Adds the presets and games from an exported file. Ones with the same name are replaced."
 
-#: understeer/ui/preferences.py:191
+#: understeer/ui/preferences.py:193
 msgid "Import…"
 msgstr "Import…"
 
-#: understeer/ui/preferences.py:199
+#: understeer/ui/preferences.py:201
 msgid "Reporting Problems"
 msgstr "Reporting Problems"
 
-#: understeer/ui/preferences.py:201
+#: understeer/ui/preferences.py:203
 msgid "Report a Problem"
 msgstr "Report a Problem"
 
-#: understeer/ui/preferences.py:202
+#: understeer/ui/preferences.py:204
 msgid "Opens a filled-in issue on GitHub with the details needed to help you."
 msgstr "Opens a filled-in issue on GitHub with the details needed to help you."
 
-#: understeer/ui/preferences.py:204
+#: understeer/ui/preferences.py:206
 msgid "Report…"
 msgstr "Report…"
 
-#: understeer/ui/preferences.py:209
+#: understeer/ui/preferences.py:211
 msgid "Log File"
 msgstr "Log File"
 
-#: understeer/ui/preferences.py:210
+#: understeer/ui/preferences.py:212
 msgid "Records what happened in this session. Attach it when you report a problem."
 msgstr "Records what happened in this session. Attach it when you report a problem."
 
-#: understeer/ui/preferences.py:213
+#: understeer/ui/preferences.py:215
 msgid "Open"
 msgstr "Open"
 
-#: understeer/ui/preferences.py:214
+#: understeer/ui/preferences.py:216
 msgid "Show Folder"
 msgstr "Show Folder"
 
-#: understeer/ui/preferences.py:225
+#: understeer/ui/preferences.py:227
 msgid "The tuning menu on the display of the wheelbase. Advanced shows all settings and the tuning slots, Standard a short menu without the slots. Understeer changes the settings in both: switch this on to use the tuning slots."
 msgstr "The tuning menu on the display of the wheelbase. Advanced shows all settings and the tuning slots, Standard a short menu without the slots. Understeer changes the settings in both: switch this on to use the tuning slots."
 
-#: understeer/ui/preferences.py:232
+#: understeer/ui/preferences.py:234
 msgid "Advanced Tuning Menu"
 msgstr "Advanced Tuning Menu"
 
-#: understeer/ui/preferences.py:247
+#: understeer/ui/preferences.py:249
 msgid "Steering Wheel Display"
 msgstr "Steering Wheel Display"
 
-#: understeer/ui/preferences.py:249
+#: understeer/ui/preferences.py:251
 msgid "Show Preset Name on Wheel Display"
 msgstr "Show Preset Name on Wheel Display"
 
-#: understeer/ui/preferences.py:250
+#: understeer/ui/preferences.py:252
 msgid "After you apply a preset and the values read from the driver match, show up to three characters of its name on the wheel display."
 msgstr "After you apply a preset and the values read from the driver match, show up to three characters of its name on the wheel display."
 
-#: understeer/ui/preferences.py:275
+#: understeer/ui/preferences.py:277
 msgid "Steering Wheel Display Test"
 msgstr "Steering Wheel Display Test"
 
-#: understeer/ui/preferences.py:276
+#: understeer/ui/preferences.py:278
 msgid "Checks whether your steering wheel has an LED display and Understeer can write to it, which the driver can't tell: click Show and look at the wheel. “888” lights every segment. Nothing is written until you click, and the text stays when Understeer closes; a game that uses the display replaces it."
 msgstr "Checks whether your steering wheel has an LED display and Understeer can write to it, which the driver can't tell: click Show and look at the wheel. “888” lights every segment. Nothing is written until you click, and the text stays when Understeer closes; a game that uses the display replaces it."
 
-#: understeer/ui/preferences.py:284
+#: understeer/ui/preferences.py:286
 msgid "Text"
 msgstr "Text"
 
-#: understeer/ui/preferences.py:289
+#: understeer/ui/preferences.py:291
 msgid "Show"
 msgstr "Show"
 
-#: understeer/ui/preferences.py:294
+#: understeer/ui/preferences.py:296
 msgid "Characters"
 msgstr "Characters"
 
-#: understeer/ui/preferences.py:297
+#: understeer/ui/preferences.py:299
 msgid "Clear Display"
 msgstr "Clear Display"
 
-#: understeer/ui/preferences.py:298
+#: understeer/ui/preferences.py:300
 msgid "Turns off every position of the display."
 msgstr "Turns off every position of the display."
 
-#: understeer/ui/preferences.py:299
+#: understeer/ui/preferences.py:301
 msgid "Clear"
 msgstr "Clear"
 
-#: understeer/ui/preferences.py:307
+#: understeer/ui/preferences.py:309
 msgid "Updates"
 msgstr "Updates"
 
-#: understeer/ui/preferences.py:308
+#: understeer/ui/preferences.py:310
 msgid "Look for New Versions"
 msgstr "Look for New Versions"
 
-#: understeer/ui/preferences.py:313
+#: understeer/ui/preferences.py:315
 msgid "Notify About Test Versions"
 msgstr "Notify About Test Versions"
 
-#: understeer/ui/preferences.py:327
+#: understeer/ui/preferences.py:329
 msgid "At start and every hour, Understeer asks GitHub whether there is a newer version and shows a note at the top."
 msgstr "At start and every hour, Understeer asks GitHub whether there is a newer version and shows a note at the top."
 
-#: understeer/ui/preferences.py:329
+#: understeer/ui/preferences.py:331
 msgid "Only in the AppImage; a copy from git is updated with git."
 msgstr "Only in the AppImage; a copy from git is updated with git."
 
-#: understeer/ui/preferences.py:337
+#: understeer/ui/preferences.py:339
 msgid "Once a day, Understeer looks for a test version of the next release and asks once per release whether to show it on GitHub. While you use a test version, it tells you once about each newer one. Nothing is installed."
 msgstr "Once a day, Understeer looks for a test version of the next release and asks once per release whether to show it on GitHub. While you use a test version, it tells you once about each newer one. Nothing is installed."
 
-#: understeer/ui/preferences.py:343
+#: understeer/ui/preferences.py:345
 msgid "Needs “Look for New Versions”."
 msgstr "Needs “Look for New Versions”."
 
-#: understeer/ui/preferences.py:352
+#: understeer/ui/preferences.py:356
 msgid "Background"
 msgstr "Background"
 
-#: understeer/ui/preferences.py:354
+#: understeer/ui/preferences.py:358
 msgid "Run in the Background"
 msgstr "Run in the Background"
 
-#: understeer/ui/preferences.py:355
+#: understeer/ui/preferences.py:359
 msgid "Presets of games are also applied with the window closed. An icon in the system tray shows that Understeer runs; quit it there or in the main menu."
 msgstr "Presets of games are also applied with the window closed. An icon in the system tray shows that Understeer runs; quit it there or in the main menu."
 
-#: understeer/ui/preferences.py:360
+#: understeer/ui/preferences.py:364
 msgid "Start at Login"
 msgstr "Start at Login"
 
-#: understeer/ui/preferences.py:361
+#: understeer/ui/preferences.py:365
 msgid "Starts in the background when you log in."
 msgstr "Starts in the background when you log in."
 
-#: understeer/ui/preferences.py:365
+#: understeer/ui/preferences.py:369
 msgid "Notify When a Game Starts"
 msgstr "Notify When a Game Starts"
 
-#: understeer/ui/preferences.py:366
+#: understeer/ui/preferences.py:370
 msgid "With the window closed, a notification tells whether the preset of the game was applied."
 msgstr "With the window closed, a notification tells whether the preset of the game was applied."
 
-#: understeer/ui/preferences.py:403
+#: understeer/ui/preferences.py:407
 msgid "Could not change the start at login"
 msgstr "Could not change the start at login"
 
-#: understeer/ui/preferences.py:443
+#: understeer/ui/preferences.py:416
+msgid "Notifications"
+msgstr "Notifications"
+
+#: understeer/ui/preferences.py:417
+msgid "Only while “Run in the Background” under General is on."
+msgstr "Only while “Run in the Background” under General is on."
+
+#: understeer/ui/preferences.py:450
 msgid "Understeer Export (ZIP)"
 msgstr "Understeer Export (ZIP)"
 
-#: understeer/ui/preferences.py:460
+#: understeer/ui/preferences.py:467
 msgid "Could not export"
 msgstr "Could not export"
 
-#: understeer/ui/preferences.py:462
+#: understeer/ui/preferences.py:469
 msgid "Exported (presets: {presets}, games: {games})"
 msgstr "Exported (presets: {presets}, games: {games})"
 
-#: understeer/ui/preferences.py:476
+#: understeer/ui/preferences.py:483
 msgid "Could not import"
 msgstr "Could not import"
 
-#: understeer/ui/preferences.py:477
+#: understeer/ui/preferences.py:484
 msgid "This is not a file exported by Understeer, or it is damaged."
 msgstr "This is not a file exported by Understeer, or it is damaged."
 
-#: understeer/ui/preferences.py:482
+#: understeer/ui/preferences.py:489
 msgid "Import from This File?"
 msgstr "Import from This File?"
 
-#: understeer/ui/preferences.py:483
+#: understeer/ui/preferences.py:490
 msgid "Presets: {presets} · Games: {games} · Pictures: {covers}\n\nPresets and games with the same name are replaced, everything else stays. Settings like the language and slot names are taken from the file.\n\nBefore anything is changed, a safety copy of every file the import changes is made in {folder}. It is private: it holds your settings as they are, also those that stay on this computer, and your pictures, so don't share it. It is no export and can't be imported: the README.txt in it says how to put the files back by hand."
 msgstr "Presets: {presets} · Games: {games} · Pictures: {covers}\n\nPresets and games with the same name are replaced, everything else stays. Settings like the language and slot names are taken from the file.\n\nBefore anything is changed, a safety copy of every file the import changes is made in {folder}. It is private: it holds your settings as they are, also those that stay on this computer, and your pictures, so don't share it. It is no export and can't be imported: the README.txt in it says how to put the files back by hand."
 
-#: understeer/ui/preferences.py:518
+#: understeer/ui/preferences.py:525
 msgid "Nothing was imported.\n\n{error}"
 msgstr "Nothing was imported.\n\n{error}"
 
-#: understeer/ui/preferences.py:534
+#: understeer/ui/preferences.py:541
 msgid "No safety copy could be made, so nothing was imported.\n\n{error}"
 msgstr "No safety copy could be made, so nothing was imported.\n\n{error}"
 
-#: understeer/ui/preferences.py:537
+#: understeer/ui/preferences.py:544
 msgid "No safety copy could be made, so nothing was imported. A file was left at {path}, but it could not be checked: don't rely on it to put anything back.\n\n{error}"
 msgstr "No safety copy could be made, so nothing was imported. A file was left at {path}, but it could not be checked: don't rely on it to put anything back.\n\n{error}"
 
-#: understeer/ui/preferences.py:551
+#: understeer/ui/preferences.py:558
 msgid "Nothing was imported: there is no usable safety copy for it.\n\n{error}"
 msgstr "Nothing was imported: there is no usable safety copy for it.\n\n{error}"
 
-#: understeer/ui/preferences.py:554
+#: understeer/ui/preferences.py:561
 msgid "Nothing was imported: the safety copy made for it can no longer be used (it is missing or was changed). Don't rely on {path} to put anything back.\n\n{error}"
 msgstr "Nothing was imported: the safety copy made for it can no longer be used (it is missing or was changed). Don't rely on {path} to put anything back.\n\n{error}"
 
-#: understeer/ui/preferences.py:564
+#: understeer/ui/preferences.py:571
 msgid "Nothing was imported, nothing was changed. The safety copy made and checked before is {path}.\n\n{error}"
 msgstr "Nothing was imported, nothing was changed. The safety copy made and checked before is {path}.\n\n{error}"
 
-#: understeer/ui/preferences.py:572
+#: understeer/ui/preferences.py:579
 msgid "The import stopped partway: some of it may be imported already.\n\n{error}"
 msgstr "The import stopped partway: some of it may be imported already.\n\n{error}"
 
-#: understeer/ui/preferences.py:575
+#: understeer/ui/preferences.py:582
 msgid "The import stopped partway: some of it may be imported already. The safety copy made and checked before it is {path}: the README.txt in it says how to put back the state before by hand.\n\n{error}"
 msgstr "The import stopped partway: some of it may be imported already. The safety copy made and checked before it is {path}: the README.txt in it says how to put back the state before by hand.\n\n{error}"
 
-#: understeer/ui/preferences.py:601
+#: understeer/ui/preferences.py:608
 msgid "Imported (presets: {presets}, games: {games})\nCopy: {name}"
 msgstr "Imported (presets: {presets}, games: {games})\nCopy: {name}"
 

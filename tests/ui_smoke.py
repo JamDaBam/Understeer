@@ -15628,12 +15628,18 @@ def steps(win):
     application = win.get_application()
 
     def background_on():
-        win._show_preferences("games")
-        run = find_row(win.prefs, "Run in the Background")
-        login = find_row(win.prefs, "Start at Login")
+        # F-002: the app's own on General, what is about games on Games
+        win._show_preferences("general")
+        pages = win._prefs_pages
+        run = find_row(pages["general"], "Run in the Background")
+        login = find_row(pages["general"], "Start at Login")
         check(run is not None and login is not None, "background switches found")
+        check(find_row(pages["games"], "Run in the Background") is None
+              and find_row(pages["games"], "Start at Login") is None
+              and find_row(pages["general"], "Notify When a Game Starts") is None,
+              "each background switch only on its own page")
         check(not login.get_sensitive(), "start at login needs the background")
-        notify = find_row(win.prefs, "Notify When a Game Starts")
+        notify = find_row(pages["games"], "Notify When a Game Starts")
         check(notify is not None and not notify.get_sensitive()
               and notify.get_active(), "game notifications on, need the background")
         run.set_active(True)
@@ -15839,9 +15845,12 @@ def steps(win):
     yield "window back", window_back
 
     def background_off():
-        win._show_preferences("games")
+        win._show_preferences("general")
         find_row(win.prefs, "Run in the Background").set_active(False)
         check(not background.autostart_enabled(), "autostart removed with it")
+        check(not find_row(win.prefs, "Start at Login").get_sensitive()
+              and not find_row(win.prefs, "Notify When a Game Starts").get_sensitive(),
+              "both need the background again, also on the other page")
         check(not application.tray.running, "tray icon gone")
         win.prefs.close()
     yield "background off", background_off

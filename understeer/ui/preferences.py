@@ -77,6 +77,8 @@ class PreferencesMixin:
         general.add(appearance)
         general.add(look.theme_group)
         general.add(look.shape_group)
+        background_group, notify_group = self._background_groups()
+        general.add(background_group)
         general.add(self._updates_group())
 
         # -- Wheelbase -----------------------------------------------------
@@ -174,7 +176,7 @@ class PreferencesMixin:
         # -- Games ----------------------------------------------------------
         games_prefs = self._prefs_page("games", _("Games"), "applications-games-symbolic")
         games_prefs.add(self.games_page.options)
-        games_prefs.add(self._background_group())
+        games_prefs.add(notify_group)
 
         # -- Data -----------------------------------------------------------
         data = self._prefs_page("data", _("Data"), "folder-symbolic")
@@ -347,8 +349,10 @@ class PreferencesMixin:
         beta.set_sensitive(looks)
         beta.set_active(looks and config.get_setting("beta_notify") is True)
 
-    def _background_group(self):
-        """Running in the background and starting at login."""
+    def _background_groups(self):
+        """Two groups: running in the background and starting at login (for
+        General), telling when a game starts (for Games). Made together: the
+        other two can only be switched while running in the background is on."""
         group = Adw.PreferencesGroup(title=_("Background"))
         run = SwitchRow(
             title=_("Run in the Background"),
@@ -408,8 +412,11 @@ class PreferencesMixin:
         notify.connect("notify::active", notify_changed)
         group.add(run)
         group.add(login)
-        group.add(notify)
-        return group
+        notify_group = Adw.PreferencesGroup(
+            title=_("Notifications"),
+            description=_("Only while “Run in the Background” under General is on."))
+        notify_group.add(notify)
+        return group, notify_group
 
     def _prefs_page(self, name, title, icon_name):
         """The preferences page name, emptied, or a new one."""
