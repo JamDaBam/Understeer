@@ -1,7 +1,7 @@
 """Export and import everything Understeer keeps, as one ZIP file.
 
 For moving to another computer: presets, games with their pictures, and
-the settings in settings/ (slot names, axes, language, SteamGridDB key).
+the settings in settings/ (slot names, axes, language).
 Downloaded Steam covers are left out, they are fetched again.
 
 Inside the file:
@@ -43,6 +43,10 @@ and when, which test versions were told about, the version last run) is
 left out of an export and ignored in an import, also in older exports
 that have it: a backup from elsewhere can't switch looking for updates
 on, nor bring update data that would name a file to install.
+
+What is personal (PRIVATE_SETTINGS in app.json: the SteamGridDB API key)
+is left out of an export too, so it can be passed on. An older export
+that has it still brings it, as before.
 """
 import datetime
 import errno
@@ -82,6 +86,8 @@ LOCAL_ONLY_SETTINGS = frozenset({
     "beta_notified",
     "last_version",
 })
+# Settings in app.json never exported, but taken from an older export
+PRIVATE_SETTINGS = frozenset({"steamgriddb_key"})
 MAX_FILE = 20 * 1024 * 1024         # a cover picture at most
 MAX_TOTAL = 200 * 1024 * 1024
 MAX_ENTRIES = 10_000                # entries in an export, folders counted
@@ -194,14 +200,15 @@ def export(dest):
 
 
 def _portable_app_settings(path):
-    """app.json without LOCAL_ONLY_SETTINGS, as JSON text; None if there
-    is none or it holds no settings (a damaged file isn't exported: an
-    import would refuse the whole file for it)."""
+    """app.json without LOCAL_ONLY_SETTINGS and PRIVATE_SETTINGS, as JSON
+    text; None if there is none or it holds no settings (a damaged file
+    isn't exported: an import would refuse the whole file for it)."""
     app = config.load_json(path)
     if not isinstance(app, dict):
         return None
     return json.dumps({k: v for k, v in app.items()
-                       if k not in LOCAL_ONLY_SETTINGS}, indent=2, sort_keys=True)
+                       if k not in LOCAL_ONLY_SETTINGS | PRIVATE_SETTINGS},
+                      indent=2, sort_keys=True)
 
 
 def read(source):

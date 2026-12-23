@@ -184,7 +184,7 @@ class PreferencesMixin:
                           "settings in one file, e.g. to move them to "
                           "another computer."))
         for title, subtitle, label, callback in (
-                (_("Export"), _("Saves everything to a ZIP file."),
+                (_("Export"), _("Saves everything except your SteamGridDB API key to a ZIP file."),
                  _("Export…"), self._ask_export),
                 (_("Import"), _("Adds the presets and games from an exported "
                                 "file. Ones with the same name are replaced."),

@@ -1676,8 +1676,8 @@ msgid "Export"
 msgstr "Export"
 
 #: understeer/ui/preferences.py:187
-msgid "Saves everything to a ZIP file."
-msgstr "Saves everything to a ZIP file."
+msgid "Saves everything except your SteamGridDB API key to a ZIP file."
+msgstr "Saves everything except your SteamGridDB API key to a ZIP file."
 
 #: understeer/ui/preferences.py:188
 msgid "Export…"
