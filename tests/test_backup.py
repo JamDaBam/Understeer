@@ -207,6 +207,43 @@ def test_an_export_holds_no_update_data(home, tmp_path):
     assert config.get_setting("update_check") is True   # the export changed nothing here
 
 
+def test_an_export_holds_no_api_key(home, monkeypatch, tmp_path):
+    """The SteamGridDB API key is personal: in no entry of the export, still
+    here after it, and an import of it leaves the key there as it is."""
+    config.set_setting("steamgriddb_key", "secret-key-here")
+    config.set_setting("language", "de")
+    before = config.APP_SETTINGS_FILE.read_bytes()
+    backup.export(tmp_path / "out.zip")
+    assert config.APP_SETTINGS_FILE.read_bytes() == before
+    with zipfile.ZipFile(tmp_path / "out.zip") as z:
+        assert json.loads(z.read("settings/app.json")) == {"language": "de"}
+        for name in z.namelist():
+            assert b"secret-key-here" not in z.read(name), name
+
+    move_to(monkeypatch, tmp_path, "b")
+    config.set_setting("steamgriddb_key", "key-there")
+    imported(backup.read(tmp_path / "out.zip"))
+    assert config.get_setting("steamgriddb_key") == "key-there"
+    assert config.get_setting("language") == "de"
+
+
+def test_an_older_export_still_brings_its_api_key(home, tmp_path):
+    evil_backup(tmp_path / "old.zip", {"steamgriddb_key": "old-key"})
+    imported(backup.read(tmp_path / "old.zip"))
+    assert config.get_setting("steamgriddb_key") == "old-key"
+
+
+def test_the_api_key_left_out_is_the_one_stored():
+    """The name cover_search.py stores the key under (read as text: the
+    module needs GTK)."""
+    import pathlib
+    import re
+    source = pathlib.Path(backup.__file__).parent / "ui" / "cover_search.py"
+    names = re.findall(r'^KEY_SETTING = "(\w+)"$', source.read_text(encoding="utf-8"),
+                       re.MULTILINE)
+    assert len(names) == 1 and set(names) == backup.PRIVATE_SETTINGS
+
+
 def test_what_stays_on_this_computer():
     assert backup.LOCAL_ONLY_SETTINGS == {
         "update_check", "update_latest", "update_checked", "beta_notify",
