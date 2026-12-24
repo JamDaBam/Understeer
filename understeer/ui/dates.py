@@ -15,3 +15,8 @@ def date_text(when):
     else:
         moment = GLib.DateTime.new_from_unix_local(int(when))
     return moment.format("%x") if moment is not None else str(when)
+
+
+def moment_text(when):
+    """The date and time of when, a time.time(), to the second."""
+    return GLib.DateTime.new_from_unix_local(int(when)).format("%x, %X")

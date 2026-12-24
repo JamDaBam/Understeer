@@ -470,6 +470,7 @@ class PresetsMixin:
         searching = bool(text.strip())
         self.preset_search_entry.set_visible(bool(groups) or searching)
         self._preset_notes = config.preset_notes()
+        self._versioned_presets = config.presets_with_versions()
         self._several_presets = sum(len(group) for _f, group in groups) > 1
         found = preset_search.matching(groups, text, self._preset_notes)
         loose = found[0][1] if found and found[0][0] is None else []
@@ -708,6 +709,8 @@ class PresetsMixin:
         entries = [(_("Show Values"), "win.show-preset")]
         if self._several_presets:
             entries.append((_("Compare With…"), "win.compare-preset"))
+        if pathlib.Path(path) in self._versioned_presets:
+            entries.append((_("Previous Versions…"), "win.preset-versions"))
         entries.append((_("Edit Note…") if noted else _("Add Note…"),
                         "win.edit-preset-note"))
         for label, action in entries:
@@ -2671,13 +2674,14 @@ class PresetsMixin:
             _("These settings differ from the preset. The wheelbase "
               "keeps them either way."))
 
-    def _ask_apply_preset(self, path, bound=None):
+    def _ask_apply_preset(self, path, bound=None, asked=False):
         """Apply a preset chosen by the user; first offer to save unsaved
         changes of the active preset, applying would lose them. Bound to
         the wheelbase as it is now, when the user chose it here; bound:
         what it was bound to at a click in the tray menu (apply_from_tray()).
         Applied after the dialog only if it is still so (_apply_preset());
-        never bound anew."""
+        never bound anew. asked: the unsaved changes were just asked about,
+        nothing to offer any more."""
         if self._tuning_edits_blocked():
             self._preset_blocked(path)
             return
@@ -2685,8 +2689,12 @@ class PresetsMixin:
         name = self._preset_name(path)
         if bound is None:
             bound = self._capture_values()
+        then = lambda: self._apply_preset(path, bound=bound)
+        if asked:
+            then()
+            return
         self._ask_save_changes(
-            lambda: self._apply_preset(path, bound=bound), f"apply {path.name}",
+            then, f"apply {path.name}",
             _("These settings differ from the preset. Then “{name}” is "
               "applied.").format(name=short(name)))
 
@@ -3139,7 +3147,15 @@ class PresetsMixin:
             return False
         log.info("Preset %r imported as %s: %s", name, path.name,
                  " ".join(f"{a}={v}" for a, v in values.items()))
-        self._preset_file_written(path, values)
+        self._preset_values_replaced(path, values)
+        return True
+
+    def _preset_values_replaced(self, path, values, ignored=None):
+        """The preset path was given other values in its file, not taken from
+        the settings shown (imported, an earlier version): if it is the
+        active one, the tiles compare to those now. ignored: as at
+        _preset_file_written(). Nothing is written to the wheelbase."""
+        self._preset_file_written(path, values, ignored)
         if self.active_preset == path:
             # Other values in it: not what was applied, if it was
             self.preset_state, self.preset_adjusted = self._saved_state(path, values)
@@ -3147,7 +3163,6 @@ class PresetsMixin:
             if ctx is not None and dict(values) != dict(ctx.values):
                 self._pending_preset = None     # not what waits for Apply
             self.active_values = dict(values)
-        return True
 
     def _imported(self, added):
         if not added:

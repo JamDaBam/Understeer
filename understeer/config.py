@@ -5,6 +5,9 @@ Every *.json directly in CONFIG_DIR is a preset:
 "folder" is optional: presets can be grouped in folders, one level deep.
 The folder is only a field in the file, so games keep their presets by
 file name and older versions just show all presets without folders.
+"history", optional too, holds the values a preset had before others were
+saved into it (_with_history()). In the file, it stays with the preset when
+that is renamed, moved, deleted and restored, or exported with everything.
 """
 from contextlib import contextmanager
 from enum import Enum, auto
@@ -19,6 +22,7 @@ import re
 import secrets
 import stat
 import tempfile
+import time
 import typing
 
 from .names import one_line
@@ -1414,6 +1418,7 @@ def game_preset_path(game):
 # ---------------------------------------------------------------------------
 MAX_FOLDER = 80             # longer folder names are cut
 MAX_NOTE = 500              # longer notes are cut
+MAX_VERSIONS = 10           # earlier versions kept in a preset, the newest ones
 KEEP = object()            # write_preset(): the folder stays
 
 
@@ -1575,6 +1580,73 @@ def preset_notes():
     return {path: note for path, note in notes.items() if note is not None}
 
 
+class PresetVersion(typing.NamedTuple):
+    """Values a preset held before others were saved into it."""
+    index: int          # its place in the "history" of the file
+    replaced: typing.Optional[float]    # time.time() then, None: can't be told
+    values: dict        # as the file held them, not checked
+
+
+def preset_versions(data):
+    """The earlier versions in data, the dict of a preset file, the newest
+    first. Entries that are none (another program's, damaged) are left out."""
+    history = data.get("history")
+    versions = []
+    for index, entry in enumerate(history if isinstance(history, list) else ()):
+        if not isinstance(entry, dict):
+            continue
+        values, when = entry.get("values"), entry.get("replaced")
+        if not isinstance(values, dict) or not values:
+            continue
+        # Up to the year 9999, the last one a date can be shown of
+        if (isinstance(when, bool) or not isinstance(when, (int, float))
+                or not 0 < when < 253402300800):
+            when = None
+        versions.append(PresetVersion(index, when, values))
+    return versions
+
+
+def presets_with_versions():
+    """The paths of all presets that hold earlier versions."""
+    if not CONFIG_DIR.exists():
+        return set()
+    return {path for path in CONFIG_DIR.glob("*.json")
+            if preset_versions(_listed(path))}
+
+
+def _with_history(data, old, file_name, without=None):
+    """data, what a preset file is to hold instead of old (parse_preset();
+    None: no file yet), with the values of old as the newest of its earlier
+    versions if data holds others; at most MAX_VERSIONS are kept. without:
+    the index of one left out, as data has its values now. Changes neither.
+
+    A "history" that is no list isn't Understeer's: it stays as it is.
+    Values nested so deeply that the file couldn't be read any more with
+    them further down in it aren't kept. Raises ValueError, with file_name in
+    its message, for values that can't be written (_preset_text())."""
+    if old is None:
+        return data
+    data = dict(data)
+    history = old.get("history")
+    if history is None:
+        history = []
+    elif not isinstance(history, list):
+        data["history"] = history
+        return data
+    history = [entry for i, entry in enumerate(history) if i != without]
+    values = old.get("values", {})
+    if values and values != data["values"]:
+        entry = {"replaced": int(time.time()), "values": values}
+        # The preset and the list are around it
+        if not _nested_deeper(_preset_text(entry, file_name), MAX_PRESET_DEPTH - 2):
+            history.insert(0, entry)
+    if history:
+        data["history"] = history[:MAX_VERSIONS]
+    else:
+        data.pop("history", None)
+    return data
+
+
 def preset_path(name):
     """File for a new preset called name."""
     return CONFIG_DIR / (re.sub(r"[/\\]", "_", name) + ".json")
@@ -1625,10 +1697,12 @@ def check_preset(raw, what="the preset file"):
 def write_preset(path, name, values, folder=KEEP):
     """Write a preset file; raises OSError. folder: the folder to put it
     in, None for none; left out, a preset written again stays in its
-    folder. The note of a preset written again stays, it is the user's own.
-    Returns whether the folders kept hold its folder (False: the
-    preset was written, but a new folder couldn't be kept as app.json
-    can't be used or written; it shows while a preset is in it)."""
+    folder. The note of a preset written again stays, it is the user's own,
+    and the values it had are kept as an earlier version (_with_history();
+    not those of a file that can't be read strictly). Returns whether the
+    folders kept hold its folder (False: the preset was written, but a new
+    folder couldn't be kept as app.json can't be used or written; it shows
+    while a preset is in it)."""
     folder_kept = True
     if folder is KEEP:
         folder = preset_folder(path)
@@ -1643,6 +1717,11 @@ def write_preset(path, name, values, folder=KEEP):
     note = preset_note(path)
     if note:
         data["note"] = note
+    try:
+        old = parse_preset(_read_regular(path)[1], pathlib.Path(path).name)
+    except (OSError, ValueError):       # also a new preset
+        old = None
+    data = _with_history(data, old, pathlib.Path(path).name)
     write_file(path, json.dumps(data, indent=2))
     return folder_kept
 
@@ -1762,7 +1841,8 @@ def merged_preset(old, name, values, folder=KEEP):
 
 def update_preset(path, name, values, expected, folder=KEEP):
     """Save values into the preset file at path, keeping all else it holds
-    (merged_preset()), completely or not at all (write_file()). Returns the
+    (merged_preset()) and the values it had until now as an earlier version
+    (_with_history()), completely or not at all (write_file()). Returns the
     dict written (a SavedPreset: its folder_kept False if the preset was
     written, but its folder couldn't be added to the folders kept).
 
@@ -1785,22 +1865,46 @@ def update_preset(path, name, values, expected, folder=KEEP):
             raise PresetConflict(f"{path.name} is there already")
         old = None
     elif isinstance(expected, bytes):
-        try:
-            current = path.read_bytes()
-        except FileNotFoundError:
-            raise PresetConflict(f"{path.name} is gone") from None
-        if current != expected:
-            raise PresetConflict(f"{path.name} was changed")
-        old = parse_preset(current, path.name)
+        old = _read_expected(path, expected)
     else:
         raise TypeError("expected: NEW_PRESET or the bytes the file was read as")
-    data = SavedPreset(merged_preset(old, name, values, folder))
+    data = SavedPreset(_with_history(merged_preset(old, name, values, folder),
+                                     old, path.name))
     # All of the text first: if it can't be made, nothing is written
     text = _preset_text(data, path.name)
     write_file(path, text)
     if folder is not KEEP and clean_folder(folder):
         # kept once the preset leaves
         data.folder_kept = _add_folder(folder, respell=False)[1]
+    return data
+
+
+def _read_expected(path, expected):
+    """The dict of the preset file at path, which must hold the bytes
+    expected still: else PresetConflict. Raises ValueError or OSError too."""
+    try:
+        current = path.read_bytes()
+    except FileNotFoundError:
+        raise PresetConflict(f"{path.name} is gone") from None
+    if current != expected:
+        raise PresetConflict(f"{path.name} was changed")
+    return parse_preset(current, path.name)
+
+
+def restore_preset_version(path, expected, version):
+    """Give the preset at path back exactly the values of version, an earlier
+    one (PresetVersion), also entries unknown here. The values it had until
+    now take its place among the earlier versions, if it is still there;
+    name, folder, note and all else stay. expected: the bytes the file was
+    read as, compared as at update_preset(). Returns the dict written.
+    Raises PresetConflict, ValueError or OSError, with nothing written."""
+    path = pathlib.Path(path)
+    old = _read_expected(path, expected)
+    index = next((v.index for v in preset_versions(old)
+                  if v[1:] == version[1:]), None)
+    data = _with_history({**old, "values": version.values}, old, path.name,
+                         without=index)
+    write_file(path, _preset_text(data, path.name))
     return data
 
 

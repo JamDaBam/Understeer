@@ -546,7 +546,9 @@ def test_saving_keeps_what_isnt_saved(home):
     assert stored == data == {
         "understeer_preset": 1, "name": "Rally", "folder": "WRC",
         "values": {"FF": 65, "SHO": 60, "XYZ": 5, "DRI": "x", "SEN": 900, "FOR": 80},
-        "note": {"by": "a newer version"}}
+        "note": {"by": "a newer version"}, "history": stored["history"]}
+    # What it held before is an earlier version now
+    assert [v["values"] for v in stored["history"]] == [RALLY["values"]]
     assert _no_part_files()
 
 
@@ -573,7 +575,9 @@ def test_saving_sets_the_name_and_keeps_or_moves_the_folder(home):
 def test_saving_cleans_an_odd_folder_as_write_preset_does(home):
     path, raw = _preset_file(data={"name": "Odd", "folder": 5, "values": {"FF": 1}})
     config.update_preset(path, "Odd", {"FF": 2}, raw)
-    assert json.loads(path.read_text()) == {"name": "Odd", "values": {"FF": 2}}
+    stored = json.loads(path.read_text())
+    del stored["history"]
+    assert stored == {"name": "Odd", "values": {"FF": 2}}
 
 
 def test_saving_into_a_preset_without_name_or_values(home):
@@ -605,6 +609,182 @@ def test_saving_into_another_preset_keeps_its_own_settings_only(home):
     assert json.loads(path.read_text())["values"] == {
         "FF": 70, "SHO": 60, "XYZ": 5, "DRI": "x", "SEN": 540}
     assert config.read_preset(gt3) == ("GT3", {"FF": 70, "SHO": 30, "ABC": 1})
+
+
+# -- earlier versions of a preset ----------------------------------------------
+def _versions(path):
+    """The values of the earlier versions in the file at path."""
+    return [v.values for v in config.preset_versions(json.loads(path.read_text()))]
+
+
+def _newest(path):
+    return config.preset_versions(json.loads(path.read_text()))[0]
+
+
+def _save(path, values):
+    return config.update_preset(path, "GT3", values, path.read_bytes())
+
+
+def test_values_saved_over_are_kept_newest_first(home, monkeypatch):
+    path = config.preset_path("GT3")
+    config.update_preset(path, "GT3", {"FF": 1}, config.NEW_PRESET)
+    assert "history" not in json.loads(path.read_text())
+    assert config.presets_with_versions() == set()
+    monkeypatch.setattr(config.time, "time", lambda: 1000.7)
+    _save(path, {"FF": 2, "SEN": 900})
+    _save(path, {"FF": 3})
+    assert _versions(path) == [{"FF": 2, "SEN": 900}, {"FF": 1}]
+    assert [v.replaced for v in config.preset_versions(
+        json.loads(path.read_text()))] == [1000, 1000]
+    assert config.read_preset(path) == ("GT3", {"FF": 3, "SEN": 900})
+    assert config.presets_with_versions() == {path}
+
+
+def test_only_other_values_make_a_version(home):
+    path = config.preset_path("GT3")
+    config.write_preset(path, "GT3", {"FF": 1})
+    _save(path, {"FF": 1})                          # the same
+    config.set_preset_note(path, "wet")
+    config.set_preset_folder(path, "Cup")
+    config.update_preset(path, "GT4", {"FF": 1}, path.read_bytes(), "Sprint")
+    config.write_preset(path, "GT3", {"FF": 1})
+    assert _versions(path) == []
+    bare, raw = _preset_file("Bare", {"name": "Bare"})
+    config.update_preset(bare, "Bare", {"FF": 5}, raw)  # nothing to go back to
+    assert _versions(bare) == []
+
+
+def test_only_the_newest_versions_are_kept(home):
+    path = config.preset_path("GT3")
+    config.write_preset(path, "GT3", {"FF": 0})
+    for n in range(1, config.MAX_VERSIONS + 4):
+        _save(path, {"FF": n})
+    assert _versions(path) == [{"FF": n} for n in range(config.MAX_VERSIONS + 2, 2, -1)]
+
+
+def test_an_import_keeps_the_values_it_replaces(home):
+    path = config.preset_path("GT3")
+    config.write_preset(path, "GT3", {"FF": 1, "SHO": 30})
+    config.set_preset_note(path, "wet")
+    config.write_preset(path, "GT3", {"FF": 2})
+    assert config.read_preset(path) == ("GT3", {"FF": 2})
+    assert _versions(path) == [{"FF": 1, "SHO": 30}]
+    assert config.preset_note(path) == "wet"
+    config.write_preset(path, "GT3", {"FF": 3})
+    assert _versions(path) == [{"FF": 2}, {"FF": 1, "SHO": 30}]
+
+
+@pytest.mark.parametrize("raw", [
+    b"{broken", b'{"name": "X", "values": {"FF": NaN}}', b'["no", "preset"]',
+    b'{"name": "X", "values": {"FF": 1, "FF": 2}}'])
+def test_an_import_over_a_damaged_preset_keeps_nothing_of_it(home, raw):
+    """Its values could make the new file unreadable, too."""
+    path, _raw = _preset_file("X")
+    path.write_bytes(raw)
+    config.write_preset(path, "X", {"FF": 3})
+    assert config.parse_preset(path.read_bytes()) == {"name": "X", "values": {"FF": 3}}
+
+
+def test_versions_stay_with_their_preset(home):
+    path = config.preset_path("GT3")
+    config.write_preset(path, "GT3", {"FF": 1})
+    _save(path, {"FF": 2})
+    config.set_preset_folder(path, "Cup")
+    config.set_preset_note(path, "wet")
+    assert config.rename_folder("Cup", "Sprint") == 1
+    path = config.rename_preset(path, "GT4")
+    assert _versions(path) == [{"FF": 1}]
+
+
+def test_a_version_is_restored_and_can_be_taken_back(home):
+    path, raw = _preset_file()
+    config.update_preset(path, "Rally", {"FF": 65}, raw)
+    config.update_preset(path, "Rally", {"FF": 60, "FOR": 80}, path.read_bytes())
+    latest, first = config.preset_versions(json.loads(path.read_text()))
+    before = json.loads(path.read_text())
+    data = config.restore_preset_version(path, path.read_bytes(), first)
+    stored = json.loads(path.read_text())
+    # Exactly its values: also what isn't known here, and FOR gone again
+    assert stored == data and stored["values"] == RALLY["values"]
+    assert _versions(path) == [before["values"], latest.values]
+    for key in ("name", "folder", "note", "understeer_preset"):
+        assert stored[key] == RALLY[key]
+    config.restore_preset_version(path, path.read_bytes(), _newest(path))
+    assert json.loads(path.read_text())["values"] == before["values"]
+    assert _versions(path) == [RALLY["values"], latest.values]
+    assert _no_part_files()
+
+
+def test_restoring_from_a_full_list_loses_no_version(home):
+    path = config.preset_path("GT3")
+    config.write_preset(path, "GT3", {"FF": 0})
+    for n in range(1, config.MAX_VERSIONS + 1):
+        _save(path, {"FF": n})
+    oldest = config.preset_versions(json.loads(path.read_text()))[-1]
+    config.restore_preset_version(path, path.read_bytes(), oldest)
+    assert config.read_preset(path)[1] == {"FF": 0}
+    assert _versions(path) == [{"FF": n} for n in range(config.MAX_VERSIONS, 0, -1)]
+
+
+def test_a_version_pushed_out_meanwhile_can_still_be_restored(home):
+    """Unsaved changes saved first push the oldest one out of a full list."""
+    path = config.preset_path("GT3")
+    config.write_preset(path, "GT3", {"FF": 0})
+    for n in range(1, config.MAX_VERSIONS + 1):
+        _save(path, {"FF": n})
+    oldest = config.preset_versions(json.loads(path.read_text()))[-1]
+    _save(path, {"FF": 50})
+    assert {"FF": 0} not in _versions(path)
+    config.restore_preset_version(path, path.read_bytes(), oldest)
+    assert config.read_preset(path)[1] == {"FF": 0}
+    assert _versions(path)[0] == {"FF": 50} and len(_versions(path)) == config.MAX_VERSIONS
+
+
+def test_restoring_stops_if_the_file_changed(home, monkeypatch):
+    path = config.preset_path("GT3")
+    config.write_preset(path, "GT3", {"FF": 1})
+    _save(path, {"FF": 2})
+    raw, version = path.read_bytes(), _newest(path)
+    with pytest.raises(config.PresetConflict):
+        config.restore_preset_version(path, raw + b" ", version)
+    with monkeypatch.context() as m:
+        def full(*_args):
+            raise OSError("No space left")
+        m.setattr(config, "write_file", full)
+        with pytest.raises(OSError):
+            config.restore_preset_version(path, raw, version)
+    assert path.read_bytes() == raw
+    path.unlink()
+    with pytest.raises(config.PresetConflict):
+        config.restore_preset_version(path, raw, version)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("when, told", [
+    (1000, 1000), (0, None), (-5, None), ("x", None), (True, None), (None, None),
+    (1e300, None)])
+def test_odd_entries_are_no_versions(when, told):
+    history = [5, {"values": {}}, {"values": [1]}, {"replaced": when, "values": {"FF": 1}}]
+    assert config.preset_versions({"history": history}) == [(3, told, {"FF": 1})]
+
+
+@pytest.mark.parametrize("history", ["mine", {"a": 1}, 5])
+def test_a_history_of_something_else_is_left_alone(home, history):
+    path, raw = _preset_file(data={**RALLY, "history": history})
+    assert config.preset_versions(RALLY | {"history": history}) == []
+    config.update_preset(path, "Rally", {"FF": 65}, raw)
+    stored = json.loads(path.read_text())
+    assert stored["history"] == history and stored["values"]["FF"] == 65
+
+
+def test_a_version_never_nests_the_file_too_deeply(home):
+    """Values two levels further down must still be read with the file."""
+    limit = config.MAX_PRESET_DEPTH
+    for depth, kept in ((limit - 3, 1), (limit - 2, 0)):
+        deep = _nested(depth - 1, "lists")
+        path, raw = _preset_file(data={"name": "D", "values": {"FF": 1, "X": deep}})
+        config.update_preset(path, "D", {"FF": 2}, raw)
+        assert len(config.preset_versions(config.read_preset_file(path)[1])) == kept
 
 
 # -- notes on presets ----------------------------------------------------------

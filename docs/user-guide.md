@@ -90,7 +90,7 @@ A preset holds a complete setup under a name. Balanced sim racing defaults are b
 - **Save:** *Save as Preset…* saves all current settings under a new name.
 - **Look first:** *Show Values* in the ⋮ menu of a preset lists its values and marks those that differ from your current settings.
 - **Apply:** One click on *Apply*, or choose the preset in the *Presets* menu. Undo then goes back to the values of this preset.
-- **Update:** *Save Here* saves your current settings into the active preset. Before a preset is overwritten, Understeer lists every setting that changes, e.g. 70 % → 85 %.
+- **Update:** *Save Here* saves your current settings into the active preset. Before a preset is overwritten, Understeer lists every setting that changes, e.g. 70 % → 85 %. You can [go back](#previous-versions) later.
 - **Rename:** Click the pencil next to its name.
 
 If the active preset has unsaved changes, Understeer asks whether to save them before you apply another one or quit.
@@ -114,6 +114,22 @@ A note keeps with a preset what its name can't tell, e.g. the car, the track or 
 Only the settings that differ are listed. *not set* means that the preset doesn't hold this setting. Nothing is written to the wheelbase.
 
 ![Two saved presets next to each other, with only the settings that differ](preset-compare.png)
+
+### Previous versions
+
+When you save other settings into a preset or replace it with an import, Understeer keeps the values it had until then, up to 10 versions per preset.
+
+1. Choose *Previous Versions…* in the ⋮ menu of the preset. The entry is there once a version has been kept.
+2. Choose a version at the top, by the date and time it was replaced. Below you see the settings that differ from the preset as it is saved now. Your current settings on the *Tuning* page play no part in it.
+3. Click *Restore*. The saved preset gets these values back.
+
+If it is the active preset, it is applied right away. Understeer asks about unsaved changes first. If settings can't be changed at that moment, e.g. on the read-only setup *Auto*, only the saved preset changes, and Understeer says so.
+
+If another preset is active, nothing is applied: the active preset and the wheelbase stay as they are.
+
+The values you replace this way are kept as a version too, so you can go back again. Name, folder and note don't belong to a version: they stay as they are.
+
+The versions stay with the preset when you rename it, move it to a folder, or delete and restore it. Like notes, they are left out when you share a preset, and an export of everything under *Preferences → Data* contains them.
 
 ### Presets and slots
 
@@ -154,7 +170,7 @@ A game comes back with its preset and picture. If you deleted the preset of a ga
 
 **To add presets from others,** use *Paste Text…* or *Import File…* on the *Presets* page. You can paste anything you copied, even a whole forum thread: Understeer finds every preset in it, shows the values and lets you pick which ones to add.
 
-If you already have a preset with the same name, you see what differs and choose to replace it or keep both. Only known settings within their ranges are taken, so pasted text can't do anything else. A replaced preset keeps your note.
+If you already have a preset with the same name, you see what differs and choose to replace it or keep both. Only known settings within their ranges are taken, so pasted text can't do anything else. A replaced preset keeps your note, and its old values as a [previous version](#previous-versions).
 
 ## Community Library
 
