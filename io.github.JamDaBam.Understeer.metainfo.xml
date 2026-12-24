@@ -49,6 +49,50 @@
          update, and the release build takes the GitHub notes from here.
          Translations: the same element again with xml:lang. -->
     <releases>
+        <release version="2.5.0-beta.2" date="2026-12-25" type="development">
+            <description>
+                <p>The second test version (beta) of 2.5.0. It keeps previous versions of your presets and no longer loses values when a preset is applied. The changes since 2.4.0 are in the notes of 2.5.0-beta.1.</p>
+                <p xml:lang="de">Die zweite Testversion (Beta) von 2.5.0. Sie hebt frühere Stände deiner Presets auf und verliert beim Anwenden eines Presets keine Werte mehr. Die Änderungen seit 2.4.0 stehen in den Hinweisen zu 2.5.0-beta.1.</p>
+
+                <p>New Features</p>
+                <p xml:lang="de">Neue Funktionen</p>
+                <ul>
+                    <li>Previous versions of presets: when you overwrite a preset or replace it with an import, Understeer keeps the values it had, up to 10 versions per preset. Previous Versions… in the ⋮ menu shows what differs and restores a version. If the preset is active, it is applied right away</li>
+                    <li xml:lang="de">Frühere Stände von Presets: Überschreibst du ein Preset oder ersetzt es durch einen Import, hebt Understeer die bisherigen Werte auf, bis zu 10 Stände pro Preset. „Frühere Stände …“ im ⋮-Menü zeigt die Unterschiede und stellt einen Stand wieder her. Ist das Preset aktiv, wird es gleich angewendet</li>
+                    <li>If you connect the wheelbase while Understeer runs in the background, a notification offers the preset that is not written yet: the one of the running game or the one you chose. Apply Now writes it without opening the window. Nothing is written by itself</li>
+                    <li xml:lang="de">Verbindest du die Wheelbase, während Understeer im Hintergrund läuft, bietet eine Benachrichtigung das noch nicht geschriebene Preset an: das des laufenden Spiels oder das von dir gewählte. „Jetzt anwenden“ schreibt es, ohne das Fenster zu öffnen. Von selbst wird nichts geschrieben</li>
+                </ul>
+
+                <p>Improvements</p>
+                <p xml:lang="de">Verbesserungen</p>
+                <ul>
+                    <li>If the preset set for a game no longer exists, Understeer tells you when the game starts. Before, only the log said so</li>
+                    <li xml:lang="de">Gibt es das für ein Spiel eingestellte Preset nicht mehr, sagt dir Understeer das beim Spielstart. Bisher stand es nur im Protokoll</li>
+                    <li>Report a Problem… and the log now tell whether the values of the presets you applied were read back as written</li>
+                    <li xml:lang="de">„Problem melden …“ und das Protokoll nennen jetzt, ob die Werte deiner angewendeten Presets so zurückgelesen wurden, wie sie geschrieben wurden</li>
+                </ul>
+
+                <p>Bug Fixes</p>
+                <p xml:lang="de">Fehlerbehebungen</p>
+                <ul>
+                    <li>Applying a preset no longer loses single values. The driver could fall back to old values when several were written right after each other. Understeer now waits 20 ms between them, so a whole preset takes about a third of a second</li>
+                    <li xml:lang="de">Beim Anwenden eines Presets gehen keine einzelnen Werte mehr verloren. Der Treiber konnte auf alte Werte zurückfallen, wenn mehrere direkt nacheinander geschrieben wurden. Understeer wartet jetzt 20 ms dazwischen, ein ganzes Preset dauert damit etwa eine Drittelsekunde</li>
+                    <li>A Steam game started again within a few seconds counts as a new start, so its preset is used</li>
+                    <li xml:lang="de">Startest du ein Steam-Spiel innerhalb weniger Sekunden erneut, zählt das als neuer Start, und sein Preset wird verwendet</li>
+                </ul>
+
+                <p>Good to know for testing</p>
+                <p xml:lang="de">Gut zu wissen beim Testen</p>
+                <ul>
+                    <li>I could only measure the 20 ms with a CSL DD. If Understeer tells you with another wheelbase that values were read back otherwise, please send it with Report a Problem… in the main menu</li>
+                    <li xml:lang="de">Die 20 ms konnte ich nur mit einer CSL DD messen. Meldet Understeer bei einer anderen Wheelbase, dass Werte anders zurückgelesen wurden, schick mir das bitte über „Problem melden …“ im Hauptmenü</li>
+                    <li>A beta must be downloaded by hand from the release page on GitHub. Keep your previous AppImage and back up your settings and presets first</li>
+                    <li xml:lang="de">Eine Beta musst du von Hand über die Release-Seite auf GitHub herunterladen. Behalte dein bisheriges AppImage und sichere vorher deine Einstellungen und Presets</li>
+                    <li>You can go back to 2.5.0-beta.1 or 2.4.0. They don't show previous versions, but keep them when you save, rename or move a preset. Replacing a preset with an import there drops them</li>
+                    <li xml:lang="de">Du kannst zu 2.5.0-beta.1 oder 2.4.0 zurückkehren. Beide zeigen frühere Stände nicht an, behalten sie aber beim Speichern, Umbenennen und Verschieben eines Presets. Ersetzt du dort ein Preset durch einen Import, gehen sie verloren</li>
+                </ul>
+            </description>
+        </release>
         <release version="2.5.0-beta.1" date="2026-12-24" type="development">
             <description>
                 <p>The first test version (beta) of 2.5.0, with the changes since 2.4.0. Please try it and tell what works and what doesn't.</p>
