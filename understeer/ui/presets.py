@@ -6,7 +6,7 @@ import pathlib
 import stat
 from types import MappingProxyType
 
-from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from .. import config, preset_search, sharing, trash
 from ..apply_result import (APPLIED, CHECKING, EMPTY, FAILED, MISMATCH, NO_DEVICE,
@@ -469,7 +469,9 @@ class PresetsMixin:
         text = self.preset_search_entry.get_text()
         searching = bool(text.strip())
         self.preset_search_entry.set_visible(bool(groups) or searching)
-        found = preset_search.matching(groups, text)
+        self._preset_notes = config.preset_notes()
+        self._several_presets = sum(len(group) for _f, group in groups) > 1
+        found = preset_search.matching(groups, text, self._preset_notes)
         loose = found[0][1] if found and found[0][0] is None else []
         # Only what is shown can be chosen, and so deleted
         self.preset_selection.available(
@@ -662,7 +664,7 @@ class PresetsMixin:
         head.append(title)
         if not self.preset_selection.active:     # a check mark is there then
             head.append(rename_btn)
-            head.append(self._preset_menu(path))
+            head.append(self._preset_menu(path, noted=path in self._preset_notes))
         else:
             head.set_margin_end(36)
         note = self.tray_preset_mark()[1] if active else ""
@@ -681,19 +683,37 @@ class PresetsMixin:
         save_btn.set_tooltip_text(_("Save current settings to this preset"))
         save_btn.connect("clicked", lambda b, p=path:
                          self._confirm_overwrite(p))
-        for w in (head, sub, apply_btn, save_btn):
+        parts = [head, sub, apply_btn, save_btn]
+        text = self._preset_notes.get(path)
+        if text is not None:
+            # Two lines of it, all of it when pointing there. Without its
+            # line breaks: each of its lines would get two
+            shown = name_label(Gtk.Label(
+                label=" ".join(text.split()), xalign=0, tooltip_text=text,
+                vexpand=True, valign=Gtk.Align.START), lines=2, chars=16)
+            shown.add_css_class("preset-note")
+            sub.set_vexpand(False)
+            parts.insert(2, shown)
+        for w in parts:
             tile.append(w)
         tile.set_tooltip_text(_("Drag onto a folder to put it there"))
         self._drag_source(tile, path)
         return tile
 
-    def _preset_menu(self, path):
-        """The ⋮ button of a preset tile, like the one of a game."""
+    def _preset_menu(self, path, noted):
+        """The ⋮ button of a preset tile, like the one of a game; noted:
+        the preset has a note."""
         target = GLib.Variant.new_string(str(path))
         menu = Gio.Menu()
-        values = Gio.MenuItem.new(_("Show Values"), None)
-        values.set_action_and_target_value("win.show-preset", target)
-        menu.append_item(values)
+        entries = [(_("Show Values"), "win.show-preset")]
+        if self._several_presets:
+            entries.append((_("Compare With…"), "win.compare-preset"))
+        entries.append((_("Edit Note…") if noted else _("Add Note…"),
+                        "win.edit-preset-note"))
+        for label, action in entries:
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value(action, target)
+            menu.append_item(item)
         menu.append_submenu(_("Share"), self._share_menu(path))
         delete = Gio.Menu()
         item = Gio.MenuItem.new(_("Delete"), None)
@@ -2108,6 +2128,12 @@ class PresetsMixin:
         else:
             note = _("The current settings match this preset.")
         page.set_description(note)
+        own_note = config.preset_note(path)
+        if own_note is not None:
+            about = Adw.PreferencesGroup(title=_("Note"))
+            about.add(Gtk.Label(label=own_note, xalign=0, wrap=True,
+                                wrap_mode=Pango.WrapMode.WORD_CHAR))
+            page.add(about)
         for group in self._value_groups(values, differ, current):
             page.add(group)
         toolbar = Adw.ToolbarView(content=page)

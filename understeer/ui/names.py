@@ -42,7 +42,8 @@ def label_factory(texts=None, chars=LIST_CHARS, in_list=False, least=-1):
     """Rows of a Gtk.DropDown of strings as labels ending in "…" when long.
 
     texts: what to show instead, one per row, e.g. only a preset's name on
-    the button and "Folder – Name" in the list. in_list: for the list that
+    the button and "Folder – Name" in the list; for an Adw.ComboRow, which
+    tells its button no position, as {string: text}. in_list: for the list that
     opens, whose entries are as wide as their text, up to chars. least: the
     characters that stay readable in the narrowest window."""
     factory = Gtk.SignalListItemFactory()
@@ -52,8 +53,9 @@ def label_factory(texts=None, chars=LIST_CHARS, in_list=False, least=-1):
                                   chars=chars))
 
     def bind(_f, item):
-        text = item.get_item().get_string() if texts is None \
-            else texts[item.get_position()]
+        text = item.get_item().get_string()
+        if texts is not None:
+            text = texts[text if isinstance(texts, dict) else item.get_position()]
         label = item.get_child()
         label.set_label(text)
         # Else the list takes only the width of its button and cuts every

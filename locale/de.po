@@ -1907,847 +1907,907 @@ msgstr "Der Import wurde unterbrochen: Ein Teil davon kann bereits übernommen s
 msgid "Imported (presets: {presets}, games: {games})\nCopy: {name}"
 msgstr "Importiert (Presets: {presets}, Spiele: {games})\nKopie: {name}"
 
-#: understeer/ui/presets.py:61
-msgid "Not written: tuning value writes are blocked for safety after an earlier write failure. The failed value may still be held by the driver. This restriction does not itself block slot or tuning menu changes. Restarting Understeer does not establish that the driver's state is safe."
-msgstr "Nicht geschrieben: Nach einem früheren fehlgeschlagenen Schreibvorgang ist das Schreiben von Tuning-Werten aus Sicherheitsgründen gesperrt. Der Wert aus dem fehlgeschlagenen Schreibvorgang ist möglicherweise weiterhin im Treiber vorhanden. Diese Sperre allein verhindert keine Wechsel des Tuning-Slots oder Tuning-Menüs. Ein Neustart von Understeer allein stellt nicht sicher, dass sich der Treiber in einem sicheren Zustand befindet."
-
-#: understeer/ui/presets.py:67
-msgid "Not written: a tuning slot or tuning menu change is still held. Tuning value writes and further changes are blocked until the required state checks pass. Tuning value writes may still be refused afterwards."
-msgstr "Nicht geschrieben: Ein Wechsel des Tuning-Slots oder Tuning-Menüs wird weiterhin gehalten. Das Schreiben von Tuning-Werten und weitere Wechsel sind gesperrt, bis die erforderlichen Zustandsprüfungen erfolgreich sind. Das Schreiben von Tuning-Werten kann auch danach noch verweigert werden."
-
-#: understeer/ui/presets.py:72
-msgid "Not written: the wheelbase still shows the tuning slot and tuning menu from before the switch, so the switch isn't settled. Choose another tuning slot or tuning menu on the wheelbase, or connect it again."
-msgstr "Nicht geschrieben: Die Wheelbase zeigt noch den Tuning-Slot und das Tuning-Menü von vor dem Wechsel, der Wechsel ist also nicht abgeschlossen. Wähle an der Wheelbase einen anderen Tuning-Slot oder ein anderes Tuning-Menü, oder verbinde sie erneut."
-
-#: understeer/ui/presets.py:77
-msgid "Not written: Auto is selected, and its tuning values cannot be changed. Choose another tuning slot to edit settings."
-msgstr "Nicht geschrieben: Auto ist ausgewählt, und die Tuning-Werte von Auto lassen sich nicht ändern. Wähle einen anderen Tuning-Slot, um Einstellungen zu ändern."
-
-#: understeer/ui/presets.py:80
-msgid "Not written: the tuning slot of the wheelbase isn't one of this tuning menu, so Understeer can't change its settings. Choose a tuning slot on the wheelbase."
-msgstr "Nicht geschrieben: Der Tuning-Slot der Wheelbase gehört nicht zu diesem Tuning-Menü, deshalb kann Understeer seine Einstellungen nicht ändern. Wähle an der Wheelbase einen Tuning-Slot."
-
-#: understeer/ui/presets.py:84
-msgid "Not written: the driver doesn't offer the tuning interface Understeer writes to, or not completely (as far as can be told, that of hid-fanatecff 0.3.0 or newer is needed)."
-msgstr "Nicht geschrieben: Der Treiber bietet die Tuning-Schnittstelle, in die Understeer schreibt, nicht oder nicht vollständig an (soweit erkennbar, wird die von hid-fanatecff 0.3.0 oder neuer benötigt)."
-
-#: understeer/ui/presets.py:88
-msgid "Not written: the tuning slot of the wheelbase can't be read, or isn't the one it had when this was done. Do it again if you still want it; nothing is done later by itself."
-msgstr "Nicht geschrieben: Der Tuning-Slot der Wheelbase lässt sich nicht lesen oder ist nicht mehr derselbe wie beim Auslösen. Wenn du die Aktion weiterhin ausführen möchtest, löse sie erneut aus. Die Aktion wird nicht automatisch nachgeholt."
-
-#: understeer/ui/presets.py:92
-msgid "Not written: the tuning menu of the wheelbase can't be read (the driver may not offer it), or isn't the one it had when this was done. Do it again if you still want it; nothing is done later by itself."
-msgstr "Nicht geschrieben: Das Tuning-Menü der Wheelbase lässt sich nicht lesen (der Treiber bietet es möglicherweise nicht an) oder ist nicht mehr dasselbe wie beim Auslösen. Wenn du die Aktion weiterhin ausführen möchtest, löse sie erneut aus. Die Aktion wird nicht automatisch nachgeholt."
-
-#: understeer/ui/presets.py:97
-msgid "Not written: Understeer saw the tuning slot, tuning menu or connection of the wheelbase change since this was done, even if it is as before again. Do it again if you still want it; nothing is done later by itself."
-msgstr "Nicht geschrieben: Understeer hat seit dem Auslösen einen Wechsel von Tuning-Slot, Tuning-Menü oder Verbindung der Wheelbase festgestellt, auch wenn alles wieder wie vorher ist. Wenn du die Aktion weiterhin ausführen möchtest, löse sie erneut aus. Die Aktion wird nicht automatisch nachgeholt."
-
-#: understeer/ui/presets.py:102
-msgid "Not written: the wheelbase was disconnected, replaced or connected again since this was done. Do it again if you still want it; nothing is done later by itself."
-msgstr "Nicht geschrieben: Die Wheelbase wurde seit dem Auslösen getrennt, ersetzt oder erneut verbunden. Wenn du die Aktion weiterhin ausführen möchtest, löse sie erneut aus. Die Aktion wird nicht automatisch nachgeholt."
-
-#: understeer/ui/presets.py:106
-msgid "Not written: this change isn't bound to the wheelbase as it is now. Do it again if you still want it; nothing is done later by itself."
-msgstr "Nicht geschrieben: Diese Änderung ist nicht an den jetzigen Zustand der Wheelbase gebunden. Wenn du die Aktion weiterhin ausführen möchtest, löse sie erneut aus. Die Aktion wird nicht automatisch nachgeholt."
-
-#: understeer/ui/presets.py:110
-msgid "Not written: Understeer can't check the state of the wheelbase right now."
-msgstr "Nicht geschrieben: Understeer kann den Zustand der Wheelbase gerade nicht prüfen."
-
-#: understeer/ui/presets.py:112
-msgid "Not written: {reason}"
-msgstr "Nicht geschrieben: {reason}"
-
-#: understeer/ui/presets.py:117
-msgid "The driver accepted the preset writes. Checking the values."
-msgstr "Der Treiber hat die Schreibvorgänge für das Preset angenommen. Die Werte werden geprüft."
-
-#: understeer/ui/presets.py:135
-msgid "For safety, further tuning value writes are blocked. The failed value may still be held by the driver and reach the wheelbase with a later change. Nothing is retried automatically. This restriction does not itself block slot or tuning menu changes. Writing values may become possible again if the required state checks pass."
-msgstr "Aus Sicherheitsgründen ist das weitere Schreiben von Tuning-Werten gesperrt. Der Wert aus dem fehlgeschlagenen Schreibvorgang ist möglicherweise weiterhin im Treiber vorhanden und kann bei einer späteren Änderung zur Wheelbase gelangen. Es erfolgt kein automatischer Wiederholungsversuch. Diese Sperre allein verhindert keine Wechsel des Tuning-Slots oder Tuning-Menüs. Das Schreiben von Werten kann wieder möglich werden, wenn die erforderlichen Zustandsprüfungen erfolgreich sind."
-
-#: understeer/ui/presets.py:145
-msgid "Further tuning value writes are blocked for safety. Open Understeer for details."
-msgstr "Das weitere Schreiben von Tuning-Werten ist aus Sicherheitsgründen gesperrt. Öffne Understeer für weitere Details."
-
-#: understeer/ui/presets.py:248
-msgid "not provided by the driver: {ids}"
-msgstr "vom Treiber nicht bereitgestellt: {ids}"
-
-#: understeer/ui/presets.py:250
-msgid "not read from the driver, not written: {ids}"
-msgstr "nicht vom Treiber gelesen, nicht geschrieben: {ids}"
-
-#: understeer/ui/presets.py:253
-msgid "adjusted to the wheelbase: {ids}"
-msgstr "an die Wheelbase angepasst: {ids}"
-
-#: understeer/ui/presets.py:256
-msgid "entries this version can't use: {n}"
-msgstr "Einträge, die diese Version nicht verwenden kann: {n}"
-
-#: understeer/ui/presets.py:261
-msgid "could not write: {ids}"
-msgstr "Schreiben fehlgeschlagen: {ids}"
-
-#: understeer/ui/presets.py:262
-msgid "read back otherwise: {ids}"
-msgstr "anders zurückgelesen: {ids}"
-
-#: understeer/ui/presets.py:263
-msgid "not read back: {ids}"
-msgstr "nicht zurückgelesen: {ids}"
-
-#: understeer/ui/presets.py:264
-msgid "taken as already set, not checked: {ids}"
-msgstr "als bereits eingestellt angenommen, nicht geprüft: {ids}"
-
-#: understeer/ui/presets.py:277
-msgid "read back as a value that can't be shown here: {ids}"
-msgstr "nicht darstellbarer Gerätewert: {ids}"
-
-#: understeer/ui/presets.py:282
-msgid "other changes could not be written: {ids}"
-msgstr "andere Änderungen konnten nicht geschrieben werden: {ids}"
-
-#: understeer/ui/presets.py:285
-msgid "other changes not confirmed: {ids}"
-msgstr "andere Änderungen nicht bestätigt: {ids}"
-
-#: understeer/ui/presets.py:288
-msgid "other changes read back otherwise: {ids}"
-msgstr "andere Änderungen anders zurückgelesen: {ids}"
-
-#: understeer/ui/presets.py:291
-msgid "other changes read back as a value that can't be shown here: {ids}"
-msgstr "andere Änderungen, nicht darstellbarer Gerätewert: {ids}"
-
-#: understeer/ui/presets.py:294
-msgid "other changes not read back: {ids}"
-msgstr "andere Änderungen nicht zurückgelesen: {ids}"
-
-#: understeer/ui/presets.py:316
-msgid "Preset “{name}” matches the values read from the driver."
-msgstr "Preset „{name}“ stimmt mit den gelesenen Treiberwerten überein."
-
-#: understeer/ui/presets.py:322
-msgid "Preset “{name}” loaded, but not written: open Understeer and click Apply."
-msgstr "Preset „{name}“ geladen, aber nicht geschrieben: Öffne Understeer und klicke auf Übernehmen."
-
-#: understeer/ui/presets.py:325
-msgid "{game} started: preset “{name}” loaded — click Apply to write it"
-msgstr "{game} gestartet: Preset „{name}“ geladen – zum Schreiben auf Übernehmen klicken"
-
-#: understeer/ui/presets.py:328
-msgid "Preset “{name}” loaded — click Apply to write it"
-msgstr "Preset „{name}“ geladen – zum Schreiben auf Übernehmen klicken"
-
-#: understeer/ui/presets.py:332
-msgid "Preset “{name}” was not applied: no wheelbase is connected."
-msgstr "Preset „{name}“ wurde nicht angewendet: Keine Wheelbase verbunden."
-
-#: understeer/ui/presets.py:335
-msgid "{game} started: preset “{name}” was not applied because no wheelbase is connected."
-msgstr "{game} gestartet: Preset „{name}“ wurde nicht angewendet, weil keine Wheelbase verbunden ist."
-
-#: understeer/ui/presets.py:338
-msgid "No wheelbase is connected, so preset “{name}” was not written."
-msgstr "Es ist keine Wheelbase verbunden, deshalb wurde das Preset „{name}“ nicht geschrieben."
-
-#: understeer/ui/presets.py:341
-msgid "Preset “{name}” could not be written completely. Failed: {names}"
-msgstr "Preset „{name}“ konnte nicht vollständig geschrieben werden. Fehlgeschlagen: {names}"
-
-#: understeer/ui/presets.py:345
-msgid "Preset “{name}” matches the values read from the driver, with limits."
-msgstr "Preset „{name}“ stimmt mit den gelesenen Treiberwerten überein, soweit unterstützt und nach Anpassungen."
-
-#: understeer/ui/presets.py:346
-msgid "Preset “{name}” not applied: it holds no settings."
-msgstr "Preset „{name}“ nicht angewendet: Es enthält keine Einstellungen."
-
-#: understeer/ui/presets.py:347
-msgid "Preset “{name}” not applied: this version can use none of its settings."
-msgstr "Preset „{name}“ nicht angewendet: Diese Version kann keine seiner Einstellungen verwenden."
-
-#: understeer/ui/presets.py:349
-msgid "Preset “{name}” not applied: the driver provides none of its settings here."
-msgstr "Preset „{name}“ nicht angewendet: Der Treiber stellt hier keine seiner Einstellungen bereit."
-
-#: understeer/ui/presets.py:351
-msgid "Preset “{name}” could not be written."
-msgstr "Preset „{name}“ konnte nicht geschrieben werden."
-
-#: understeer/ui/presets.py:352
-msgid "Preset “{name}” was not applied completely."
-msgstr "Preset „{name}“ wurde nicht vollständig angewendet."
-
-#: understeer/ui/presets.py:353
-msgid "Preset “{name}” is not confirmed by the driver's readback."
-msgstr "Preset „{name}“ konnte anhand der ausgelesenen Treiberwerte nicht bestätigt werden."
-
-#: understeer/ui/presets.py:358
-msgid "Preset “{name}” not applied: some of its settings could not be read from the driver."
-msgstr "Preset „{name}“ nicht angewendet: Einige seiner Einstellungen konnten nicht vom Treiber gelesen werden."
-
-#: understeer/ui/presets.py:364
-msgid "{game} started: {message}"
-msgstr "{game} gestartet: {message}"
-
-#: understeer/ui/presets.py:369
-msgid "Details: {details}."
-msgstr "Details: {details}."
-
-#: understeer/ui/presets.py:388
-msgid "Add a preset shared as a file"
-msgstr "Ein als Datei geteiltes Preset hinzufügen"
-
-#: understeer/ui/presets.py:388
-msgid "Import File…"
-msgstr "Datei importieren …"
-
-#: understeer/ui/presets.py:390
-msgid "Add a preset shared as text or JSON"
-msgstr "Ein als Text oder JSON geteiltes Preset hinzufügen"
-
-#: understeer/ui/presets.py:390
-msgid "Paste Text…"
-msgstr "Text einfügen …"
-
-#: understeer/ui/presets.py:392
-msgid "Browse presets shared online"
-msgstr "Online geteilte Presets ansehen"
-
-#: understeer/ui/presets.py:392
-msgid "Community Library…"
-msgstr "Community-Bibliothek …"
-
-#: understeer/ui/presets.py:403
-msgid "Saved Presets"
-msgstr "Gespeicherte Presets"
-
-#: understeer/ui/presets.py:415
-msgid "Saves all current settings under a name in ~/.config/Understeer/."
-msgstr "Speichert alle aktuellen Einstellungen unter einem Namen in ~/.config/Understeer/."
-
-#: understeer/ui/presets.py:481
-msgid "No presets found"
-msgstr "Keine Presets gefunden"
-
-#: understeer/ui/presets.py:500
-msgid "Save as Preset…"
-msgstr "Als Preset speichern …"
-
-#: understeer/ui/presets.py:501
-msgid "Saved presets appear here and in the Presets menu at the top."
-msgstr "Gespeicherte Presets erscheinen hier und oben im Presets-Menü."
-
-#: understeer/ui/presets.py:505
-msgid "New Folder…"
-msgstr "Neuer Ordner …"
-
-#: understeer/ui/presets.py:506
-msgid "Or drag a preset here"
-msgstr "Oder ein Preset hierher ziehen"
-
-#: understeer/ui/presets.py:529
-msgid "Drag presets here"
-msgstr "Presets hierher ziehen"
-
-#: understeer/ui/presets.py:548
-msgid "Without Folder"
-msgstr "Ohne Ordner"
-
-#: understeer/ui/presets.py:553
-msgid "Presets: {n}"
-msgstr "Presets: {n}"
-
-#: understeer/ui/presets.py:561
-msgid "Rename Folder"
-msgstr "Ordner umbenennen"
-
-#: understeer/ui/presets.py:566
-msgid "Delete Folder"
-msgstr "Ordner löschen"
-
-#: understeer/ui/presets.py:656
-msgid "Change the name of this preset"
-msgstr "Den Namen dieses Presets ändern"
-
-#: understeer/ui/presets.py:669
-msgid "Active preset"
-msgstr "Aktives Preset"
-
-#: understeer/ui/presets.py:675
-msgid "Apply"
-msgstr "Übernehmen"
-
-#: understeer/ui/presets.py:679
-msgid "Save Here"
-msgstr "Hier speichern"
-
-#: understeer/ui/presets.py:680
-msgid "Save current settings to this preset"
-msgstr "Aktuelle Einstellungen in diesem Preset speichern"
-
-#: understeer/ui/presets.py:685
-msgid "Drag onto a folder to put it there"
-msgstr "Auf einen Ordner ziehen, um es dort abzulegen"
-
-#: understeer/ui/presets.py:693
-msgid "Show Values"
-msgstr "Werte anzeigen"
-
-#: understeer/ui/presets.py:696
-msgid "Share"
-msgstr "Teilen"
-
-#: understeer/ui/presets.py:704
-msgid "Values, Share and More"
-msgstr "Werte, Teilen und mehr"
-
-#: understeer/ui/presets.py:711
-msgid "Save as File…"
-msgstr "Als Datei speichern …"
-
-#: understeer/ui/presets.py:712
-msgid "Copy as Text"
-msgstr "Als Text kopieren"
-
-#: understeer/ui/presets.py:713
-msgid "Copy as JSON"
-msgstr "Als JSON kopieren"
-
-#: understeer/ui/presets.py:719
-msgid "Share with Community…"
-msgstr "Mit der Community teilen …"
-
-#: understeer/ui/presets.py:730
-msgid "Sim Racing Defaults"
-msgstr "Sim-Racing-Standardwerte"
-
-#: understeer/ui/presets.py:732
-msgid "Built in · {angle}, {strength} force feedback, no spring or damper"
-msgstr "Eingebaut · {angle}, {strength} Force Feedback, keine Feder- oder Dämpfer-Effekte"
-
-#: understeer/ui/presets.py:757
-msgid "Apply “{name}”"
-msgstr "„{name}“ anwenden"
-
-#: understeer/ui/presets.py:763
-msgid "Save to “{name}”"
-msgstr "In „{name}“ speichern"
-
-#: understeer/ui/presets.py:765
-msgid "Remove “{name}” from Slot"
-msgstr "„{name}“ vom Slot entfernen"
-
-#: understeer/ui/presets.py:786
-msgid "Import Preset File…"
-msgstr "Preset-Datei importieren …"
-
-#: understeer/ui/presets.py:787
-msgid "Paste Preset Text…"
-msgstr "Preset-Text einfügen …"
-
-#: understeer/ui/presets.py:789
-msgid "Manage Presets"
-msgstr "Presets verwalten"
-
-#: understeer/ui/presets.py:883
-msgid "Preset “{name}” waits for Apply."
-msgstr "Preset „{name}“ wartet auf Übernehmen."
-
-#: understeer/ui/presets.py:884
-msgid "Preset “{name}” was loaded without a wheelbase: nothing was written."
-msgstr "Preset „{name}“ wurde ohne Wheelbase geladen: Es wurde nichts geschrieben."
-
-#: understeer/ui/presets.py:893
-msgid "driver values match"
-msgstr "Treiberwerte stimmen überein"
-
-#: understeer/ui/presets.py:894
-msgid "driver values match with limits"
-msgstr "Treiberwerte stimmen mit Einschränkungen überein"
-
-#: understeer/ui/presets.py:895
-msgid "checking driver values"
-msgstr "Treiberwerte werden geprüft"
-
-#: understeer/ui/presets.py:896
-msgid "not confirmed"
-msgstr "nicht bestätigt"
-
-#: understeer/ui/presets.py:897
-msgid "waiting for Apply"
-msgstr "wartet auf Übernehmen"
-
-#: understeer/ui/presets.py:898
-msgid "not written"
-msgstr "nicht geschrieben"
-
-#: understeer/ui/presets.py:927
-msgid "Preset “{name}” has unsaved changes"
-msgstr "Preset „{name}“ hat ungespeicherte Änderungen"
-
-#: understeer/ui/presets.py:928
-msgid "Apply or save a preset"
-msgstr "Preset anwenden oder speichern"
-
-#: understeer/ui/presets.py:1003
-msgid "Not saved: the settings of the wheelbase aren't read reliably right now. Try again once they are."
-msgstr "Nicht gespeichert: Die Einstellungen der Wheelbase werden gerade nicht zuverlässig gelesen. Versuche es noch einmal, wenn das wieder möglich ist."
-
-#: understeer/ui/presets.py:1344
-msgid "“{name}” removed from the slot, its values stay"
-msgstr "„{name}“ vom Slot entfernt, die Werte bleiben"
-
-#: understeer/ui/presets.py:1395
-msgid "Could not load preset"
-msgstr "Preset konnte nicht geladen werden"
-
-#: understeer/ui/presets.py:1432
-msgid "Preset “{name}” was not applied."
-msgstr "Preset „{name}“ wurde nicht angewendet."
-
-#: understeer/ui/presets.py:1449
-msgid "Not written"
-msgstr "Nicht geschrieben"
-
-#: understeer/ui/presets.py:1652
-msgid "Not confirmed by the driver's readback"
-msgstr "Nicht durch ausgelesene Treiberwerte bestätigt"
-
-#: understeer/ui/presets.py:1654
-msgid "Written, not read back: {names}"
-msgstr "Geschrieben, nicht zurückgelesen: {names}"
-
-#: understeer/ui/presets.py:1657
-msgid "Some values of the wheelbase can't be shown here"
-msgstr "Einige Gerätewerte sind hier nicht darstellbar"
-
-#: understeer/ui/presets.py:1840
-msgid "Write failed: {names}"
-msgstr "Schreiben fehlgeschlagen: {names}"
-
-#: understeer/ui/presets.py:1974
-msgid "Preset “{name}”: what became of it could not be told for certain."
-msgstr "Preset „{name}“: Das Ergebnis der Anwendung konnte nicht zuverlässig ermittelt werden."
-
-#: understeer/ui/presets.py:2051
-msgid "The current settings match this preset."
-msgstr "Die aktuellen Einstellungen entsprechen diesem Preset."
-
-#: understeer/ui/presets.py:2078
-msgid "Now: {value}"
-msgstr "Aktuell: {value}"
-
-#: understeer/ui/presets.py:2095
-msgid "{game} started"
-msgstr "{game} gestartet"
-
-#: understeer/ui/presets.py:2141
-msgid "Save as Preset"
-msgstr "Als Preset speichern"
-
-#: understeer/ui/presets.py:2141
-msgid "Saves all current settings under this name."
-msgstr "Speichert alle aktuellen Einstellungen unter diesem Namen."
-
-#: understeer/ui/presets.py:2142
+#: understeer/ui/preset_dialogs.py:24
+msgid "Note on “{name}”"
+msgstr "Notiz zu „{name}“"
+
+#: understeer/ui/preset_dialogs.py:30
 msgid "Save"
 msgstr "Speichern"
 
-#: understeer/ui/presets.py:2144
+#: understeer/ui/preset_dialogs.py:35
+msgid "For example the car, the track or what you changed. Sharing the preset leaves the note out. An export under Preferences → Data contains it."
+msgstr "Zum Beispiel Auto, Strecke oder was du geändert hast. Beim Teilen des Presets bleibt die Notiz außen vor. Ein Export unter „Einstellungen → Daten“ enthält sie."
+
+#: understeer/ui/preset_dialogs.py:42
+msgid "Note"
+msgstr "Notiz"
+
+#: understeer/ui/preset_dialogs.py:92
+msgid "Could not save note"
+msgstr "Notiz konnte nicht gespeichert werden"
+
+#: understeer/ui/preset_dialogs.py:98
+msgid "Note on “{name}” saved"
+msgstr "Notiz zu „{name}“ gespeichert"
+
+#: understeer/ui/preset_dialogs.py:99
+msgid "Note on “{name}” removed"
+msgstr "Notiz zu „{name}“ entfernt"
+
+#: understeer/ui/preset_dialogs.py:109
+msgid "Could not load preset"
+msgstr "Preset konnte nicht geladen werden"
+
+#: understeer/ui/preset_dialogs.py:127
+msgid "Compare With"
+msgstr "Vergleichen mit"
+
+#: understeer/ui/preset_dialogs.py:152
+msgid "Settings that differ: {n}. The same in both: {same}."
+msgstr "Unterschiedliche Einstellungen: {n}. In beiden gleich: {same}."
+
+#: understeer/ui/preset_dialogs.py:154
+msgid "Both presets have the same settings."
+msgstr "Beide Presets haben dieselben Einstellungen."
+
+#: understeer/ui/preset_dialogs.py:161
+msgid "Compare Presets"
+msgstr "Presets vergleichen"
+
+#: understeer/ui/preset_dialogs.py:201
+msgid "Setting"
+msgstr "Einstellung"
+
+#: understeer/ui/preset_dialogs.py:205
+msgid "not set"
+msgstr "nicht enthalten"
+
+#: understeer/ui/presets.py:62
+msgid "Not written: tuning value writes are blocked for safety after an earlier write failure. The failed value may still be held by the driver. This restriction does not itself block slot or tuning menu changes. Restarting Understeer does not establish that the driver's state is safe."
+msgstr "Nicht geschrieben: Nach einem früheren fehlgeschlagenen Schreibvorgang ist das Schreiben von Tuning-Werten aus Sicherheitsgründen gesperrt. Der Wert aus dem fehlgeschlagenen Schreibvorgang ist möglicherweise weiterhin im Treiber vorhanden. Diese Sperre allein verhindert keine Wechsel des Tuning-Slots oder Tuning-Menüs. Ein Neustart von Understeer allein stellt nicht sicher, dass sich der Treiber in einem sicheren Zustand befindet."
+
+#: understeer/ui/presets.py:68
+msgid "Not written: a tuning slot or tuning menu change is still held. Tuning value writes and further changes are blocked until the required state checks pass. Tuning value writes may still be refused afterwards."
+msgstr "Nicht geschrieben: Ein Wechsel des Tuning-Slots oder Tuning-Menüs wird weiterhin gehalten. Das Schreiben von Tuning-Werten und weitere Wechsel sind gesperrt, bis die erforderlichen Zustandsprüfungen erfolgreich sind. Das Schreiben von Tuning-Werten kann auch danach noch verweigert werden."
+
+#: understeer/ui/presets.py:73
+msgid "Not written: the wheelbase still shows the tuning slot and tuning menu from before the switch, so the switch isn't settled. Choose another tuning slot or tuning menu on the wheelbase, or connect it again."
+msgstr "Nicht geschrieben: Die Wheelbase zeigt noch den Tuning-Slot und das Tuning-Menü von vor dem Wechsel, der Wechsel ist also nicht abgeschlossen. Wähle an der Wheelbase einen anderen Tuning-Slot oder ein anderes Tuning-Menü, oder verbinde sie erneut."
+
+#: understeer/ui/presets.py:78
+msgid "Not written: Auto is selected, and its tuning values cannot be changed. Choose another tuning slot to edit settings."
+msgstr "Nicht geschrieben: Auto ist ausgewählt, und die Tuning-Werte von Auto lassen sich nicht ändern. Wähle einen anderen Tuning-Slot, um Einstellungen zu ändern."
+
+#: understeer/ui/presets.py:81
+msgid "Not written: the tuning slot of the wheelbase isn't one of this tuning menu, so Understeer can't change its settings. Choose a tuning slot on the wheelbase."
+msgstr "Nicht geschrieben: Der Tuning-Slot der Wheelbase gehört nicht zu diesem Tuning-Menü, deshalb kann Understeer seine Einstellungen nicht ändern. Wähle an der Wheelbase einen Tuning-Slot."
+
+#: understeer/ui/presets.py:85
+msgid "Not written: the driver doesn't offer the tuning interface Understeer writes to, or not completely (as far as can be told, that of hid-fanatecff 0.3.0 or newer is needed)."
+msgstr "Nicht geschrieben: Der Treiber bietet die Tuning-Schnittstelle, in die Understeer schreibt, nicht oder nicht vollständig an (soweit erkennbar, wird die von hid-fanatecff 0.3.0 oder neuer benötigt)."
+
+#: understeer/ui/presets.py:89
+msgid "Not written: the tuning slot of the wheelbase can't be read, or isn't the one it had when this was done. Do it again if you still want it; nothing is done later by itself."
+msgstr "Nicht geschrieben: Der Tuning-Slot der Wheelbase lässt sich nicht lesen oder ist nicht mehr derselbe wie beim Auslösen. Wenn du die Aktion weiterhin ausführen möchtest, löse sie erneut aus. Die Aktion wird nicht automatisch nachgeholt."
+
+#: understeer/ui/presets.py:93
+msgid "Not written: the tuning menu of the wheelbase can't be read (the driver may not offer it), or isn't the one it had when this was done. Do it again if you still want it; nothing is done later by itself."
+msgstr "Nicht geschrieben: Das Tuning-Menü der Wheelbase lässt sich nicht lesen (der Treiber bietet es möglicherweise nicht an) oder ist nicht mehr dasselbe wie beim Auslösen. Wenn du die Aktion weiterhin ausführen möchtest, löse sie erneut aus. Die Aktion wird nicht automatisch nachgeholt."
+
+#: understeer/ui/presets.py:98
+msgid "Not written: Understeer saw the tuning slot, tuning menu or connection of the wheelbase change since this was done, even if it is as before again. Do it again if you still want it; nothing is done later by itself."
+msgstr "Nicht geschrieben: Understeer hat seit dem Auslösen einen Wechsel von Tuning-Slot, Tuning-Menü oder Verbindung der Wheelbase festgestellt, auch wenn alles wieder wie vorher ist. Wenn du die Aktion weiterhin ausführen möchtest, löse sie erneut aus. Die Aktion wird nicht automatisch nachgeholt."
+
+#: understeer/ui/presets.py:103
+msgid "Not written: the wheelbase was disconnected, replaced or connected again since this was done. Do it again if you still want it; nothing is done later by itself."
+msgstr "Nicht geschrieben: Die Wheelbase wurde seit dem Auslösen getrennt, ersetzt oder erneut verbunden. Wenn du die Aktion weiterhin ausführen möchtest, löse sie erneut aus. Die Aktion wird nicht automatisch nachgeholt."
+
+#: understeer/ui/presets.py:107
+msgid "Not written: this change isn't bound to the wheelbase as it is now. Do it again if you still want it; nothing is done later by itself."
+msgstr "Nicht geschrieben: Diese Änderung ist nicht an den jetzigen Zustand der Wheelbase gebunden. Wenn du die Aktion weiterhin ausführen möchtest, löse sie erneut aus. Die Aktion wird nicht automatisch nachgeholt."
+
+#: understeer/ui/presets.py:111
+msgid "Not written: Understeer can't check the state of the wheelbase right now."
+msgstr "Nicht geschrieben: Understeer kann den Zustand der Wheelbase gerade nicht prüfen."
+
+#: understeer/ui/presets.py:113
+msgid "Not written: {reason}"
+msgstr "Nicht geschrieben: {reason}"
+
+#: understeer/ui/presets.py:118
+msgid "The driver accepted the preset writes. Checking the values."
+msgstr "Der Treiber hat die Schreibvorgänge für das Preset angenommen. Die Werte werden geprüft."
+
+#: understeer/ui/presets.py:136
+msgid "For safety, further tuning value writes are blocked. The failed value may still be held by the driver and reach the wheelbase with a later change. Nothing is retried automatically. This restriction does not itself block slot or tuning menu changes. Writing values may become possible again if the required state checks pass."
+msgstr "Aus Sicherheitsgründen ist das weitere Schreiben von Tuning-Werten gesperrt. Der Wert aus dem fehlgeschlagenen Schreibvorgang ist möglicherweise weiterhin im Treiber vorhanden und kann bei einer späteren Änderung zur Wheelbase gelangen. Es erfolgt kein automatischer Wiederholungsversuch. Diese Sperre allein verhindert keine Wechsel des Tuning-Slots oder Tuning-Menüs. Das Schreiben von Werten kann wieder möglich werden, wenn die erforderlichen Zustandsprüfungen erfolgreich sind."
+
+#: understeer/ui/presets.py:146
+msgid "Further tuning value writes are blocked for safety. Open Understeer for details."
+msgstr "Das weitere Schreiben von Tuning-Werten ist aus Sicherheitsgründen gesperrt. Öffne Understeer für weitere Details."
+
+#: understeer/ui/presets.py:249
+msgid "not provided by the driver: {ids}"
+msgstr "vom Treiber nicht bereitgestellt: {ids}"
+
+#: understeer/ui/presets.py:251
+msgid "not read from the driver, not written: {ids}"
+msgstr "nicht vom Treiber gelesen, nicht geschrieben: {ids}"
+
+#: understeer/ui/presets.py:254
+msgid "adjusted to the wheelbase: {ids}"
+msgstr "an die Wheelbase angepasst: {ids}"
+
+#: understeer/ui/presets.py:257
+msgid "entries this version can't use: {n}"
+msgstr "Einträge, die diese Version nicht verwenden kann: {n}"
+
+#: understeer/ui/presets.py:262
+msgid "could not write: {ids}"
+msgstr "Schreiben fehlgeschlagen: {ids}"
+
+#: understeer/ui/presets.py:263
+msgid "read back otherwise: {ids}"
+msgstr "anders zurückgelesen: {ids}"
+
+#: understeer/ui/presets.py:264
+msgid "not read back: {ids}"
+msgstr "nicht zurückgelesen: {ids}"
+
+#: understeer/ui/presets.py:265
+msgid "taken as already set, not checked: {ids}"
+msgstr "als bereits eingestellt angenommen, nicht geprüft: {ids}"
+
+#: understeer/ui/presets.py:278
+msgid "read back as a value that can't be shown here: {ids}"
+msgstr "nicht darstellbarer Gerätewert: {ids}"
+
+#: understeer/ui/presets.py:283
+msgid "other changes could not be written: {ids}"
+msgstr "andere Änderungen konnten nicht geschrieben werden: {ids}"
+
+#: understeer/ui/presets.py:286
+msgid "other changes not confirmed: {ids}"
+msgstr "andere Änderungen nicht bestätigt: {ids}"
+
+#: understeer/ui/presets.py:289
+msgid "other changes read back otherwise: {ids}"
+msgstr "andere Änderungen anders zurückgelesen: {ids}"
+
+#: understeer/ui/presets.py:292
+msgid "other changes read back as a value that can't be shown here: {ids}"
+msgstr "andere Änderungen, nicht darstellbarer Gerätewert: {ids}"
+
+#: understeer/ui/presets.py:295
+msgid "other changes not read back: {ids}"
+msgstr "andere Änderungen nicht zurückgelesen: {ids}"
+
+#: understeer/ui/presets.py:317
+msgid "Preset “{name}” matches the values read from the driver."
+msgstr "Preset „{name}“ stimmt mit den gelesenen Treiberwerten überein."
+
+#: understeer/ui/presets.py:323
+msgid "Preset “{name}” loaded, but not written: open Understeer and click Apply."
+msgstr "Preset „{name}“ geladen, aber nicht geschrieben: Öffne Understeer und klicke auf Übernehmen."
+
+#: understeer/ui/presets.py:326
+msgid "{game} started: preset “{name}” loaded — click Apply to write it"
+msgstr "{game} gestartet: Preset „{name}“ geladen – zum Schreiben auf Übernehmen klicken"
+
+#: understeer/ui/presets.py:329
+msgid "Preset “{name}” loaded — click Apply to write it"
+msgstr "Preset „{name}“ geladen – zum Schreiben auf Übernehmen klicken"
+
+#: understeer/ui/presets.py:333
+msgid "Preset “{name}” was not applied: no wheelbase is connected."
+msgstr "Preset „{name}“ wurde nicht angewendet: Keine Wheelbase verbunden."
+
+#: understeer/ui/presets.py:336
+msgid "{game} started: preset “{name}” was not applied because no wheelbase is connected."
+msgstr "{game} gestartet: Preset „{name}“ wurde nicht angewendet, weil keine Wheelbase verbunden ist."
+
+#: understeer/ui/presets.py:339
+msgid "No wheelbase is connected, so preset “{name}” was not written."
+msgstr "Es ist keine Wheelbase verbunden, deshalb wurde das Preset „{name}“ nicht geschrieben."
+
+#: understeer/ui/presets.py:342
+msgid "Preset “{name}” could not be written completely. Failed: {names}"
+msgstr "Preset „{name}“ konnte nicht vollständig geschrieben werden. Fehlgeschlagen: {names}"
+
+#: understeer/ui/presets.py:346
+msgid "Preset “{name}” matches the values read from the driver, with limits."
+msgstr "Preset „{name}“ stimmt mit den gelesenen Treiberwerten überein, soweit unterstützt und nach Anpassungen."
+
+#: understeer/ui/presets.py:347
+msgid "Preset “{name}” not applied: it holds no settings."
+msgstr "Preset „{name}“ nicht angewendet: Es enthält keine Einstellungen."
+
+#: understeer/ui/presets.py:348
+msgid "Preset “{name}” not applied: this version can use none of its settings."
+msgstr "Preset „{name}“ nicht angewendet: Diese Version kann keine seiner Einstellungen verwenden."
+
+#: understeer/ui/presets.py:350
+msgid "Preset “{name}” not applied: the driver provides none of its settings here."
+msgstr "Preset „{name}“ nicht angewendet: Der Treiber stellt hier keine seiner Einstellungen bereit."
+
+#: understeer/ui/presets.py:352
+msgid "Preset “{name}” could not be written."
+msgstr "Preset „{name}“ konnte nicht geschrieben werden."
+
+#: understeer/ui/presets.py:353
+msgid "Preset “{name}” was not applied completely."
+msgstr "Preset „{name}“ wurde nicht vollständig angewendet."
+
+#: understeer/ui/presets.py:354
+msgid "Preset “{name}” is not confirmed by the driver's readback."
+msgstr "Preset „{name}“ konnte anhand der ausgelesenen Treiberwerte nicht bestätigt werden."
+
+#: understeer/ui/presets.py:359
+msgid "Preset “{name}” not applied: some of its settings could not be read from the driver."
+msgstr "Preset „{name}“ nicht angewendet: Einige seiner Einstellungen konnten nicht vom Treiber gelesen werden."
+
+#: understeer/ui/presets.py:365
+msgid "{game} started: {message}"
+msgstr "{game} gestartet: {message}"
+
+#: understeer/ui/presets.py:370
+msgid "Details: {details}."
+msgstr "Details: {details}."
+
+#: understeer/ui/presets.py:389
+msgid "Add a preset shared as a file"
+msgstr "Ein als Datei geteiltes Preset hinzufügen"
+
+#: understeer/ui/presets.py:389
+msgid "Import File…"
+msgstr "Datei importieren …"
+
+#: understeer/ui/presets.py:391
+msgid "Add a preset shared as text or JSON"
+msgstr "Ein als Text oder JSON geteiltes Preset hinzufügen"
+
+#: understeer/ui/presets.py:391
+msgid "Paste Text…"
+msgstr "Text einfügen …"
+
+#: understeer/ui/presets.py:393
+msgid "Browse presets shared online"
+msgstr "Online geteilte Presets ansehen"
+
+#: understeer/ui/presets.py:393
+msgid "Community Library…"
+msgstr "Community-Bibliothek …"
+
+#: understeer/ui/presets.py:404
+msgid "Saved Presets"
+msgstr "Gespeicherte Presets"
+
+#: understeer/ui/presets.py:416
+msgid "Saves all current settings under a name in ~/.config/Understeer/."
+msgstr "Speichert alle aktuellen Einstellungen unter einem Namen in ~/.config/Understeer/."
+
+#: understeer/ui/presets.py:484
+msgid "No presets found"
+msgstr "Keine Presets gefunden"
+
+#: understeer/ui/presets.py:503
+msgid "Save as Preset…"
+msgstr "Als Preset speichern …"
+
+#: understeer/ui/presets.py:504
+msgid "Saved presets appear here and in the Presets menu at the top."
+msgstr "Gespeicherte Presets erscheinen hier und oben im Presets-Menü."
+
+#: understeer/ui/presets.py:508
+msgid "New Folder…"
+msgstr "Neuer Ordner …"
+
+#: understeer/ui/presets.py:509
+msgid "Or drag a preset here"
+msgstr "Oder ein Preset hierher ziehen"
+
+#: understeer/ui/presets.py:532
+msgid "Drag presets here"
+msgstr "Presets hierher ziehen"
+
+#: understeer/ui/presets.py:551
+msgid "Without Folder"
+msgstr "Ohne Ordner"
+
+#: understeer/ui/presets.py:556
+msgid "Presets: {n}"
+msgstr "Presets: {n}"
+
+#: understeer/ui/presets.py:564
+msgid "Rename Folder"
+msgstr "Ordner umbenennen"
+
+#: understeer/ui/presets.py:569
+msgid "Delete Folder"
+msgstr "Ordner löschen"
+
+#: understeer/ui/presets.py:659
+msgid "Change the name of this preset"
+msgstr "Den Namen dieses Presets ändern"
+
+#: understeer/ui/presets.py:672
+msgid "Active preset"
+msgstr "Aktives Preset"
+
+#: understeer/ui/presets.py:678
+msgid "Apply"
+msgstr "Übernehmen"
+
+#: understeer/ui/presets.py:682
+msgid "Save Here"
+msgstr "Hier speichern"
+
+#: understeer/ui/presets.py:683
+msgid "Save current settings to this preset"
+msgstr "Aktuelle Einstellungen in diesem Preset speichern"
+
+#: understeer/ui/presets.py:699
+msgid "Drag onto a folder to put it there"
+msgstr "Auf einen Ordner ziehen, um es dort abzulegen"
+
+#: understeer/ui/presets.py:708
+msgid "Show Values"
+msgstr "Werte anzeigen"
+
+#: understeer/ui/presets.py:710
+msgid "Compare With…"
+msgstr "Vergleichen mit …"
+
+#: understeer/ui/presets.py:711
+msgid "Add Note…"
+msgstr "Notiz hinzufügen …"
+
+#: understeer/ui/presets.py:711
+msgid "Edit Note…"
+msgstr "Notiz bearbeiten …"
+
+#: understeer/ui/presets.py:717
+msgid "Share"
+msgstr "Teilen"
+
+#: understeer/ui/presets.py:725
+msgid "Values, Share and More"
+msgstr "Werte, Teilen und mehr"
+
+#: understeer/ui/presets.py:732
+msgid "Save as File…"
+msgstr "Als Datei speichern …"
+
+#: understeer/ui/presets.py:733
+msgid "Copy as Text"
+msgstr "Als Text kopieren"
+
+#: understeer/ui/presets.py:734
+msgid "Copy as JSON"
+msgstr "Als JSON kopieren"
+
+#: understeer/ui/presets.py:740
+msgid "Share with Community…"
+msgstr "Mit der Community teilen …"
+
+#: understeer/ui/presets.py:751
+msgid "Sim Racing Defaults"
+msgstr "Sim-Racing-Standardwerte"
+
+#: understeer/ui/presets.py:753
+msgid "Built in · {angle}, {strength} force feedback, no spring or damper"
+msgstr "Eingebaut · {angle}, {strength} Force Feedback, keine Feder- oder Dämpfer-Effekte"
+
+#: understeer/ui/presets.py:778
+msgid "Apply “{name}”"
+msgstr "„{name}“ anwenden"
+
+#: understeer/ui/presets.py:784
+msgid "Save to “{name}”"
+msgstr "In „{name}“ speichern"
+
+#: understeer/ui/presets.py:786
+msgid "Remove “{name}” from Slot"
+msgstr "„{name}“ vom Slot entfernen"
+
+#: understeer/ui/presets.py:807
+msgid "Import Preset File…"
+msgstr "Preset-Datei importieren …"
+
+#: understeer/ui/presets.py:808
+msgid "Paste Preset Text…"
+msgstr "Preset-Text einfügen …"
+
+#: understeer/ui/presets.py:810
+msgid "Manage Presets"
+msgstr "Presets verwalten"
+
+#: understeer/ui/presets.py:904
+msgid "Preset “{name}” waits for Apply."
+msgstr "Preset „{name}“ wartet auf Übernehmen."
+
+#: understeer/ui/presets.py:905
+msgid "Preset “{name}” was loaded without a wheelbase: nothing was written."
+msgstr "Preset „{name}“ wurde ohne Wheelbase geladen: Es wurde nichts geschrieben."
+
+#: understeer/ui/presets.py:914
+msgid "driver values match"
+msgstr "Treiberwerte stimmen überein"
+
+#: understeer/ui/presets.py:915
+msgid "driver values match with limits"
+msgstr "Treiberwerte stimmen mit Einschränkungen überein"
+
+#: understeer/ui/presets.py:916
+msgid "checking driver values"
+msgstr "Treiberwerte werden geprüft"
+
+#: understeer/ui/presets.py:917
+msgid "not confirmed"
+msgstr "nicht bestätigt"
+
+#: understeer/ui/presets.py:918
+msgid "waiting for Apply"
+msgstr "wartet auf Übernehmen"
+
+#: understeer/ui/presets.py:919
+msgid "not written"
+msgstr "nicht geschrieben"
+
+#: understeer/ui/presets.py:948
+msgid "Preset “{name}” has unsaved changes"
+msgstr "Preset „{name}“ hat ungespeicherte Änderungen"
+
+#: understeer/ui/presets.py:949
+msgid "Apply or save a preset"
+msgstr "Preset anwenden oder speichern"
+
+#: understeer/ui/presets.py:1024
+msgid "Not saved: the settings of the wheelbase aren't read reliably right now. Try again once they are."
+msgstr "Nicht gespeichert: Die Einstellungen der Wheelbase werden gerade nicht zuverlässig gelesen. Versuche es noch einmal, wenn das wieder möglich ist."
+
+#: understeer/ui/presets.py:1421
+msgid "“{name}” removed from the slot, its values stay"
+msgstr "„{name}“ vom Slot entfernt, die Werte bleiben"
+
+#: understeer/ui/presets.py:1509
+msgid "Preset “{name}” was not applied."
+msgstr "Preset „{name}“ wurde nicht angewendet."
+
+#: understeer/ui/presets.py:1526
+msgid "Not written"
+msgstr "Nicht geschrieben"
+
+#: understeer/ui/presets.py:1729
+msgid "Not confirmed by the driver's readback"
+msgstr "Nicht durch ausgelesene Treiberwerte bestätigt"
+
+#: understeer/ui/presets.py:1731
+msgid "Written, not read back: {names}"
+msgstr "Geschrieben, nicht zurückgelesen: {names}"
+
+#: understeer/ui/presets.py:1734
+msgid "Some values of the wheelbase can't be shown here"
+msgstr "Einige Gerätewerte sind hier nicht darstellbar"
+
+#: understeer/ui/presets.py:1918
+msgid "Write failed: {names}"
+msgstr "Schreiben fehlgeschlagen: {names}"
+
+#: understeer/ui/presets.py:2052
+msgid "Preset “{name}”: what became of it could not be told for certain."
+msgstr "Preset „{name}“: Das Ergebnis der Anwendung konnte nicht zuverlässig ermittelt werden."
+
+#: understeer/ui/presets.py:2129
+msgid "The current settings match this preset."
+msgstr "Die aktuellen Einstellungen entsprechen diesem Preset."
+
+#: understeer/ui/presets.py:2162
+msgid "Now: {value}"
+msgstr "Aktuell: {value}"
+
+#: understeer/ui/presets.py:2179
+msgid "{game} started"
+msgstr "{game} gestartet"
+
+#: understeer/ui/presets.py:2225
+msgid "Save as Preset"
+msgstr "Als Preset speichern"
+
+#: understeer/ui/presets.py:2225
+msgid "Saves all current settings under this name."
+msgstr "Speichert alle aktuellen Einstellungen unter diesem Namen."
+
+#: understeer/ui/presets.py:2228
 msgid "Enter a name for the preset."
 msgstr "Gib einen Namen für das Preset ein."
 
-#: understeer/ui/presets.py:2145
+#: understeer/ui/presets.py:2229
 msgid "Pick a Folder"
 msgstr "Ordner auswählen"
 
-#: understeer/ui/presets.py:2167
+#: understeer/ui/presets.py:2251
 msgid "Preset “{name}” saved"
 msgstr "Preset „{name}“ gespeichert"
 
-#: understeer/ui/presets.py:2241
+#: understeer/ui/presets.py:2325
 msgid "Folder (optional)"
 msgstr "Ordner (optional)"
 
-#: understeer/ui/presets.py:2306
+#: understeer/ui/presets.py:2390
 msgid "New Folder"
 msgstr "Neuer Ordner"
 
-#: understeer/ui/presets.py:2307
+#: understeer/ui/presets.py:2391
 msgid "“{name}” is put into it."
 msgstr "„{name}“ wird hineingelegt."
 
-#: understeer/ui/presets.py:2308
+#: understeer/ui/presets.py:2392
 msgid "A folder groups presets here and in the menus, e.g. several for one game. Drag presets onto it."
 msgstr "Ein Ordner fasst Presets hier und in den Menüs zusammen, z. B. mehrere für ein Spiel. Ziehe Presets darauf."
 
-#: understeer/ui/presets.py:2310
+#: understeer/ui/presets.py:2394
 msgid "Create"
 msgstr "Anlegen"
 
-#: understeer/ui/presets.py:2312
+#: understeer/ui/presets.py:2396
 msgid "Enter a name for the folder."
 msgstr "Gib einen Namen für den Ordner ein."
 
-#: understeer/ui/presets.py:2313
+#: understeer/ui/presets.py:2397
 msgid "From Your Games"
 msgstr "Aus deinen Spielen"
 
-#: understeer/ui/presets.py:2331
+#: understeer/ui/presets.py:2415
 msgid "Folder “{folder}” already exists"
 msgstr "Ordner „{folder}“ gibt es schon"
 
-#: understeer/ui/presets.py:2332
+#: understeer/ui/presets.py:2416
 msgid "Folder “{folder}” made"
 msgstr "Ordner „{folder}“ angelegt"
 
-#: understeer/ui/presets.py:2351
+#: understeer/ui/presets.py:2435
 msgid "Presets in it: {n}. Keep them, shown without a folder, or delete them too? Deleted presets go to the trash."
 msgstr "Presets darin: {n}. Sollen sie ohne Ordner erhalten bleiben oder mitgelöscht werden? Gelöschte Presets kommen in den Papierkorb."
 
-#: understeer/ui/presets.py:2355
+#: understeer/ui/presets.py:2439
 msgid "Delete Folder “{folder}”?"
 msgstr "Ordner „{folder}“ löschen?"
 
-#: understeer/ui/presets.py:2358
+#: understeer/ui/presets.py:2442
 msgid "Keep Presets"
 msgstr "Presets behalten"
 
-#: understeer/ui/presets.py:2359
+#: understeer/ui/presets.py:2443
 msgid "Delete with Presets"
 msgstr "Mit Presets löschen"
 
-#: understeer/ui/presets.py:2369
+#: understeer/ui/presets.py:2453
 msgid "Could not delete preset"
 msgstr "Preset konnte nicht gelöscht werden"
 
-#: understeer/ui/presets.py:2386
+#: understeer/ui/presets.py:2470
 msgid "Could not delete folder"
 msgstr "Ordner konnte nicht gelöscht werden"
 
-#: understeer/ui/presets.py:2390
+#: understeer/ui/presets.py:2474
 msgid "Folder “{folder}” deleted"
 msgstr "Ordner „{folder}“ gelöscht"
 
-#: understeer/ui/presets.py:2392
+#: understeer/ui/presets.py:2476
 msgid "The folder “{folder}” is kept. It may still contain presets."
 msgstr "Der Ordner „{folder}“ bleibt erhalten. Er enthält möglicherweise noch Presets."
 
-#: understeer/ui/presets.py:2401
+#: understeer/ui/presets.py:2485
 msgid "Not saved: {file} couldn't be written. Nothing was changed."
 msgstr "Nicht gespeichert: {file} konnte nicht geschrieben werden. Es wurde nichts geändert."
 
-#: understeer/ui/presets.py:2412
+#: understeer/ui/presets.py:2496
 msgid "Its folder shows only while a preset is in it: {file} couldn't be written."
 msgstr "Sein Ordner erscheint nur, solange ein Preset darin ist: {file} konnte nicht geschrieben werden."
 
-#: understeer/ui/presets.py:2440
+#: understeer/ui/presets.py:2524
 msgid "Could not move preset"
 msgstr "Preset konnte nicht verschoben werden"
 
-#: understeer/ui/presets.py:2446
+#: understeer/ui/presets.py:2530
 msgid "“{name}” moved to “{folder}”"
 msgstr "„{name}“ nach „{folder}“ verschoben"
 
-#: understeer/ui/presets.py:2448
+#: understeer/ui/presets.py:2532
 msgid "“{name}” is in no folder now"
 msgstr "„{name}“ ist jetzt in keinem Ordner"
 
-#: understeer/ui/presets.py:2454
+#: understeer/ui/presets.py:2538
 msgid "Rename Folder “{folder}”"
 msgstr "Ordner „{folder}“ umbenennen"
 
-#: understeer/ui/presets.py:2455
+#: understeer/ui/presets.py:2539
 msgid "With the name of another folder, both become one. Left empty, the presets are taken out of the folder."
 msgstr "Mit dem Namen eines anderen Ordners werden beide zu einem. Bleibt der Name leer, werden die Presets aus dem Ordner genommen."
 
-#: understeer/ui/presets.py:2474
+#: understeer/ui/presets.py:2558
 msgid "Could not rename folder"
 msgstr "Ordner konnte nicht umbenannt werden"
 
-#: understeer/ui/presets.py:2479
+#: understeer/ui/presets.py:2563
 msgid "Folder “{old}” renamed to “{new}”"
 msgstr "Ordner „{old}“ in „{new}“ umbenannt"
 
-#: understeer/ui/presets.py:2481
+#: understeer/ui/presets.py:2565
 msgid "Presets taken out of folder “{old}”"
 msgstr "Presets aus dem Ordner „{old}“ genommen"
 
-#: understeer/ui/presets.py:2485
+#: understeer/ui/presets.py:2569
 msgid "The folder list was saved. Presets moved: {moved} of {total}."
 msgstr "Die Ordnerliste wurde gespeichert. Verschobene Presets: {moved} von {total}."
 
-#: understeer/ui/presets.py:2487
+#: understeer/ui/presets.py:2571
 msgid "Folder change incomplete"
 msgstr "Ordneränderung unvollständig"
 
-#: understeer/ui/presets.py:2493
+#: understeer/ui/presets.py:2577
 msgid "Could not save preset"
 msgstr "Preset konnte nicht gespeichert werden"
 
-#: understeer/ui/presets.py:2494
+#: understeer/ui/presets.py:2578
 msgid "The settings or the preset file have changed since saving was started. Nothing was saved. Please review them and try again."
 msgstr "Die Einstellungen oder die Preset-Datei haben sich seit Beginn des Speichervorgangs geändert. Es wurde nichts gespeichert. Bitte prüfe die Einstellungen und die Datei und versuche es erneut."
 
-#: understeer/ui/presets.py:2557
+#: understeer/ui/presets.py:2641
 msgid "Settings that change:"
 msgstr "Diese Einstellungen ändern sich:"
 
-#: understeer/ui/presets.py:2558
+#: understeer/ui/presets.py:2642
 msgid "The preset already matches the current settings."
 msgstr "Das Preset entspricht bereits den aktuellen Einstellungen."
 
-#: understeer/ui/presets.py:2560
+#: understeer/ui/presets.py:2644
 msgid "Settings that are unavailable here will be kept in the destination preset."
 msgstr "Einstellungen, die hier nicht verfügbar sind, bleiben im Ziel-Preset erhalten."
 
-#: understeer/ui/presets.py:2564
+#: understeer/ui/presets.py:2648
 msgid "Overwrite “{name}”?"
 msgstr "„{name}“ überschreiben?"
 
-#: understeer/ui/presets.py:2568
+#: understeer/ui/presets.py:2652
 msgid "Overwrite"
 msgstr "Überschreiben"
 
-#: understeer/ui/presets.py:2587
+#: understeer/ui/presets.py:2671
 msgid "These settings differ from the preset. The wheelbase keeps them either way."
 msgstr "Diese Einstellungen weichen vom Preset ab. Die Wheelbase behält sie so oder so."
 
-#: understeer/ui/presets.py:2606
+#: understeer/ui/presets.py:2690
 msgid "These settings differ from the preset. Then “{name}” is applied."
 msgstr "Diese Einstellungen weichen vom Preset ab. Danach wird „{name}“ angewendet."
 
-#: understeer/ui/presets.py:2623
+#: understeer/ui/presets.py:2707
 msgid "Save Changes to “{name}”?"
 msgstr "Änderungen an „{name}“ speichern?"
 
-#: understeer/ui/presets.py:2626
+#: understeer/ui/presets.py:2710
 msgid "Don't Save"
 msgstr "Nicht speichern"
 
-#: understeer/ui/presets.py:2736
+#: understeer/ui/presets.py:2820
 msgid "Preset “{name}” copied as JSON"
 msgstr "Preset „{name}“ als JSON kopiert"
 
-#: understeer/ui/presets.py:2739
+#: understeer/ui/presets.py:2823
 msgid "Preset “{name}” copied as text"
 msgstr "Preset „{name}“ als Text kopiert"
 
-#: understeer/ui/presets.py:2748
+#: understeer/ui/presets.py:2832
 msgid "Presets (JSON or text)"
 msgstr "Presets (JSON oder Text)"
 
-#: understeer/ui/presets.py:2756
+#: understeer/ui/presets.py:2840
 msgid "Save Preset as File"
 msgstr "Preset als Datei speichern"
 
-#: understeer/ui/presets.py:2770
+#: understeer/ui/presets.py:2854
 msgid "Preset “{name}” saved as file"
 msgstr "Preset „{name}“ als Datei gespeichert"
 
-#: understeer/ui/presets.py:2776
+#: understeer/ui/presets.py:2860
 msgid "Import Presets"
 msgstr "Presets importieren"
 
-#: understeer/ui/presets.py:2788
+#: understeer/ui/presets.py:2872
 msgid "The file holds no text."
 msgstr "Die Datei enthält keinen Text."
 
-#: understeer/ui/presets.py:2809
+#: understeer/ui/presets.py:2893
 msgid "Paste Presets"
 msgstr "Presets einfügen"
 
-#: understeer/ui/presets.py:2812
+#: understeer/ui/presets.py:2896
 msgid "Add Preset"
 msgstr "Preset hinzufügen"
 
-#: understeer/ui/presets.py:2820
+#: understeer/ui/presets.py:2904
 msgid "Paste shared presets here, as text or JSON, also a whole forum thread. Understeer finds every preset in it and takes only their settings, nothing else."
 msgstr "Füge hier geteilte Presets ein, als Text oder JSON, auch einen ganzen Forenthread. Understeer findet jedes Preset darin und übernimmt nur ihre Einstellungen, sonst nichts."
 
-#: understeer/ui/presets.py:2858
+#: understeer/ui/presets.py:2942
 msgid "Add ({n})"
 msgstr "Hinzufügen ({n})"
 
-#: understeer/ui/presets.py:2937
+#: understeer/ui/presets.py:3021
 msgid "Presets found: {n}"
 msgstr "Gefundene Presets: {n}"
 
-#: understeer/ui/presets.py:2939
+#: understeer/ui/presets.py:3023
 msgid "skipped without known settings: {n}"
 msgstr "übersprungen ohne bekannte Einstellungen: {n}"
 
-#: understeer/ui/presets.py:2942
+#: understeer/ui/presets.py:3026
 msgid "only the first {max} are taken"
 msgstr "nur die ersten {max} werden übernommen"
 
-#: understeer/ui/presets.py:2948
+#: understeer/ui/presets.py:3032
 msgid "Settings: {n}"
 msgstr "Einstellungen: {n}"
 
-#: understeer/ui/presets.py:2950
+#: understeer/ui/presets.py:3034
 msgid "Version {n}"
 msgstr "Fassung {n}"
 
-#: understeer/ui/presets.py:2952
+#: understeer/ui/presets.py:3036
 msgid "Folder: {folder}"
 msgstr "Ordner: {folder}"
 
-#: understeer/ui/presets.py:2957
+#: understeer/ui/presets.py:3041
 msgid "Add this preset"
 msgstr "Dieses Preset hinzufügen"
 
-#: understeer/ui/presets.py:2970
+#: understeer/ui/presets.py:3054
 msgid "No Preset Found"
 msgstr "Kein Preset gefunden"
 
-#: understeer/ui/presets.py:2971
+#: understeer/ui/presets.py:3055
 msgid "OK"
 msgstr "OK"
 
-#: understeer/ui/presets.py:3015
+#: understeer/ui/presets.py:3099
 msgid "Your preset already has the same settings. Replace it anyway, or keep both?"
 msgstr "Dein Preset hat schon dieselben Einstellungen. Trotzdem ersetzen oder beide behalten?"
 
-#: understeer/ui/presets.py:3018
+#: understeer/ui/presets.py:3102
 msgid "Replace your preset, or keep both? The shared preset has these settings:"
 msgstr "Dein Preset ersetzen oder beide behalten? Das geteilte Preset hat diese Einstellungen:"
 
-#: understeer/ui/presets.py:3021
+#: understeer/ui/presets.py:3105
 msgid "Replace your preset, or keep both?"
 msgstr "Dein Preset ersetzen oder beide behalten?"
 
-#: understeer/ui/presets.py:3023
+#: understeer/ui/presets.py:3107
 msgid "“{name}” Already Exists"
 msgstr "„{name}“ gibt es schon"
 
-#: understeer/ui/presets.py:3027
+#: understeer/ui/presets.py:3111
 msgid "Keep Both"
 msgstr "Beide behalten"
 
-#: understeer/ui/presets.py:3028
+#: understeer/ui/presets.py:3112
 msgid "Replace"
 msgstr "Ersetzen"
 
-#: understeer/ui/presets.py:3074
+#: understeer/ui/presets.py:3158
 msgid "Preset “{name}” imported"
 msgstr "Preset „{name}“ importiert"
 
-#: understeer/ui/presets.py:3078
+#: understeer/ui/presets.py:3162
 msgid "Presets imported: {n}"
 msgstr "Importierte Presets: {n}"
 
-#: understeer/ui/presets.py:3084
+#: understeer/ui/presets.py:3168
 msgid "Games that use this preset keep it."
 msgstr "Spiele, die dieses Preset nutzen, behalten es."
 
-#: understeer/ui/presets.py:3084
+#: understeer/ui/presets.py:3168
 msgid "Rename Preset"
 msgstr "Preset umbenennen"
 
-#: understeer/ui/presets.py:3099
+#: understeer/ui/presets.py:3183
 msgid "Could not rename preset"
 msgstr "Preset konnte nicht umbenannt werden"
 
-#: understeer/ui/presets.py:3104
+#: understeer/ui/presets.py:3188
 msgid "Name Already Used"
 msgstr "Name schon vergeben"
 
-#: understeer/ui/presets.py:3105
+#: understeer/ui/presets.py:3189
 msgid "Another preset is already called “{name}”."
 msgstr "Ein anderes Preset heißt bereits „{name}“."
 
-#: understeer/ui/presets.py:3113
+#: understeer/ui/presets.py:3197
 msgid "The preset file or the list of games changed while renaming. Please review them and try again."
 msgstr "Die Preset-Datei oder die Liste der Spiele hat sich während des Umbenennens geändert. Bitte prüfe sie und versuche es erneut."
 
-#: understeer/ui/presets.py:3119
+#: understeer/ui/presets.py:3203
 msgid "The list of games can't be read, so the games that use this preset can't be updated. Nothing was renamed.\n\n{error}"
 msgstr "Die Liste der Spiele kann nicht gelesen werden, daher können die Spiele, die dieses Preset nutzen, nicht angepasst werden. Es wurde nichts umbenannt.\n\n{error}"
 
-#: understeer/ui/presets.py:3131
+#: understeer/ui/presets.py:3215
 msgid "Preset renamed to “{name}”"
 msgstr "Preset in „{name}“ umbenannt"
 
-#: understeer/ui/presets.py:3178
+#: understeer/ui/presets.py:3262
 msgid "A preset file for “{new}” was made and is kept."
 msgstr "Eine Preset-Datei für „{new}“ wurde angelegt und bleibt erhalten."
 
-#: understeer/ui/presets.py:3181
+#: understeer/ui/presets.py:3265
 msgid "The preset file of “{old}” is kept unchanged."
 msgstr "Die Preset-Datei von „{old}“ bleibt unverändert erhalten."
 
-#: understeer/ui/presets.py:3184
+#: understeer/ui/presets.py:3268
 msgid "Games that used “{old}” now use “{new}”."
 msgstr "Spiele, die „{old}“ genutzt haben, nutzen jetzt „{new}“."
 
-#: understeer/ui/presets.py:3187
+#: understeer/ui/presets.py:3271
 msgid "No game assignments were changed by this operation."
 msgstr "Durch diesen Vorgang wurden keine Spielzuordnungen geändert."
 
-#: understeer/ui/presets.py:3190
+#: understeer/ui/presets.py:3274
 msgid "A temporary file was left behind: {file}"
 msgstr "Eine temporäre Datei ist übrig geblieben: {file}"
 
-#: understeer/ui/presets.py:3193
+#: understeer/ui/presets.py:3277
 msgid "The preset could not be renamed: {error}\n\nWhat was changed for it was undone."
 msgstr "Das Preset konnte nicht umbenannt werden: {error}\n\nDie dafür vorgenommenen Änderungen wurden zurückgenommen."
 
-#: understeer/ui/presets.py:3197
+#: understeer/ui/presets.py:3281
 msgid "The preset could not be renamed completely. Some files or game assignments may have changed. Please review your presets and game assignments before trying again."
 msgstr "Das Preset konnte nicht vollständig umbenannt werden. Einige Dateien oder Spielzuordnungen könnten sich geändert haben. Bitte prüfe deine Presets und Spielzuordnungen, bevor du es erneut versuchst."
 
-#: understeer/ui/presets.py:3203
+#: understeer/ui/presets.py:3287
 msgid "The preset could not be renamed completely: {error}"
 msgstr "Das Preset konnte nicht vollständig umbenannt werden: {error}"
 
-#: understeer/ui/presets.py:3205
+#: understeer/ui/presets.py:3289
 msgid "Please review your presets and game assignments before trying again."
 msgstr "Bitte prüfe deine Presets und Spielzuordnungen, bevor du es erneut versuchst."
 
-#: understeer/ui/presets.py:3300
+#: understeer/ui/presets.py:3384
 msgid "Used by: {games}. Without their preset, these games get none applied."
 msgstr "Benutzt von: {games}. Ohne ihr Preset wird bei diesen Spielen keins angewendet."
 
-#: understeer/ui/presets.py:3322
+#: understeer/ui/presets.py:3406
 msgid "Original kept at “{source}”. Trash copy at “{entry}”. {detail}"
 msgstr "Das Original blieb unter „{source}“ erhalten. Die Kopie im Papierkorb liegt unter „{entry}“. {detail}"
 
-#: understeer/ui/presets.py:3326
+#: understeer/ui/presets.py:3410
 msgid "Original kept at “{source}”. {detail}"
 msgstr "Das Original blieb unter „{source}“ erhalten. {detail}"
 
-#: understeer/ui/presets.py:3329
+#: understeer/ui/presets.py:3413
 msgid "No file was found at “{file}”."
 msgstr "Unter „{file}“ wurde keine Datei gefunden."
 
-#: understeer/ui/presets.py:3331
+#: understeer/ui/presets.py:3415
 msgid "Check the trash entry at “{entry}”. {detail}"
 msgstr "Prüfe den Papierkorb-Eintrag unter „{entry}“. {detail}"
 
-#: understeer/ui/presets.py:3333
+#: understeer/ui/presets.py:3417
 msgid "Could not verify deletion of “{file}”. {detail}"
 msgstr "Das Löschen von „{file}“ konnte nicht bestätigt werden. {detail}"
 
-#: understeer/ui/presets.py:3378
+#: understeer/ui/presets.py:3462
 msgid "Presets deleted: {n}. The folder list update failed. {detail}"
 msgstr "Gelöschte Presets: {n}. Die Ordnerliste konnte nicht aktualisiert werden. {detail}"
 
-#: understeer/ui/presets.py:3385
+#: understeer/ui/presets.py:3469
 msgid "Folder “{folder}” deleted. Presets deleted: {n}"
 msgstr "Ordner „{folder}“ gelöscht. Gelöschte Presets: {n}"
 
-#: understeer/ui/presets.py:3390
+#: understeer/ui/presets.py:3474
 msgid "Presets deleted: {n}"
 msgstr "Gelöschte Presets: {n}"
 
-#: understeer/ui/presets.py:3393
+#: understeer/ui/presets.py:3477
 msgid "Used by: {games}"
 msgstr "Benutzt von: {games}"
 
@@ -3363,486 +3423,486 @@ msgstr "Aktualisieren fehlgeschlagen"
 msgid "Understeer could not update itself: {reason}. Your version stays as it is. You can download the new one from GitHub instead."
 msgstr "Understeer konnte sich nicht aktualisieren: {reason}. Deine Version bleibt, wie sie ist. Du kannst die neue stattdessen von GitHub herunterladen."
 
-#: understeer/ui/window.py:377
+#: understeer/ui/window.py:381
 msgid "Settings Not Saved"
 msgstr "Einstellungen nicht gespeichert"
 
-#: understeer/ui/window.py:378
+#: understeer/ui/window.py:382
 msgid "Understeer could not save {file}: it can't be read or written, or it was changed while Understeer was open. The file was left as it is, and your change is not saved in it. The log tells more."
 msgstr "Understeer konnte {file} nicht speichern: Die Datei kann nicht gelesen oder geschrieben werden, oder sie wurde geändert, während Understeer geöffnet war. Sie bleibt unverändert, und deine Änderung ist darin nicht gespeichert. Mehr dazu steht in der Logdatei."
 
-#: understeer/ui/window.py:568
+#: understeer/ui/window.py:572
 msgid "Understeer runs in the background"
 msgstr "Understeer läuft im Hintergrund weiter"
 
-#: understeer/ui/window.py:569
+#: understeer/ui/window.py:573
 msgid "It applies the presets of your games when they start. Open or quit it with its icon in the system tray."
 msgstr "Es wendet die Presets deiner Spiele an, wenn sie starten. Öffnen oder beenden kannst du es über sein Symbol in der Systemleiste."
 
-#: understeer/ui/window.py:636
+#: understeer/ui/window.py:640
 msgid "Slot {n}"
 msgstr "Slot {n}"
 
-#: understeer/ui/window.py:641
+#: understeer/ui/window.py:645
 msgid "Tuning slot on the wheelbase that is being edited"
 msgstr "Tuning-Slot der Wheelbase, der gerade bearbeitet wird"
 
-#: understeer/ui/window.py:658
+#: understeer/ui/window.py:662
 msgid "Main Menu"
 msgstr "Hauptmenü"
 
-#: understeer/ui/window.py:661
+#: understeer/ui/window.py:665
 msgid "Reload from Device"
 msgstr "Vom Gerät neu laden"
 
-#: understeer/ui/window.py:666
+#: understeer/ui/window.py:670
 msgid "Report a Problem…"
 msgstr "Problem melden …"
 
-#: understeer/ui/window.py:667
+#: understeer/ui/window.py:671
 msgid "What's New"
 msgstr "Neuigkeiten"
 
-#: understeer/ui/window.py:668
+#: understeer/ui/window.py:672
 msgid "About Understeer"
 msgstr "Über Understeer"
 
-#: understeer/ui/window.py:678
+#: understeer/ui/window.py:682
 msgid "Undo all changes since the values were loaded or a preset was applied"
 msgstr "Alle Änderungen seit dem Laden oder dem Anwenden eines Presets rückgängig machen"
 
-#: understeer/ui/window.py:706
+#: understeer/ui/window.py:710
 msgid "Discard"
 msgstr "Verwerfen"
 
-#: understeer/ui/window.py:836
+#: understeer/ui/window.py:840
 msgid "{group} (advanced)"
 msgstr "{group} (erweitert)"
 
-#: understeer/ui/window.py:876
+#: understeer/ui/window.py:880
 msgid "Quick Select"
 msgstr "Schnellauswahl"
 
-#: understeer/ui/window.py:882
+#: understeer/ui/window.py:886
 msgid "Use the maximum range of the wheelbase"
 msgstr "Maximalen Bereich der Wheelbase verwenden"
 
-#: understeer/ui/window.py:904
+#: understeer/ui/window.py:908
 msgid "All Versions on GitHub"
 msgstr "Alle Versionen auf GitHub"
 
-#: understeer/ui/window.py:917
+#: understeer/ui/window.py:921
 msgid "{name} by {author}"
 msgstr "{name} von {author}"
 
-#: understeer/ui/window.py:918
+#: understeer/ui/window.py:922
 msgid "Started as a fork of"
 msgstr "Entstanden als Fork von"
 
-#: understeer/ui/window.py:921
+#: understeer/ui/window.py:925
 msgid "Kernel driver"
 msgstr "Kerneltreiber"
 
-#: understeer/ui/window.py:983
+#: understeer/ui/window.py:987
 msgid "New"
 msgstr "Neu"
 
-#: understeer/ui/window.py:1069
+#: understeer/ui/window.py:1075
 msgid "Not saved: {file} couldn't be written. The change holds until Understeer is closed."
 msgstr "Nicht gespeichert: {file} konnte nicht geschrieben werden. Die Änderung gilt, bis Understeer geschlossen wird."
 
-#: understeer/ui/window.py:1175
+#: understeer/ui/window.py:1181
 msgid "Changing tuning settings needs a newer hid-fanatecff driver with the tuning interface of 0.3.0 or newer. Values can still be read. See “Updating the driver” in the README on GitHub."
 msgstr "Zum Ändern der Tuning-Werte brauchst du einen neueren hid-fanatecff-Treiber mit der Tuning-Schnittstelle ab 0.3.0. Die Werte können weiterhin gelesen werden. Wie du den Treiber aktualisierst, steht im README auf GitHub unter „Updating the driver“."
 
-#: understeer/ui/window.py:1179
+#: understeer/ui/window.py:1185
 msgid "Understeer can't reliably use the tuning interface of this driver, so changes to tuning settings, slots and the tuning menu are locked. See “Updating the driver” in the README on GitHub for what the driver needs."
 msgstr "Understeer kann die Tuning-Schnittstelle dieses Treibers nicht zuverlässig nutzen. Deshalb sind Änderungen an Tuning-Werten, Slots und Tuning-Menü gesperrt. Was der Treiber bieten muss, steht im README auf GitHub unter „Updating the driver“."
 
-#: understeer/ui/window.py:1459
+#: understeer/ui/window.py:1465
 msgid "The tuning slot is unavailable."
 msgstr "Der Tuning-Slot ist nicht verfügbar."
 
-#: understeer/ui/window.py:1473
+#: understeer/ui/window.py:1479
 msgid "No Fanatec wheelbase found. Check that it is switched on and the hid-fanatecff driver is loaded."
 msgstr "Keine Fanatec-Wheelbase gefunden. Prüfe, ob sie eingeschaltet und der hid-fanatecff-Treiber geladen ist."
 
-#: understeer/ui/window.py:1475
+#: understeer/ui/window.py:1481
 msgid "Retry"
 msgstr "Erneut suchen"
 
-#: understeer/ui/window.py:1484
+#: understeer/ui/window.py:1490
 msgid "No write access to the wheelbase settings. Join the “{group}” group to tune live."
 msgstr "Kein Schreibzugriff auf die Einstellungen der Wheelbase. Tritt der Gruppe „{group}“ bei, um live zu tunen."
 
-#: understeer/ui/window.py:1487
+#: understeer/ui/window.py:1493
 msgid "Join Group"
 msgstr "Gruppe beitreten"
 
-#: understeer/ui/window.py:1489
+#: understeer/ui/window.py:1495
 msgid "Log out and back in to finish joining the “{group}” group. Until then, changes can't be written."
 msgstr "Melde dich ab und wieder an, um den Beitritt zur Gruppe „{group}“ abzuschließen. Bis dahin können Änderungen nicht geschrieben werden."
 
-#: understeer/ui/window.py:1496
+#: understeer/ui/window.py:1502
 msgid "No write access to the wheelbase settings: the udev rule of hid-fanatecff doesn't give it to the “{group}” group here."
 msgstr "Kein Schreibzugriff auf die Einstellungen der Wheelbase: Die udev-Regel von hid-fanatecff gibt ihn hier nicht der Gruppe „{group}“."
 
-#: understeer/ui/window.py:1526
+#: understeer/ui/window.py:1532
 msgid "No read access to input devices of the wheel. They belong to the “{group}” group, which may read them, and your user is not in it."
 msgstr "Kein Lesezugriff auf Eingabegeräte des Lenkrads. Sie gehören der Gruppe „{group}“, die sie lesen darf, und dein Benutzer ist nicht in ihr."
 
-#: understeer/ui/window.py:1531
+#: understeer/ui/window.py:1537
 msgid "No read access to input devices of the wheel. Joining the “{group}” group gives access to some of them, not to all: for the others it doesn't help, or that can't be checked."
 msgstr "Kein Lesezugriff auf Eingabegeräte des Lenkrads. Der Beitritt zur Gruppe „{group}“ gibt Zugriff auf einige von ihnen, nicht auf alle: Bei den anderen hilft er nicht, oder das lässt sich nicht prüfen."
 
-#: understeer/ui/window.py:1538
+#: understeer/ui/window.py:1544
 msgid "Your user is not in the “{group}” group that the hid-fanatecff driver uses for the tuning settings."
 msgstr "Dein Benutzer ist nicht in der Gruppe „{group}“, die der hid-fanatecff-Treiber für die Tuning-Einstellungen verwendet."
 
-#: understeer/ui/window.py:1544
+#: understeer/ui/window.py:1550
 msgid "Log out and back in to finish joining the “{group}” group."
 msgstr "Melde dich ab und wieder an, um den Beitritt zur Gruppe „{group}“ abzuschließen."
 
-#: understeer/ui/window.py:1548
+#: understeer/ui/window.py:1554
 msgid "Even then, not every input device of the wheel can be read: for some of them the group doesn't help, or that can't be checked."
 msgstr "Auch dann lässt sich nicht jedes Eingabegerät des Lenkrads lesen: Bei einigen hilft die Gruppe nicht, oder das lässt sich nicht prüfen."
 
-#: understeer/ui/window.py:1553
+#: understeer/ui/window.py:1559
 msgid "The udev rule of hid-fanatecff gives the “{group}” group access to the wheelbase. Here it is missing or doesn't apply: install the driver as its instructions say, then connect the wheelbase again."
 msgstr "Die udev-Regel von hid-fanatecff gibt der Gruppe „{group}“ Zugriff auf die Wheelbase. Hier fehlt sie oder greift nicht: Installiere den Treiber nach seiner Anleitung und verbinde die Wheelbase danach erneut."
 
-#: understeer/ui/window.py:1560
+#: understeer/ui/window.py:1566
 msgid "No read access to input devices of the wheel. Joining the “{group}” group wouldn't help here, or that can't be checked."
 msgstr "Kein Lesezugriff auf Eingabegeräte des Lenkrads. Ein Beitritt zur Gruppe „{group}“ würde hier nicht helfen, oder das lässt sich nicht prüfen."
 
-#: understeer/ui/window.py:1566
+#: understeer/ui/window.py:1572
 msgid "{path} is a udev rule an older version of Understeer installed. Depending on its version, it changes access to the wheelbase beside the rule of hid-fanatecff. It isn't needed any more; the README tells how to check it and remove it by hand."
 msgstr "{path} ist eine udev-Regel, die eine ältere Version von Understeer installiert hat. Je nach Version ändert sie den Zugriff auf die Wheelbase neben der Regel von hid-fanatecff. Sie wird nicht mehr gebraucht. Die README beschreibt, wie man sie prüft und von Hand entfernt."
 
-#: understeer/ui/window.py:1573
+#: understeer/ui/window.py:1579
 msgid "{path} is not a udev rule of an older version of Understeer. It is left as it is."
 msgstr "{path} ist keine udev-Regel einer älteren Version von Understeer. Die Datei bleibt unverändert."
 
-#: understeer/ui/window.py:1578
+#: understeer/ui/window.py:1584
 msgid "Understeer can't check what {path} is. It is left as it is."
 msgstr "Understeer kann nicht prüfen, was {path} ist. Daran wird nichts geändert."
 
-#: understeer/ui/window.py:1592
+#: understeer/ui/window.py:1598
 msgid "Setting up permissions failed"
 msgstr "Einrichten der Berechtigungen fehlgeschlagen"
 
-#: understeer/ui/window.py:1595
+#: understeer/ui/window.py:1601
 msgid "Added to “{group}”. Log out and back in to tune live."
 msgstr "Zu „{group}“ hinzugefügt. Melde dich ab und wieder an, um live zu tunen."
 
-#: understeer/ui/window.py:1654
+#: understeer/ui/window.py:1660
 msgid "Wheelbase connected. Preset “{name}” has not been written yet."
 msgstr "Wheelbase verbunden. Preset „{name}“ ist noch nicht geschrieben."
 
-#: understeer/ui/window.py:1656
+#: understeer/ui/window.py:1662
 msgid "Apply Now"
 msgstr "Jetzt anwenden"
 
-#: understeer/ui/window.py:1659
+#: understeer/ui/window.py:1665
 msgid "Wheelbase connected"
 msgstr "Wheelbase verbunden"
 
-#: understeer/ui/window.py:1661
+#: understeer/ui/window.py:1667
 msgid "Wheelbase disconnected"
 msgstr "Wheelbase getrennt"
 
-#: understeer/ui/window.py:1706
+#: understeer/ui/window.py:1712
 msgid "No device"
 msgstr "Kein Gerät"
 
-#: understeer/ui/window.py:1950
+#: understeer/ui/window.py:1958
 msgid "Writing…"
 msgstr "Schreibvorgang läuft …"
 
-#: understeer/ui/window.py:2096
+#: understeer/ui/window.py:2104
 msgid "Readback values cannot be shown: {values}"
 msgstr "Zurückgelesene Werte können nicht angezeigt werden: {values}"
 
-#: understeer/ui/window.py:2119
+#: understeer/ui/window.py:2127
 msgid "Written, read back otherwise: {names}"
 msgstr "Geschrieben, anders zurückgelesen: {names}"
 
-#: understeer/ui/window.py:2144
+#: understeer/ui/window.py:2152
 msgid "Not written: {names}"
 msgstr "Nicht geschrieben: {names}"
 
-#: understeer/ui/window.py:2151
+#: understeer/ui/window.py:2159
 msgid "Written: {names}."
 msgstr "Geschrieben: {names}."
 
-#: understeer/ui/window.py:2154
+#: understeer/ui/window.py:2162
 msgid "Not tried after that: {names}."
 msgstr "Danach nicht versucht: {names}."
 
-#: understeer/ui/window.py:2169
+#: understeer/ui/window.py:2177
 msgid "Could not write: {names}."
 msgstr "Schreiben fehlgeschlagen: {names}."
 
-#: understeer/ui/window.py:2199
+#: understeer/ui/window.py:2207
 msgid "Pending changes: {n}"
 msgstr "Ausstehende Änderungen: {n}"
 
-#: understeer/ui/window.py:2201
+#: understeer/ui/window.py:2209
 msgid "Changes not applied yet"
 msgstr "Änderungen noch nicht übernommen"
 
-#: understeer/ui/window.py:2217
+#: understeer/ui/window.py:2225
 msgid "Tuning changes are locked"
 msgstr "Tuning-Änderungen sind gesperrt"
 
-#: understeer/ui/window.py:2219
+#: understeer/ui/window.py:2227
 msgid "The tuning menu mode could not be read reliably."
 msgstr "Der Modus des Tuning-Menüs konnte nicht zuverlässig ausgelesen werden."
 
-#: understeer/ui/window.py:2227
+#: understeer/ui/window.py:2235
 msgid "Some tuning values or the slot could not be read reliably"
 msgstr "Einige Tuning-Werte oder der Slot konnten nicht zuverlässig gelesen werden"
 
-#: understeer/ui/window.py:2232
+#: understeer/ui/window.py:2240
 msgid "In sync with the driver"
 msgstr "Mit dem Treiber synchron"
 
-#: understeer/ui/window.py:2304
+#: understeer/ui/window.py:2312
 msgid "No applicable settings."
 msgstr "Keine anwendbaren Einstellungen."
 
-#: understeer/ui/window.py:2307
+#: understeer/ui/window.py:2315
 msgid "Changes shown locally. No device is connected."
 msgstr "Änderungen werden nur lokal angezeigt. Es ist kein Gerät verbunden."
 
-#: understeer/ui/window.py:2312
+#: understeer/ui/window.py:2320
 msgid "Values match the last readings from the driver."
 msgstr "Die Werte stimmen mit den zuletzt aus dem Treiber ausgelesenen Werten überein."
 
-#: understeer/ui/window.py:2319
+#: understeer/ui/window.py:2327
 msgid "The driver accepted the changes and readback matched."
 msgstr "Der Treiber hat die Änderungen angenommen. Die zurückgelesenen Werte stimmen überein."
 
-#: understeer/ui/window.py:2322
+#: understeer/ui/window.py:2330
 msgid "Skipped settings: {names}."
 msgstr "Übersprungene Einstellungen: {names}."
 
-#: understeer/ui/window.py:2324
+#: understeer/ui/window.py:2332
 msgid "{action} — {result}"
 msgstr "{action} — {result}"
 
-#: understeer/ui/window.py:2351
+#: understeer/ui/window.py:2359
 msgid "Undo All"
 msgstr "Alles rückgängig machen"
 
-#: understeer/ui/window.py:2496
+#: understeer/ui/window.py:2504
 msgid "Slot changed on the wheelbase: {name}. Unapplied changes were discarded."
 msgstr "Slot an der Wheelbase gewechselt: {name}. Nicht übernommene Änderungen wurden verworfen."
 
-#: understeer/ui/window.py:2497
+#: understeer/ui/window.py:2505
 msgid "Slot changed on the wheelbase: {name}"
 msgstr "Slot an der Wheelbase gewechselt: {name}"
 
-#: understeer/ui/window.py:2579
+#: understeer/ui/window.py:2587
 msgid "Unknown wheel (ID {id})"
 msgstr "Unbekanntes Lenkrad (ID {id})"
 
-#: understeer/ui/window.py:2618
+#: understeer/ui/window.py:2626
 msgid "Steering wheel changed: {name}"
 msgstr "Lenkrad gewechselt: {name}"
 
-#: understeer/ui/window.py:2630
+#: understeer/ui/window.py:2638
 msgid "Firmware {version}"
 msgstr "Firmware {version}"
 
-#: understeer/ui/window.py:2631
+#: understeer/ui/window.py:2639
 msgid "Firmware: {state}"
 msgstr "Firmware: {state}"
 
-#: understeer/ui/window.py:2634
+#: understeer/ui/window.py:2642
 msgid "Not connected"
 msgstr "Nicht verbunden"
 
-#: understeer/ui/window.py:2653
+#: understeer/ui/window.py:2661
 msgid "Not supported by the installed driver"
 msgstr "Vom installierten Treiber nicht unterstützt"
 
-#: understeer/ui/window.py:2654
+#: understeer/ui/window.py:2662
 msgid "Not available"
 msgstr "Nicht verfügbar"
 
-#: understeer/ui/window.py:2655
+#: understeer/ui/window.py:2663
 msgid "Unknown"
 msgstr "Unbekannt"
 
-#: understeer/ui/window.py:2656
+#: understeer/ui/window.py:2664
 msgid "not connected"
 msgstr "nicht verbunden"
 
-#: understeer/ui/window.py:2657
+#: understeer/ui/window.py:2665
 msgid "no steering wheel reported"
 msgstr "kein Lenkrad gemeldet"
 
-#: understeer/ui/window.py:2658
+#: understeer/ui/window.py:2666
 msgid "could not be read"
 msgstr "nicht lesbar"
 
-#: understeer/ui/window.py:2659
+#: understeer/ui/window.py:2667
 msgid "hid-fanatecff not loaded"
 msgstr "hid-fanatecff nicht geladen"
 
-#: understeer/ui/window.py:2660
+#: understeer/ui/window.py:2668
 msgid "not known to Understeer"
 msgstr "Understeer unbekannt"
 
-#: understeer/ui/window.py:2661
+#: understeer/ui/window.py:2669
 msgid "not reported by the driver"
 msgstr "vom Treiber nicht gemeldet"
 
-#: understeer/ui/window.py:2662
+#: understeer/ui/window.py:2670
 msgid "invalid value"
 msgstr "ungültiger Wert"
 
-#: understeer/ui/window.py:2674
+#: understeer/ui/window.py:2682
 msgid "Device information copied"
 msgstr "Geräteinformationen kopiert"
 
-#: understeer/ui/window.py:2792
+#: understeer/ui/window.py:2800
 msgid "The current tuning menu mode could not be read. Last known mode: {mode}."
 msgstr "Der aktuelle Modus des Tuning-Menüs konnte nicht ausgelesen werden. Zuletzt bekannter Modus: {mode}."
 
-#: understeer/ui/window.py:2794
+#: understeer/ui/window.py:2802
 msgid "Advanced"
 msgstr "Erweitert"
 
-#: understeer/ui/window.py:2796
+#: understeer/ui/window.py:2804
 msgid "The current tuning menu mode could not be read."
 msgstr "Der aktuelle Modus des Tuning-Menüs konnte nicht ausgelesen werden."
 
-#: understeer/ui/window.py:2829
+#: understeer/ui/window.py:2837
 msgid "Auto is selected. Its tuning values cannot be changed. Choose another tuning slot to edit settings."
 msgstr "Auto ist ausgewählt. Die Tuning-Werte von Auto lassen sich nicht ändern. Wähle einen anderen Tuning-Slot, um Einstellungen zu ändern."
 
-#: understeer/ui/window.py:2832
+#: understeer/ui/window.py:2840
 msgid "Auto is selected. Its tuning values cannot be changed. Choose another tuning slot on the wheelbase to edit settings."
 msgstr "Auto ist ausgewählt. Die Tuning-Werte von Auto lassen sich nicht ändern. Wähle an der Wheelbase einen anderen Tuning-Slot, um Einstellungen zu ändern."
 
-#: understeer/ui/window.py:2835
+#: understeer/ui/window.py:2843
 msgid "Tuning changes are locked. Choose a tuning slot on the wheelbase if the switch does not finish."
 msgstr "Tuning-Änderungen sind gesperrt. Wähle einen Tuning-Slot an der Wheelbase, falls der Wechsel nicht abgeschlossen wird."
 
-#: understeer/ui/window.py:2839
+#: understeer/ui/window.py:2847
 msgid "Tuning changes are locked until the slot and mode can be read reliably."
 msgstr "Tuning-Änderungen sind gesperrt, bis Slot und Modus zuverlässig gelesen werden können."
 
-#: understeer/ui/window.py:2903
+#: understeer/ui/window.py:2911
 msgid "Could not switch the tuning menu. The change may still have occurred. Tuning value writes and further slot or tuning menu changes are blocked until the required state checks pass."
 msgstr "Das Tuning-Menü konnte nicht gewechselt werden. Der Wechsel kann trotzdem erfolgt sein. Das Schreiben von Tuning-Werten und weitere Wechsel des Tuning-Slots oder Tuning-Menüs sind gesperrt, bis die erforderlichen Zustandsprüfungen erfolgreich sind."
 
-#: understeer/ui/window.py:2908
+#: understeer/ui/window.py:2916
 msgid "Could not switch the tuning menu"
 msgstr "Das Tuning-Menü konnte nicht umgeschaltet werden"
 
-#: understeer/ui/window.py:2976
+#: understeer/ui/window.py:2984
 msgid "Tuning menu changed on the wheelbase: {mode}"
 msgstr "Tuning-Menü an der Wheelbase umgeschaltet: {mode}"
 
-#: understeer/ui/window.py:3002
+#: understeer/ui/window.py:3010
 msgid "Unapplied changes were discarded because their device association is no longer valid."
 msgstr "Nicht übernommene Änderungen wurden verworfen, weil ihre bisherige Gerätezuordnung nicht mehr gültig ist."
 
-#: understeer/ui/window.py:3005
+#: understeer/ui/window.py:3013
 msgid "Unapplied changes were discarded because the tuning menu mode could not be read."
 msgstr "Nicht übernommene Änderungen wurden verworfen, weil der Modus des Tuning-Menüs nicht ausgelesen werden konnte."
 
-#: understeer/ui/window.py:3035
+#: understeer/ui/window.py:3043
 msgid "Not switched: the changes made before weren't all read back as written. Switch again if you still want to."
 msgstr "Nicht gewechselt: Die zuvor gemachten Änderungen wurden nicht alle so zurückgelesen, wie sie geschrieben wurden. Wechsle erneut, wenn du es noch willst."
 
-#: understeer/ui/window.py:3044
+#: understeer/ui/window.py:3052
 msgid "The driver can only switch to slots 1–{n}. Choose this slot on the wheelbase."
 msgstr "Der Treiber kann nur auf die Slots 1–{n} umschalten. Wähle diesen Slot an der Wheelbase."
 
-#: understeer/ui/window.py:3071
+#: understeer/ui/window.py:3079
 msgid "Switching: waiting for the wheelbase…"
 msgstr "Warte auf die Bestätigung der Wheelbase …"
 
-#: understeer/ui/window.py:3079
+#: understeer/ui/window.py:3087
 msgid "Could not switch slot. The change may still have occurred. Tuning value writes and further slot or tuning menu changes are blocked until the required state checks pass."
 msgstr "Der Slot konnte nicht gewechselt werden. Der Wechsel kann trotzdem erfolgt sein. Das Schreiben von Tuning-Werten und weitere Wechsel des Tuning-Slots oder Tuning-Menüs sind gesperrt, bis die erforderlichen Zustandsprüfungen erfolgreich sind."
 
-#: understeer/ui/window.py:3091
+#: understeer/ui/window.py:3099
 msgid "Could not switch slot"
 msgstr "Slot konnte nicht gewechselt werden"
 
-#: understeer/ui/window.py:3139
+#: understeer/ui/window.py:3147
 msgid "Switch held: choose a tuning slot or tuning menu on the wheelbase"
 msgstr "Wechsel gehalten: Wähle an der Wheelbase einen Tuning-Slot oder ein Tuning-Menü"
 
-#: understeer/ui/window.py:3164
+#: understeer/ui/window.py:3172
 msgid "Switch held: release not possible yet"
 msgstr "Wechsel gehalten: Freigabe noch nicht möglich"
 
-#: understeer/ui/window.py:3188
+#: understeer/ui/window.py:3196
 msgid "The wheelbase shows another tuning slot or tuning menu than the one chosen: the switch wasn't seen as chosen. Choose again if you still want it."
 msgstr "Die Wheelbase meldet einen anderen Tuning-Slot oder ein anderes Tuning-Menü als ausgewählt. Der gewünschte Wechsel konnte nicht bestätigt werden. Wähle erneut, wenn du den Wechsel weiterhin durchführen möchtest."
 
-#: understeer/ui/window.py:3198
+#: understeer/ui/window.py:3206
 msgid "The requested change was not observed in the driver values in time. Tuning value writes and further slot or tuning menu changes remain blocked until the required state checks pass. A timeout does not establish that the device state is safe."
 msgstr "Die angeforderte Änderung konnte nicht rechtzeitig in den Treiberwerten festgestellt werden. Das Schreiben von Tuning-Werten und weitere Wechsel des Tuning-Slots oder Tuning-Menüs bleiben gesperrt, bis die erforderlichen Zustandsprüfungen erfolgreich sind. Eine Zeitüberschreitung belegt nicht, dass der Gerätezustand sicher ist."
 
-#: understeer/ui/window.py:3204
+#: understeer/ui/window.py:3212
 msgid "The tuning slot or tuning menu could not be read reliably from the driver. Tuning value writes and further slot or tuning menu changes remain blocked until the required state checks pass."
 msgstr "Der Tuning-Slot oder das Tuning-Menü konnten nicht zuverlässig aus dem Treiber ausgelesen werden. Das Schreiben von Tuning-Werten und weitere Wechsel des Tuning-Slots oder Tuning-Menüs bleiben gesperrt, bis die erforderlichen Zustandsprüfungen erfolgreich sind."
 
-#: understeer/ui/window.py:3226
+#: understeer/ui/window.py:3234
 msgid "Enter up to three characters."
 msgstr "Gib bis zu drei Zeichen ein."
 
-#: understeer/ui/window.py:3228
+#: understeer/ui/window.py:3236
 msgid "“{character}” can't be shown on the display."
 msgstr "„{character}“ kann auf der Anzeige nicht dargestellt werden."
 
-#: understeer/ui/window.py:3231
+#: understeer/ui/window.py:3239
 msgid "A point or comma has to follow a character."
 msgstr "Ein Punkt oder Komma muss auf ein Zeichen folgen."
 
-#: understeer/ui/window.py:3232
+#: understeer/ui/window.py:3240
 msgid "Only three characters fit on the display."
 msgstr "Auf die Anzeige passen nur drei Zeichen."
 
-#: understeer/ui/window.py:3244
+#: understeer/ui/window.py:3252
 msgid "No display output: no wheelbase connected, or the driver offers none."
 msgstr "Keine Anzeige verfügbar: keine Wheelbase angeschlossen, oder der Treiber bietet keine an."
 
-#: understeer/ui/window.py:3247
+#: understeer/ui/window.py:3255
 msgid "No permission to write to the display. The udev rule of hid-fanatecff allows it for the members of its group, usually “games”."
 msgstr "Keine Berechtigung, auf die Anzeige zu schreiben. Die udev-Regel von hid-fanatecff erlaubt das den Mitgliedern einer bestimmten Gruppe, meist „games“."
 
-#: understeer/ui/window.py:3253
+#: understeer/ui/window.py:3261
 msgid "Digits, letters except K, M, V, W and X, - _ [ ] and a space for a dark position. A point or comma after a character lights its point."
 msgstr "Ziffern, Buchstaben außer K, M, V, W und X, - _ [ ] und ein Leerzeichen für eine dunkle Stelle. Ein Punkt oder Komma nach einem Zeichen schaltet dessen Punkt ein."
 
-#: understeer/ui/window.py:3275
+#: understeer/ui/window.py:3283
 msgid "Sent to the display: {text}"
 msgstr "An die Anzeige gesendet: {text}"
 
-#: understeer/ui/window.py:3283
+#: understeer/ui/window.py:3291
 msgid "Display cleared"
 msgstr "Anzeige geleert"
 
-#: understeer/ui/window.py:3322
+#: understeer/ui/window.py:3330
 msgid "The display is not available any more. Is the wheelbase still connected?"
 msgstr "Die Anzeige ist nicht mehr verfügbar. Ist die Wheelbase noch angeschlossen?"
 
-#: understeer/ui/window.py:3324
+#: understeer/ui/window.py:3332
 msgid "No permission to write to the display"
 msgstr "Keine Berechtigung, auf die Anzeige zu schreiben"
 
-#: understeer/ui/window.py:3325
+#: understeer/ui/window.py:3333
 msgid "Could not write to the display"
 msgstr "Die Anzeige konnte nicht beschrieben werden."
 
-#: understeer/ui/window.py:3373
+#: understeer/ui/window.py:3381
 msgid "Could not send rumble"
 msgstr "Vibration konnte nicht gesendet werden"

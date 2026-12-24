@@ -4,7 +4,7 @@ import pytest
 
 from understeer import i18n, settings
 from understeer.settings import (ADVANCED_GROUPS, SETTINGS, SETTINGS_BY_ID, SIM_DEFAULTS,
-                                 TABS, changes, format_value)
+                                 TABS, changes, compare, format_value)
 
 
 def test_ids_are_unique():
@@ -223,3 +223,15 @@ def test_plausible_unknown_setting(attr_id):
 def test_plausible_steering_angle_without_a_range(angles):
     """Without a largest angle nothing is taken for the steering angle."""
     assert not settings.plausible("SEN", 900, *angles)
+
+
+def test_compare_two_sets_of_values():
+    first = {"SHO": 40, "FF": 70, "SEN": 900}
+    second = {"FF": 85, "SEN": 900, "DPR": 0}
+    differ, same = compare(first, second)
+    assert differ == [c for a in (s["id"] for s in SETTINGS) for c in
+                      [("FF", 70, 85), ("SHO", 40, None), ("DPR", None, 0)]
+                      if c[0] == a]
+    assert same == 1
+    assert compare(first, dict(first)) == ([], 3)
+    assert compare({}, {}) == ([], 0)
