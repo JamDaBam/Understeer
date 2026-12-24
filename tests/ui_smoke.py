@@ -4945,10 +4945,15 @@ def steps(win):
             win._set_active_preset(gt3, config.read_preset(gt3)[1])
     yield "folders", folders
 
-    # The Presets page with more presets than fit: its head stays
+    # The Presets page with more presets than fit: its head stays, the
+    # search
     many = {f"Find {letter}": config.preset_path(f"Find {letter}")
             for letter in "ABCDEFGHIJKLMNOPQRSTUVWX"}
     many_view = []
+
+    def preset_names(widget):
+        return [w.get_label() for w in walk(widget) if isinstance(w, Gtk.Label)
+                and "preset-name" in w.get_css_classes()]
 
     def many_presets():
         many_view.append(win.views.get_visible_child_name())
@@ -4960,11 +4965,11 @@ def steps(win):
     yield "many presets", many_presets
 
     def head_stays():
-        page = win.preset_page
+        page, entry = win.preset_page, win.preset_search_entry
         place = page.get_vadjustment()
-        fixed = (win.preset_selection.button,)
-        check(fixed[0].get_mapped() and not any(w.is_ancestor(page) for w in fixed),
-              "buttons outside of what scrolls")
+        fixed = (entry, win.preset_selection.button)
+        check(entry.get_mapped() and not any(w.is_ancestor(page) for w in fixed),
+              "search and buttons outside of what scrolls")
         check(win.presets_box.is_ancestor(page), "the presets scroll")
         check(place.get_upper() > place.get_page_size() + 200,
               f"longer than the page: {place.get_upper()} {place.get_page_size()}")
@@ -4974,9 +4979,55 @@ def steps(win):
             page, Graphene.Point())[1].y < 0), "scrolled")
         check([w.compute_bounds(win)[1].get_y() for w in fixed] == before,
               "the head stays in place")
+        entry.set_text("finders b")
     yield "head of the presets stays", head_stays
 
+    def searched():
+        entry, sel = win.preset_search_entry, win.preset_selection
+        check(settle(lambda: preset_names(win.presets_box) == ["Find B"]),
+              f"found by name and folder: {preset_names(win.presets_box)}")
+        check(list(win.folder_flows) == ["Finders"] and win.presets_flow is None,
+              f"only folders with a match: {list(win.folder_flows)}")
+        check(win.preset_page.get_vadjustment().get_value() == 0,
+              "matches shown from the top")
+        labels = [w.get_label() for w in walk(win.presets_box)
+                  if isinstance(w, Gtk.Label)]
+        check("Presets: 1/12" in labels, f"shown and all counted: {labels}")
+        # Only what is shown can be chosen and deleted
+        sel.start()
+        sel.all_button.emit("clicked")
+        check(sel.keys == {str(many["Find B"])}, f"chosen: {sel.keys}")
+        entry.set_text("find c")
+        check(settle(lambda: preset_names(win.presets_box) == ["Find C"])
+              and not sel.keys and not sel.delete_button.get_sensitive(),
+              f"no longer shown, no longer chosen: {sel.keys}")
+        sel.stop()
+        # The folder is deleted with all it holds, so that is asked about
+        delete = next(w for w in walk(win.presets_box) if isinstance(w, Gtk.Button)
+                      and w.get_tooltip_text() == "Delete Folder")
+        delete.emit("clicked")
+        d = win.get_visible_dialog()
+        check(isinstance(d, Adw.AlertDialog) and "Presets in it: 12." in d.get_body(),
+              f"all presets of the folder: {d and d.get_body()}")
+        answer("cancel")
+        check(all(p.exists() for p in many.values()), "nothing deleted")
+        entry.set_text("no such preset")
+        check(settle(lambda: not preset_names(win.presets_box))
+              and any(isinstance(w, Gtk.Label) and w.get_label() == "No presets found"
+                      for w in walk(win.presets_box)), "nothing found is told")
+        check(entry.get_visible(), "the search stays")
+        # Esc empties the search, once more ends choosing
+        sel.start()
+        entry.emit("stop-search")
+        check(entry.get_text() == "" and sel.active, "Esc empties the search first")
+        check(settle(lambda: len(preset_names(win.presets_box)) > len(many)),
+              "all presets again")
+        entry.emit("stop-search")
+        check(not sel.active, "Esc in the empty search ends choosing")
+    yield "presets searched", searched
+
     def many_presets_gone():
+        win.preset_search_entry.set_text("")
         for path in many.values():
             path.unlink(missing_ok=True)
         config.set_setting("preset_folders", None)
