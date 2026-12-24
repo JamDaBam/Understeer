@@ -344,7 +344,10 @@ class GamesPage:
 
         button = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu,
                                 halign=Gtk.Align.END, valign=Gtk.Align.START)
-        button.add_css_class("osd")
+        # Only the button on the picture is dark: with the class on the
+        # MenuButton its menu got it too, see-through and without the
+        # colours of the theme
+        button.get_first_child().add_css_class("osd")
         button.add_css_class("circular")
         button.set_margin_top(6)
         button.set_margin_end(6)

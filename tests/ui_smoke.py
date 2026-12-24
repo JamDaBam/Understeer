@@ -18188,6 +18188,19 @@ def steps(win):
               "active preset kept over relocalize"),
         win._select_page("tuning"))
 
+    def game_menu_readable():
+        """RT-08: the button on a picture is dark, its menu has the colours
+        of the theme: below a widget with "osd" it was see-through."""
+        button = win.games_page._game_menu(
+            {"game": "dummy:menu", "name": "Menu", "preset": None, "auto": False})
+        above, found = button.get_popover(), []
+        while above is not None:
+            found += [c for c in above.get_css_classes() if c == "osd"]
+            above = above.get_parent()
+        check(not found and button.get_first_child().has_css_class("osd"),
+              f"game menu in the colours of the theme: {found}")
+    yield "game menu readable", game_menu_readable
+
     def share_german():
         menu = win._share_menu(share["path"])
         section = menu.get_item_link(menu.get_n_items() - 1, "section")
