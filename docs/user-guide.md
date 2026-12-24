@@ -97,6 +97,24 @@ If the active preset has unsaved changes, Understeer asks whether to save them b
 
 ![Values of a preset before applying it, with the settings that differ from the current ones marked](preset-values.png)
 
+### Notes
+
+A note keeps with a preset what its name can't tell, e.g. the car, the track or what you changed.
+
+- **Add or change it:** Choose *Add Note…* or *Edit Note…* in the ⋮ menu of the preset. A note can have up to 500 characters. Save it empty to remove it.
+- **See it:** The tile shows the first two lines, and all of it when you point at them. *Show Values* shows the whole note too.
+- **It stays with the preset** when you rename it, move it to a folder, save other settings into it or replace it with an import.
+
+> **Notes are for you.** They are left out when you share a preset, also with the community. An export of everything under *Preferences → Data* contains them.
+
+### Comparing two presets
+
+*Compare With…* in the ⋮ menu shows a preset next to another saved one. Choose the other one at the top. It starts with the active preset, or else with one from the same folder if there is one.
+
+Only the settings that differ are listed. *not set* means that the preset doesn't hold this setting. Nothing is written to the wheelbase.
+
+![Two saved presets next to each other, with only the settings that differ](preset-compare.png)
+
 ### Presets and slots
 
 A preset belongs to the slot you applied it in. When you switch slots, here or on the wheelbase, the preset last applied in the new slot becomes active again, or none. This way you are never offered to save the values of another slot into it.
@@ -110,7 +128,7 @@ A preset belongs to the slot you applied it in. When you switch slots, here or o
 
 ### Finding and sorting
 
-- **Search:** Type into the search on the *Presets* page to see only presets whose name or folder matches.
+- **Search:** Type into the search on the *Presets* page to see only presets whose name, folder or note matches.
 - **Folders:** Useful for several presets of one game, e.g. drifting, crawling and rally in BeamNG.drive. Click *New Folder…* and drag presets onto the folder, or drop a preset on *New Folder…* to start one with it.
 
 The *Presets* menu and the tray menu show each folder as a submenu.
@@ -136,7 +154,7 @@ A game comes back with its preset and picture. If you deleted the preset of a ga
 
 **To add presets from others,** use *Paste Text…* or *Import File…* on the *Presets* page. You can paste anything you copied, even a whole forum thread: Understeer finds every preset in it, shows the values and lets you pick which ones to add.
 
-If you already have a preset with the same name, you see what differs and choose to replace it or keep both. Only known settings within their ranges are taken, so pasted text can't do anything else.
+If you already have a preset with the same name, you see what differs and choose to replace it or keep both. Only known settings within their ranges are taken, so pasted text can't do anything else. A replaced preset keeps your note.
 
 ## Community Library
 

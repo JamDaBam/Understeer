@@ -230,3 +230,13 @@ def changes(before, after):
     return sorted(((a, before.get(a), v) for a, v in after.items()
                    if before.get(a) != v),
                   key=lambda c: order.get(c[0], len(order)))
+
+
+def compare(first, second):
+    """Two sets of values next to each other: ([(attr id, value in first,
+    value in second)] for the settings that differ, in the order of
+    SETTINGS, None where one doesn't hold it; how many are the same)."""
+    ids = [s["id"] for s in SETTINGS if s["id"] in first or s["id"] in second]
+    differ = [(a, first.get(a), second.get(a)) for a in ids
+              if first.get(a) != second.get(a)]
+    return differ, len(ids) - len(differ)

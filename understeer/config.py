@@ -1413,6 +1413,7 @@ def game_preset_path(game):
 # Presets
 # ---------------------------------------------------------------------------
 MAX_FOLDER = 80             # longer folder names are cut
+MAX_NOTE = 500              # longer notes are cut
 KEEP = object()            # write_preset(): the folder stays
 
 
@@ -1422,6 +1423,16 @@ def clean_folder(folder):
     if not isinstance(folder, str):
         return None
     return one_line(folder, MAX_FOLDER) or None
+
+
+def clean_note(note):
+    """The note of a preset as stored: lines of printable characters, or
+    None for no note."""
+    if not isinstance(note, str):
+        return None
+    lines = ("".join(c for c in line.replace("\t", " ") if c.isprintable()).rstrip()
+             for line in note.splitlines())
+    return "\n".join(lines).strip()[:MAX_NOTE].rstrip() or None
 
 
 def _scan():
@@ -1551,6 +1562,19 @@ def preset_folder(path):
     return clean_folder(_listed(path).get("folder"))
 
 
+def preset_note(path):
+    """The user's note on the preset at path, or None."""
+    return clean_note(_listed(path).get("note"))
+
+
+def preset_notes():
+    """{path: note} of all presets with a note."""
+    if not CONFIG_DIR.exists():
+        return {}
+    notes = {path: preset_note(path) for path in CONFIG_DIR.glob("*.json")}
+    return {path: note for path, note in notes.items() if note is not None}
+
+
 def preset_path(name):
     """File for a new preset called name."""
     return CONFIG_DIR / (re.sub(r"[/\\]", "_", name) + ".json")
@@ -1601,7 +1625,8 @@ def check_preset(raw, what="the preset file"):
 def write_preset(path, name, values, folder=KEEP):
     """Write a preset file; raises OSError. folder: the folder to put it
     in, None for none; left out, a preset written again stays in its
-    folder. Returns whether the folders kept hold its folder (False: the
+    folder. The note of a preset written again stays, it is the user's own.
+    Returns whether the folders kept hold its folder (False: the
     preset was written, but a new folder couldn't be kept as app.json
     can't be used or written; it shows while a preset is in it)."""
     folder_kept = True
@@ -1615,6 +1640,9 @@ def write_preset(path, name, values, folder=KEEP):
     if folder:
         data["folder"] = folder
     data["values"] = values
+    note = preset_note(path)
+    if note:
+        data["note"] = note
     write_file(path, json.dumps(data, indent=2))
     return folder_kept
 
@@ -1821,6 +1849,25 @@ def _check_preset_folder_target(target):
     if not os.access(target.path.parent, os.W_OK | os.X_OK):
         raise PermissionError(errno.EACCES, "folder is not writable",
                               str(target.path.parent))
+
+
+def set_preset_note(path, note):
+    """Give the preset at path a note (None or empty: take it away),
+    keeping all else its file holds. Raises OSError, or ValueError for a
+    file that can't be read as a preset, if the note wasn't written
+    (WriteUnfinished: if what followed writing it failed)."""
+    target = import_target(path)
+    if target.seen is None:
+        raise FileNotFoundError(errno.ENOENT, "preset is missing", str(path))
+    data = parse_preset(read_import_target(target, target.seen[2]), target.path.name)
+    note = clean_note(note)
+    if note is None:
+        data.pop("note", None)
+    else:
+        data["note"] = note
+    text = _preset_text(data, target.path.name)
+    _check_preset_folder_target(target)
+    write_import_file(target, text)
 
 
 def _plan_folder_list(change):

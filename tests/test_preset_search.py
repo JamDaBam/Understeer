@@ -52,3 +52,11 @@ def test_the_groups_stay_as_they_were():
     before = [(folder, list(presets)) for folder, presets in GROUPS]
     preset_search.matching(GROUPS, "drift")
     assert GROUPS == before
+
+
+def test_found_by_note():
+    notes = {"a.json": "Porsche,\nwet track"}
+    groups = [(None, [("Daily", "a.json"), ("Drift", "b.json")])]
+    assert preset_search.matching(groups, "WET", notes) == [(None, [("Daily", "a.json")], 2)]
+    assert preset_search.matching(groups, "daily porsche", notes) == [(None, [("Daily", "a.json")], 2)]
+    assert preset_search.matching(groups, "wet") == []

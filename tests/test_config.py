@@ -607,6 +607,60 @@ def test_saving_into_another_preset_keeps_its_own_settings_only(home):
     assert config.read_preset(gt3) == ("GT3", {"FF": 70, "SHO": 30, "ABC": 1})
 
 
+# -- notes on presets ----------------------------------------------------------
+def test_a_note_is_added_changed_and_taken_away(home):
+    path, _raw = _preset_file(data={**RALLY, "note": None})
+    config.set_preset_note(path, "  Brake at 65 %\nfor GT3  \n")
+    assert config.preset_note(path) == "Brake at 65 %\nfor GT3"
+    assert config.preset_notes() == {path: "Brake at 65 %\nfor GT3"}
+    # All else in the file stays, also what isn't known here
+    assert json.loads(path.read_text()) == {
+        **RALLY, "note": "Brake at 65 %\nfor GT3"}
+    config.set_preset_note(path, " \n ")
+    assert config.preset_note(path) is None and config.preset_notes() == {}
+    assert "note" not in json.loads(path.read_text())
+    assert _no_part_files()
+
+
+@pytest.mark.parametrize("stored, note", [
+    ("a\tb\r\nc\x07", "a b\nc"), ("\n\n", None), ("", None), (5, None),
+    ({"by": "a newer version"}, None), ("x" * 600, "x" * config.MAX_NOTE)])
+def test_an_odd_note_is_cleaned(home, stored, note):
+    path, _raw = _preset_file(data={**RALLY, "note": stored})
+    assert config.preset_note(path) == note
+
+
+def test_a_note_stays_with_its_preset(home, monkeypatch):
+    monkeypatch.setattr(config, "GAMES_FILE", config.CONFIG_DIR / "settings" / "games.json")
+    path = config.preset_path("Drift")
+    config.write_preset(path, "Drift", {"FF": 55})
+    config.set_preset_note(path, "wet")
+    config.update_preset(path, "Drift", {"FF": 60}, path.read_bytes())
+    config.set_preset_folder(path, "BeamNG")
+    config.write_preset(path, "Drift", {"FF": 65})      # e.g. replaced by an import
+    path = config.rename_preset(path, "Drift 2")
+    assert config.preset_note(path) == "wet"
+    assert config.read_preset(path) == ("Drift 2", {"FF": 65})
+    assert config.preset_folder(path) == "BeamNG"
+
+
+def test_a_note_that_cant_be_written_changes_nothing(home, monkeypatch):
+    with pytest.raises(OSError):
+        config.set_preset_note(config.preset_path("Gone"), "x")
+    assert not config.preset_path("Gone").exists()
+    path, raw = _preset_file()
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", _disk_full)
+        with pytest.raises(OSError):
+            config.set_preset_note(path, "x")
+    assert path.read_bytes() == raw
+    broken = config.preset_path("Broken")
+    broken.write_bytes(b'{"name": "X", "name": "Y", "values": {}}')
+    with pytest.raises(ValueError):
+        config.set_preset_note(broken, "x")
+    assert broken.read_bytes() == b'{"name": "X", "name": "Y", "values": {}}'
+
+
 def test_merged_preset_changes_nothing_given():
     old = json.loads(json.dumps(RALLY))
     values = {"FF": 1}

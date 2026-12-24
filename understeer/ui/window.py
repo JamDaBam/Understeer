@@ -60,6 +60,7 @@ from .dates import date_text
 from .names import label_factory, name_label, short
 from .trash_dialog import TrashMixin
 from .library_dialog import LibraryMixin
+from .preset_dialogs import PresetDialogsMixin
 from .share_dialog import ShareMixin
 
 LIVE_DELAY_MS = 120
@@ -191,7 +192,7 @@ class SwitchFollow:
 
 
 class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
-                  LibraryMixin, ShareMixin, UpdateCheckMixin,
+                  LibraryMixin, ShareMixin, PresetDialogsMixin, UpdateCheckMixin,
                   Adw.ApplicationWindow):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1040,6 +1041,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                 SIM_DEFAULTS, _("Sim Racing Defaults")))
         for name, cb in (
                 ("show-preset", self._show_preset),
+                ("compare-preset", self._compare_preset),
+                ("edit-preset-note", self._ask_preset_note),
                 ("delete-preset", lambda p: self._delete_presets([p])),
                 ("export-preset", self._export_preset),
                 ("copy-preset-text", lambda p: self._copy_preset(p, False)),

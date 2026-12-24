@@ -455,6 +455,8 @@ games.download_cover = _refused("games.download_cover", OSError)
 
 from understeer import app, background, backup, config, inputs, releases, sharing, trash, updates, log as session_log  # noqa: E402
 from understeer import i18n  # noqa: E402
+from understeer.names import short  # noqa: E402
+from understeer.settings import SETTINGS_BY_ID, format_value  # noqa: E402
 from understeer.ui import cover_search, files, look_prefs, theme  # noqa: E402
 from understeer.ui.edge_scroll import speed  # noqa: E402
 from understeer.ui.setting_tile import SettingTile  # noqa: E402
@@ -5100,6 +5102,116 @@ def steps(win):
             win._presets_changed()
             win._select_page(many_view[0])
     yield "presets scroll while dragged", edge_scrolled
+
+    noted = {n: config.preset_path(n) for n in ("Note A", "Note B", "Note C")}
+
+    long_b = "Note B, named longer than its column"
+
+    def preset_note():
+        a = noted["Note A"]
+        config.write_preset(a, "Note A", {"FF": 40, "SHO": 30, "SEN": 900}, "Notes")
+        config.write_preset(noted["Note B"], long_b, {"FF": 60, "SEN": 900, "DPR": 20},
+                            "Notes")
+        config.write_preset(noted["Note C"], "Note C", {"FF": 40, "SHO": 30, "SEN": 900})
+        active, device_files = win.active_preset, tuning_state()
+        win._presets_changed()
+
+        def edit(text):
+            win.activate_action("win.edit-preset-note",
+                                GLib.Variant.new_string(str(a)))
+            d = win.get_visible_dialog()
+            held = d.note_buffer.get_text(*d.note_buffer.get_bounds(), False)
+            d.note_buffer.set_text(text)
+            return d, held
+
+        def shown():
+            return [(w.get_label(), w.get_tooltip_text())
+                    for w in walk(win.presets_box) if isinstance(w, Gtk.Label)
+                    and "preset-note" in w.get_css_classes()]
+        text = "Porsche <b>&\nwet track"
+        d, held = edit("x" * (config.MAX_NOTE + 1))
+        check(held == "" and not d.save_button.get_sensitive(),
+              "too long a note can't be saved")
+        d.note_buffer.set_text(text)
+        check(d.save_button.get_sensitive(), "short enough again")
+        d.save_button.emit("clicked")
+        d.force_close()
+        check(config.preset_note(a) == text, f"kept: {config.preset_note(a)!r}")
+        check(shown() == [("Porsche <b>& wet track", text)], f"on its tile: {shown()}")
+        check(win._toast_text.get_label() == "Note on “Note A” saved",
+              f"told: {win._toast_text.get_label()!r}")
+        win._show_preset(a)
+        d = win.get_visible_dialog()
+        check(any(isinstance(w, Gtk.Label) and w.get_label() == text for w in walk(d)),
+              "with the values too")
+        d.force_close()
+        shared = win._shared(a)
+        check("Porsche" not in sharing.preset_json(*shared)
+              and "Porsche" not in sharing.preset_text(*shared), "never shared")
+        d, held = edit("not saved")
+        check(held == text, f"edited again: {held!r}")
+        d.force_close()
+        check(config.preset_note(a) == text, "closed: as it was")
+        check(win.active_preset == active and tuning_state() == device_files,
+              "nothing applied, nothing written to the wheelbase")
+    yield "preset note", preset_note
+
+    def presets_compared():
+        a, device_files = noted["Note A"], tuning_state()
+
+        def table(d):
+            rows = {}
+            for r in walk(d):
+                if isinstance(r, Adw.ActionRow) and not isinstance(r, Adw.ComboRow):
+                    texts = [w.get_label() for w in walk(r) if isinstance(w, Gtk.Label)
+                             and {"numeric", "accent"} & set(w.get_css_classes())]
+                    rows[r.get_title()] = texts
+            return rows
+
+        def columns(d):
+            """Where the names and values start, from the left."""
+            return {round(w.compute_bounds(d)[1].get_x()) for w in walk(d)
+                    if isinstance(w, Gtk.Label) and w.get_mapped()
+                    and w.get_width_chars() > 0
+                    and {"numeric", "accent"} & set(w.get_css_classes())}
+
+        def told(d):
+            return next(g.get_description() for g in walk(d)
+                        if isinstance(g, Adw.PreferencesGroup) and g.get_description())
+        try:
+            win.activate_action("win.compare-preset", GLib.Variant.new_string(str(a)))
+            d = win.get_visible_dialog()
+            names = [d.compare_row.get_model().get_string(i)
+                     for i in range(d.compare_row.get_model().get_n_items())]
+            check("Note C" in names and f"Notes – {long_b}" in names
+                  and "Notes – Note A" not in names, f"the other presets: {names}")
+            d.compare_row.set_selected(names.index(f"Notes – {long_b}"))
+            check(table(d) == {"Setting": ["Note A", short(long_b, 34)],
+                               "Force Feedback Strength": ["40 %", "60 %"],
+                               "Wheel Vibration": ["30 %", "not set"],
+                               SETTINGS_BY_ID["DPR"]["label"]: [
+                                   "not set", format_value(SETTINGS_BY_ID["DPR"], 20)]},
+                  f"only what differs: {table(d)}")
+            check(settle(lambda: long_b in [
+                w.get_label() for w in walk(d.compare_row)
+                if isinstance(w, Gtk.Label) and w.get_mapped()]),
+                  "the chosen one is shown")
+            check(settle(lambda: len(columns(d)) == 2 and 0 not in columns(d)),
+                  f"the names stand above their values: {columns(d)}")
+            check(told(d) == "Settings that differ: 3. The same in both: 1.",
+                  f"counted: {told(d)!r}")
+            d.compare_row.set_selected(names.index("Note C"))
+            check(table(d) == {} and told(d) == "Both presets have the same settings.",
+                  f"the same: {told(d)!r} {table(d)}")
+            d.force_close()
+            check(tuning_state() == device_files, "nothing written to the wheelbase")
+        finally:
+            close_dialogs(win)
+            for path in noted.values():
+                path.unlink(missing_ok=True)
+            config.set_setting("preset_folders", None)
+            win._presets_changed()
+    yield "presets compared", presets_compared
 
     def choose_and_trash():
         a, b = config.preset_path("Pick A"), config.preset_path("Pick B")
