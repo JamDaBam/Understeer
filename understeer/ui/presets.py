@@ -374,7 +374,15 @@ class PresetsMixin:
     applied or saved preset, self.active_values the values stored in it."""
 
     def _build_presets_page(self):
+        """The heading with its buttons stays in place, the presets scroll
+        below it."""
         page, column = layout.scroll_page()
+        column.set_margin_top(6)
+        page.add_css_class("undershoot-top")    # a line while scrolled down
+        self.preset_page = page
+        head = layout.margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                                      spacing=6), 12, ("top", "start", "end"))
+        head.set_margin_bottom(6)
         bring = Gtk.Box(spacing=6)
         for label, tip, action in (
                 (_("Import File…"), _("Add a preset shared as a file"),
@@ -392,9 +400,9 @@ class PresetsMixin:
             lambda keys: self._delete_presets([pathlib.Path(k) for k in keys]))
         bring.append(self._trash_button("preset"))
         bring.append(self.preset_selection.button)
-        layout.section(column, _("Saved Presets"),
-                      _("Saves all current settings under a name in "
-                        "~/.config/Understeer/."), bring)
+        layout.section(head, _("Saved Presets"), suffix=bring)
+        layout.section_text(column, _("Saves all current settings under a name in "
+                                      "~/.config/Understeer/."))
         # The presets without a folder, then a heading and tiles per folder;
         # all of them and the tiles above in the same columns
         self.preset_columns = layout.columns()
@@ -402,7 +410,10 @@ class PresetsMixin:
                                    spacing=12)
         column.append(self.presets_box)
         self._rebuild_presets_list()
-        return self.preset_selection.page(page)
+        view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        view.append(layout.content_clamp(head))
+        view.append(page)
+        return self.preset_selection.page(view)
 
     def _rebuild_presets_list(self):
         self._active_preset_note = None

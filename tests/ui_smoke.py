@@ -467,7 +467,7 @@ window_module.old_udev_rule = lambda path=str(OLD_RULE): _real_old_udev_rule(pat
 from understeer.ui.report_dialog import ReportDialog  # noqa: E402
 from understeer import report as report_module  # noqa: E402
 from understeer.ui import tasks as _tasks  # noqa: E402
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib, Graphene, Gtk  # noqa: E402
 
 
 def x11_window_with_title(x11, connection, root, title):
@@ -4944,6 +4944,45 @@ def steps(win):
             config.set_setting("preset_folders", None)
             win._set_active_preset(gt3, config.read_preset(gt3)[1])
     yield "folders", folders
+
+    # The Presets page with more presets than fit: its head stays
+    many = {f"Find {letter}": config.preset_path(f"Find {letter}")
+            for letter in "ABCDEFGHIJKLMNOPQRSTUVWX"}
+    many_view = []
+
+    def many_presets():
+        many_view.append(win.views.get_visible_child_name())
+        for i, (name, path) in enumerate(many.items()):
+            config.write_preset(path, name, {"FF": 50},
+                                "Finders" if i < 12 else "Others")
+        win._select_page("presets")
+        win._presets_changed()
+    yield "many presets", many_presets
+
+    def head_stays():
+        page = win.preset_page
+        place = page.get_vadjustment()
+        fixed = (win.preset_selection.button,)
+        check(fixed[0].get_mapped() and not any(w.is_ancestor(page) for w in fixed),
+              "buttons outside of what scrolls")
+        check(win.presets_box.is_ancestor(page), "the presets scroll")
+        check(place.get_upper() > place.get_page_size() + 200,
+              f"longer than the page: {place.get_upper()} {place.get_page_size()}")
+        before = [w.compute_bounds(win)[1].get_y() for w in fixed]
+        place.set_value(150)
+        check(settle(lambda: win.presets_box.compute_point(
+            page, Graphene.Point())[1].y < 0), "scrolled")
+        check([w.compute_bounds(win)[1].get_y() for w in fixed] == before,
+              "the head stays in place")
+    yield "head of the presets stays", head_stays
+
+    def many_presets_gone():
+        for path in many.values():
+            path.unlink(missing_ok=True)
+        config.set_setting("preset_folders", None)
+        win._presets_changed()
+        win._select_page(many_view[0])
+    yield "many presets gone", many_presets_gone
 
     def choose_and_trash():
         a, b = config.preset_path("Pick A"), config.preset_path("Pick B")
