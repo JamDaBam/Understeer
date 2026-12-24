@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import traceback
+import unittest.mock
 import zipfile
 import zlib
 
@@ -16233,6 +16234,202 @@ def steps(win):
         check(win.active_preset == bg_preset and win.preset_state == "offline"
               and win.device_values["FF"] == 64, "as the next steps expect")
     yield "apply once connected", apply_once_connected
+
+    def applied_from_notification():
+        """In the background, a wheelbase connected offers the preset not
+        written yet on the desktop too: applied only by the button of the
+        notification shown now, only while what it offers still holds."""
+        offered = config.preset_path("Offer Test")
+        config.write_preset(offered, "Offer Test", {"FF": 35})
+        path, games_before = win.device_path, win.games_page.games
+        real_running, ended = games.running_games, games.GONE_SECONDS
+        real_launches = games.steam_launches
+        shown, stub = {}, win._desktop_notify       # as the desktop shows them
+        running = {"test-game"}
+        application.withdraw_notification = lambda key: shown.pop(key, None)
+
+        def notify(*note):
+            shown[note[0]] = note
+            notes.append(note)
+
+        def off():
+            win.device_path = None
+            notes.clear()
+
+        def on():
+            """Switched on: only read, whatever is offered."""
+            (dev / "FF").write_text("20\n")
+            mark = drv.mark()
+            win._plug_tick = -1
+            win._check_plugged()
+            check(win.device_path == path and since(mark) == [],
+                  f"connected, only read: {since(mark)}")
+            return shown.get("apply-preset")
+
+        def chosen(game=None):
+            off()
+            win._apply_preset(offered, game=game, bound=win._capture_values())
+            check(win.preset_state == "offline", f"no wheelbase: {win.preset_state}")
+            return on()
+
+        def click(note, how, applies=False):
+            """The button of note; as the desktop does, by its action."""
+            _label, action, target = note[3]
+            mark = drv.mark()
+            application.activate_action(action.removeprefix("app."), target)
+            if applies:
+                complete_preset_readback()
+                check((dev / "FF").read_text().strip() == "35"
+                      and win.preset_state == "applied", f"applied {how}")
+            else:
+                check(since(mark) == [] and win.preset_state != "applied",
+                      f"nothing applied {how}: {since(mark)}")
+            check("apply-preset" not in shown, f"notification gone {how}")
+
+        def look():
+            """The games looked at, one that ended counting at once."""
+            win._game_watch.gone_seconds = 0
+            win._check_games()
+        win._desktop_notify = notify
+        games.running_games = lambda: running
+        try:
+            note = chosen()
+            check(note is not None and note[:3] == (
+                "apply-preset", "Understeer",
+                "Wheelbase connected. Preset “Offer Test” has not been written yet.")
+                and note[3][:2] == ("Apply Now", "app.apply-offered"), f"offered: {note}")
+            old = note
+            click(note, "from the notification", applies=True)
+            check(not win.get_visible(), "the window stays closed")
+            check(notes[-1][0] == "tray-preset" and "matches" in notes[-1][2],
+                  f"told what became of it: {notes[-1]}")
+            wb_report(FF=20)
+            note = chosen()
+            application.activate_action("apply-offered", old[3][2])
+            check(win.preset_state == "offline" and "apply-preset" in shown,
+                  "an old notification applies nothing, the new one stays")
+            # Gone with the wheelbase, offered anew once it is back
+            win.device_path = None
+            win._device_changed()
+            click(note, "with no wheelbase")
+            check(on() is not None, "offered again")
+            # Another preset chosen meanwhile
+            note = shown["apply-preset"]
+            win.apply_from_tray(bg_preset, win.bind_from_tray())
+            complete_preset_readback()
+            mark = drv.mark()
+            application.activate_action("apply-offered", note[3][2])
+            check("apply-preset" not in shown and since(mark) == []
+                  and win.active_preset == bg_preset, "not over another preset")
+            # Nothing may be written: not offered
+            win._tuning_edits_blocked = lambda: True
+            try:
+                off()
+                win._set_active_preset(offered, {"FF": 35}, "offline")
+                check(on() is None, "blocked, not offered")
+            finally:
+                del win._tuning_edits_blocked
+            # For a game: while it runs, and with its notifications on
+            win.games_page.games = [dict(game="test-game", name="BeamNG",
+                                         auto=False, preset=None)]
+            look()
+            note = chosen("BeamNG")
+            check(note is not None, "offered while the game runs")
+            running.clear()
+            look()                          # seen gone, then ended
+            look()
+            click(note, "once the game has ended")
+            check(chosen("BeamNG") is None, "not offered for a game that ended")
+            running.add("test-game")
+            look()
+            config.set_setting("game_notifications", False)
+            check(chosen("BeamNG") is None, "not offered, notifications of games off")
+            check(chosen() is not None, "one chosen in the tray still is")
+            config.set_setting("game_notifications", None)
+            # Steam starts a game anew, gone too short to be seen gone:
+            # its preset is offered, not the one chosen before
+            running.add("steam:1")
+            win._game_watch.gone_seconds = ended
+            win.games_page.games = [dict(game="steam:1", name="BeamNG",
+                                         auto=False, preset=bg_preset.name)]
+            launch = {("10", 500)}
+            games.steam_launches = lambda: {"steam:1": launch}
+            win._check_games()
+            win.games_page.games[0]["auto"] = True
+            chosen()
+            off()
+            win._check_games()
+            check(win.active_preset == offered, "still the same start")
+            launch = {("20", 900)}
+            win._check_games()
+            note = on()
+            check(win.active_preset == bg_preset and note is not None
+                  and "“Background Test”" in note[2], f"the game's preset offered: {note}")
+            # ... and the preset set for it is gone: told, also on the desktop
+            off()
+            win.games_page.games[0]["preset"] = "Gone Preset.json"
+            launch = {("30", 990)}
+            win._check_games()
+            gone = "The preset “Gone Preset” set for it no longer exists."
+            check(notes == [("game-preset", "BeamNG started", gone)]
+                  and toast() == f"BeamNG started: {gone}",
+                  f"told that it is gone: {notes} {toast()!r}")
+            running.discard("steam:1")
+            win._game_watch.running.discard("steam:1")
+            win.games_page.games = []
+            chosen()
+            # The window opened: offered there instead
+            note = shown["apply-preset"]
+            application.activate_action("open-window")      # a click on it
+            check(win.get_visible(), "the click opens the window")
+            check("apply-preset" not in shown and toast() == note[2]
+                  and win._toast.get_button_label() == "Apply Now",
+                  f"offered in the window: {toast()!r}")
+            click(note, "with the window open")
+            check(chosen() is None, "the window open: no notification")
+            win.go_to_background(announce=False)
+            # Built as the desktop gets it
+            sent = []
+            application.send_notification = lambda *a: sent.append(a)
+            type(win)._desktop_notify(win, *note)
+            check(sent[0][0] == "apply-preset"
+                  and isinstance(sent[0][1], Gio.Notification), f"sent: {sent}")
+            # What it holds can't be read from it: made once more by a
+            # stand-in that records what is set
+            real_new, made = Gio.Notification.new, unittest.mock.Mock()
+            Gio.Notification.new = lambda _title: made
+            try:
+                type(win)._desktop_notify(win, *note)
+            finally:
+                Gio.Notification.new = real_new
+            made.set_default_action.assert_called_once_with("app.open-window")
+            made.add_button_with_target.assert_called_once_with(*note[3])
+            check(application.has_action("open-window")
+                  and application.has_action("apply-offered"), "both actions there")
+        finally:
+            application.__dict__.pop("send_notification", None)
+            application.__dict__.pop("withdraw_notification", None)
+            config.set_setting("game_notifications", None)
+            games.running_games = real_running
+            games.steam_launches = real_launches
+            win._game_watch.gone_seconds = ended
+            win._game_watch.running.discard("steam:1")
+            win._game_watch.running.discard("test-game")
+            win.games_page.games = games_before
+            win._desktop_notify = stub
+            # As the step before left it
+            win.device_path = None
+            win._apply_preset(bg_preset, game="BeamNG", bound=win._capture_values())
+            win.device_path = path
+            wb_report(FF=64)
+            win._load_from_device()
+            offered.unlink()
+            win._presets_changed()
+            notes.clear()
+        check(win.active_preset == bg_preset and win.preset_state == "offline"
+              and win.device_values["FF"] == 64 and not win.get_visible(),
+              "as the next steps expect")
+    yield "applied from a notification", applied_from_notification
 
     def confirmed_after_reconnecting():
         """An applied preset, the wheelbase switched off and on: confirmed

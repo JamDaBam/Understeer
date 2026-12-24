@@ -2198,11 +2198,13 @@ def test_nothing_is_written_again_or_by_itself():
                  "_check_tuning_mode", "_follow_switch", "_check_preset",
                  "_switch_ended", "_load_from_device", "_observe_state",
                  "_check_wheel", "_check_capabilities", "_refresh_device_state",
-                 "_device_changed"}
+                 "_device_changed", "_offer_apply", "_check_apply_offer",
+                 "_game_preset_missing"}
     acting = {"write_tuning", "write_values", "_write_values", "_write_pending",
               "_flush_pending", "flush_live", "_flush_live", "_flush_before_switch",
               "_apply_values", "_apply_preset", "_apply_preset_values",
-              "_ask_apply_preset", "apply_from_tray", "_on_slot_selected",
+              "_ask_apply_preset", "apply_from_tray", "apply_offered",
+              "_apply_not_written", "_on_slot_selected",
               "_show_preset_name", "check_slot_recovery",
               "_preset_blocked", "_on_mode_chosen", "set_selected", "set_active"}
     seen = set()
@@ -2220,7 +2222,8 @@ def test_nothing_is_written_again_or_by_itself():
                 assert name not in acting, (fn.name, ast.unparse(call))
     assert {"_check_device", "_check_plugged", "_detect_device", "_check_tuning_mode",
             "_follow_switch", "_check_preset", "_load_from_device",
-            "_observe_state"} <= seen
+            "_observe_state", "_offer_apply", "_check_apply_offer",
+            "_game_preset_missing"} <= seen
 
 
 # -- tuning interface: rim_id, paths that can't be told, strict mode --------
