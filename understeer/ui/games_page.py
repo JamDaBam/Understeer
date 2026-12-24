@@ -973,7 +973,8 @@ class GamesPage:
                      if games.steam_id(appid) not in added]
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_size_request(420, -1)
+        if not self.window._narrow:
+            box.set_size_request(420, -1)
         search = Gtk.SearchEntry(placeholder_text=_("Search games"))
         listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         listbox.add_css_class("boxed-list")
@@ -1149,7 +1150,8 @@ class GamesPage:
         listbox.connect("row-activated", lambda lb, row: use(row.program))
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_size_request(420, -1)
+        if not self.window._narrow:
+            box.set_size_request(420, -1)
         for w in (fields, suggestions, hint, search_box, scroll):
             box.append(w)
         dialog = Adw.AlertDialog(

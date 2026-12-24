@@ -381,10 +381,9 @@ class PresetsMixin:
         column.set_margin_top(6)
         page.add_css_class("undershoot-top")    # a line while scrolled down
         self.preset_scroll = EdgeScroll(page, self._mark_drop_target)
-        head = layout.margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
-                                      spacing=6), 12, ("top", "start", "end"))
-        head.set_margin_bottom(6)
-        bring = Gtk.Box(spacing=6)
+        head = self.preset_head = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_bottom=6)
+        bring = layout.flow_row()
         for label, tip, action in (
                 (_("Import File…"), _("Add a preset shared as a file"),
                  "win.import-preset"),
@@ -422,10 +421,28 @@ class PresetsMixin:
                                    spacing=12)
         column.append(self.presets_box)
         self._rebuild_presets_list()
+        self.preset_head_places = (layout.content_clamp(), column)
+        self._place_preset_head(False)
         view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        view.append(layout.content_clamp(head))
+        view.append(self.preset_head_places[0])
         view.append(page)
         return self.preset_selection.page(view)
+
+    def _place_preset_head(self, low):
+        """The heading with its buttons and the search above the presets;
+        in a low window it scrolls with them, else it takes half of it."""
+        fixed, column = self.preset_head_places
+        head = self.preset_head
+        if head.get_parent() == (column if low else fixed):
+            return
+        layout.margins(head, 0 if low else 12, ("top", "start", "end"))
+        if low:
+            fixed.set_child(None)
+            column.prepend(head)
+        else:
+            if head.get_parent() == column:
+                column.remove(head)
+            fixed.set_child(head)
 
     def _search_presets(self, entry):
         if entry is self.preset_search_entry:   # not one replaced since
@@ -2068,10 +2085,11 @@ class PresetsMixin:
             values = Gtk.Box(spacing=8)
             # Columns of the same width line up from row to row; long values
             # (paddle mode) wrap within theirs.
+            chars = 10 if self._narrow else 17
             before = row.format(old) if old is not None else "—"
             for text, xalign in ((before, 1), (row.format(new), 0)):
                 values.append(Gtk.Label(label=text, xalign=xalign, wrap=True,
-                                        width_chars=17, max_width_chars=17,
+                                        width_chars=chars, max_width_chars=chars,
                                         css_classes=["numeric"]))
             values.insert_child_after(Gtk.Label(label="→", css_classes=["dim-label"]),
                                       values.get_first_child())
@@ -2081,7 +2099,8 @@ class PresetsMixin:
         scroll = Gtk.ScrolledWindow(child=listbox, propagate_natural_height=True,
                                     max_content_height=420,
                                     hscrollbar_policy=Gtk.PolicyType.NEVER)
-        scroll.set_size_request(560, -1)
+        if not self._narrow:
+            scroll.set_size_request(560, -1)
         return scroll
 
     def _ask_preset_name(self):

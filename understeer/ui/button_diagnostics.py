@@ -82,7 +82,7 @@ class ButtonDiagnostics:
         self.problem = Gtk.Label(xalign=0, wrap=True)
         self.problem.add_css_class("warning")
         outer.append(self.problem)
-        self.summary = Gtk.Label(xalign=0, css_classes=["heading"])
+        self.summary = Gtk.Label(xalign=0, wrap=True, css_classes=["heading"])
         outer.append(self.summary)
         self.last = Gtk.Label(xalign=0, wrap=True, css_classes=["numeric"])
         outer.append(self.last)
