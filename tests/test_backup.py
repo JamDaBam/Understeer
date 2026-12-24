@@ -80,6 +80,17 @@ def test_round_trip(home, monkeypatch, tmp_path):
     assert config.load_slot_names("0EB7:0020") == {1: "A"}
 
 
+def test_earlier_versions_of_a_preset_move_along(home, monkeypatch, tmp_path):
+    path = config.preset_path("Drift")
+    config.write_preset(path, "Drift", {"FF": 55})
+    config.update_preset(path, "Drift", {"FF": 60}, path.read_bytes())
+    backup.export(tmp_path / "out.zip")
+    move_to(monkeypatch, tmp_path, "b")
+    imported(backup.read(tmp_path / "out.zip"))
+    _raw, data = config.read_preset_file(config.preset_path("Drift"))
+    assert [v.values for v in config.preset_versions(data)] == [{"FF": 55}]
+
+
 @pytest.mark.parametrize("fail_write", [False, True])
 def test_export_finalization_failure_preserves_existing_archive(
         home, monkeypatch, caplog, fail_write):

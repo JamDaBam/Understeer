@@ -5030,6 +5030,10 @@ def steps(win):
     yield "presets searched", searched
 
     def edge_scrolled():
+        # The bar for choosing, ended by the step before, slides away below
+        # the page, which gets higher meanwhile
+        check(settle(lambda: win.preset_selection.bar.get_height() == 0),
+              "the bar for choosing is gone")
         scroll = win.preset_scroll
         page, place = scroll.page, scroll.page.get_vadjustment()
         height = page.get_height()
@@ -5212,6 +5216,137 @@ def steps(win):
             config.set_setting("preset_folders", None)
             win._presets_changed()
     yield "presets compared", presets_compared
+
+    def earlier_versions():
+        path, other_path = config.preset_path("Kept"), config.preset_path("Other")
+        before = win.active_preset, dict(win.active_values)
+        own = {a: win.rows[a].get() for a in ("FF", "SHO")}
+        first = {"FF": 45 if own["FF"] == 40 else 40, "SHO": 30 if own["SHO"] != 30 else 20}
+
+        def offered():
+            menu = win._preset_menu(path, False).get_menu_model()
+            return "Previous Versions…" in [
+                menu.get_item_attribute_value(i, "label").unpack()
+                for i in range(menu.get_n_items())
+                if menu.get_item_attribute_value(i, "label")]
+
+        def dialog():
+            win.activate_action("win.preset-versions",
+                                GLib.Variant.new_string(str(path)))
+            return win.get_visible_dialog()
+
+        def row(d, title):
+            return next(([w.get_label() for w in walk(r) if isinstance(w, Gtk.Label)
+                          and {"numeric", "accent"} & set(w.get_css_classes())]
+                         for r in walk(d) if isinstance(r, Adw.ActionRow)
+                         and r.get_title() == title), None)
+
+        def in_file():
+            return config.read_preset(path)[1]
+
+        def hint(d):
+            return any("“Restore” also applies the preset." in (g.get_description() or "")
+                       for g in walk(d) if isinstance(g, Adw.PreferencesGroup))
+        try:
+            config.write_preset(path, "Kept", first)
+            win._presets_changed()
+            check(not offered(), "nothing saved over yet: not in the menu")
+            win._confirm_overwrite(path)
+            d = win.get_visible_dialog()
+            d.emit("response", "overwrite")
+            d.force_close()
+            saved = in_file()
+            check(saved["FF"] == own["FF"] and win.active_preset == path and offered(),
+                  f"saved over, the menu offers the version before: {saved}")
+            d = dialog()
+            check(d.version_row.get_model().get_n_items() == 1
+                  and row(d, "Force Feedback Strength") == [
+                      f"{first['FF']} %", f"{own['FF']} %"]
+                  and row(d, "Setting")[1] == "Saved" and hint(d),
+                  f"what differs from now: {row(d, 'Force Feedback Strength')}")
+            d.force_close()
+            check(in_file() == saved, "only looked at: as it was")
+
+            def on_wheelbase():
+                return int((dev / "FF").read_text())
+
+            def restore(d):
+                d.restore_button.emit("clicked")
+                d.force_close()
+            restore(dialog())
+            check(in_file() == first and win.active_preset == path
+                  and win.get_visible_dialog() is None
+                  and settle(lambda: on_wheelbase() == first["FF"]),
+                  f"restored and applied at once: {in_file()} {on_wheelbase()}")
+            # Unsaved changes: asked before anything is restored
+            other = 55 if own["FF"] != 55 else 60
+            for response, newest in (("cancel", None), ("discard", first["FF"]),
+                                     ("save", other)):
+                win.rows["FF"].set(other, silent=False)
+                win.flush_live()
+                held = path.read_bytes()
+                goal = config.preset_versions(json.loads(held))[0].values
+                restore(dialog())
+                asked = win.get_visible_dialog()
+                check(isinstance(asked, Adw.AlertDialog) and path.read_bytes() == held,
+                      f"{response}: asked first, nothing restored yet")
+                if asked is None:
+                    break
+                asked.emit("response", response)
+                asked.force_close()
+                if response == "cancel":
+                    check(path.read_bytes() == held and on_wheelbase() == other,
+                          "cancelled: all as it was")
+                    continue
+                kept = config.preset_versions(json.loads(path.read_text()))
+                check(in_file() == goal and win.get_visible_dialog() is None
+                      and settle(lambda: on_wheelbase() == goal["FF"]),
+                      f"{response}: restored and applied, not asked again: {in_file()}")
+                check(kept[0].values["FF"] == newest,
+                      f"{response}: the newest version kept: {kept[0].values}")
+                first = in_file()
+            # Where nothing may be written: only the file, and that is told
+            real, held = win._tuning_edits_blocked, tuning_state()
+            goal = config.preset_versions(json.loads(path.read_text()))[0].values
+            d = dialog()
+            win._tuning_edits_blocked = lambda: True
+            try:
+                restore(d)
+            finally:
+                win._tuning_edits_blocked = real
+            check(in_file() == goal and tuning_state() == held
+                  and "restored, but not applied" in win._toast_text.get_label(),
+                  f"restored, not applied: {win._toast_text.get_label()!r}")
+            # Another preset is active, with unsaved changes: only the file
+            shown = win.rows["FF"].get()
+            config.write_preset(other_path, "Other", {"FF": shown - 1 or 5})
+            win._set_active_preset(other_path, {"FF": shown - 1 or 5})
+            check(win._unsaved_preset_changes(), "the other one has unsaved changes")
+            now = in_file()
+            goal = config.preset_versions(json.loads(path.read_text()))[0].values
+            active, held, others = win.active_preset, tuning_state(), other_path.read_bytes()
+            d = dialog()
+            check(not hint(d) and row(d, "Force Feedback Strength") == [
+                f"{goal['FF']} %", f"{now['FF']} %"],
+                  f"compared to the saved preset: {row(d, 'Force Feedback Strength')}")
+            restore(d)
+            check(in_file() == goal and win.get_visible_dialog() is None
+                  and win.active_preset == active and win.rows["FF"].get() == shown
+                  and tuning_state() == held and other_path.read_bytes() == others
+                  and not win.pending and win._unsaved_preset_changes(),
+                  "not the active one: only its file changed, nothing asked")
+            check(win._toast_text.get_label() == "Earlier version of “Kept” restored"
+                  and win._toast_action is None,
+                  f"told, without a button: {win._toast_text.get_label()!r}")
+        finally:
+            close_dialogs(win)
+            for a, value in own.items():
+                win.rows[a].set(value, silent=False)
+            win.flush_live()
+            path.unlink(missing_ok=True)
+            other_path.unlink(missing_ok=True)
+            win._set_active_preset(*before)
+    yield "earlier versions of a preset", earlier_versions
 
     def choose_and_trash():
         a, b = config.preset_path("Pick A"), config.preset_path("Pick B")
@@ -15140,9 +15275,10 @@ def steps(win):
         check(win.get_visible_dialog() is cover["c"].dialog, "cover search is a dialog"),
         check(cover["c"].nav.get_visible_page().get_tag() == "key", "key page shown"),
         cover["c"].key_row.row.set_text("good-2"))
-    yield "wait for key check", lambda: None
-    yield "wait for key check", lambda: None
     yield "cover search goes on", lambda: (
+        # the row's timer and the answer from its thread, then the checks
+        settle(lambda: cover["c"].nav.get_visible_page().get_tag() != "key"
+               and key_entry().row.get_text() == "good-2"),
         check(config.get_setting(key) == "good-2", "cover search saved the key"),
         check(cover["c"].nav.get_visible_page().get_tag() != "key", "search shown"),
         check(key_entry().row.get_text() == "good-2", "prefs row shows the key"),

@@ -38,6 +38,13 @@ def test_folder_is_shared():
     assert sharing.find_presets(odd).presets[0].folder is None
 
 
+def test_earlier_versions_are_no_presets_of_their_own():
+    """A preset file passed on as it is, not shared from the menu."""
+    raw = json.dumps({"name": "Drift", "values": {"FF": 55}, "history": [
+        {"replaced": 1000, "values": {"FF": 40}}]})
+    assert one(raw) == ("Drift", {"FF": 55})
+
+
 def test_text_is_readable_and_round_trips():
     text = sharing.preset_text("GT3 Nordschleife", SIM_DEFAULTS)
     lines = text.splitlines()

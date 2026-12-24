@@ -1042,6 +1042,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         for name, cb in (
                 ("show-preset", self._show_preset),
                 ("compare-preset", self._compare_preset),
+                ("preset-versions", self._show_versions),
                 ("edit-preset-note", self._ask_preset_note),
                 ("delete-preset", lambda p: self._delete_presets([p])),
                 ("export-preset", self._export_preset),

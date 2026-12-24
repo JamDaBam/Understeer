@@ -1,6 +1,7 @@
-"""Two dialogs for saved presets, opened from the ⋮ menu of a preset: the
-user's note on it, and comparing it with another one. Neither reads or
-writes the wheelbase, nor changes what any preset sets."""
+"""Dialogs for saved presets, opened from the ⋮ menu of a preset: the
+user's note on it, comparing it with another one, and its earlier versions.
+Only restoring an earlier version changes what a preset sets, and applies it
+if it is the active one; nothing else here writes to the wheelbase."""
 import logging
 import pathlib
 
@@ -9,6 +10,7 @@ from gi.repository import Adw, GLib, Gtk, Pango
 from .. import config
 from ..i18n import _
 from ..settings import SETTINGS_BY_ID, TABS, compare, format_value
+from .dates import moment_text
 from .names import full_name_tip, label_factory, short
 
 log = logging.getLogger("understeer.window")
@@ -167,11 +169,137 @@ class PresetDialogsMixin:
         dialog.present(self)
         return dialog
 
+    # -- earlier versions ------------------------------------------------------
+    def _show_versions(self, path):
+        """The values a preset had before others were saved into it: choose
+        a version at the top, see what differs from the preset as it is
+        saved now (not from the settings shown), and give it those values
+        back, which applies it too if it is the active one."""
+        path = pathlib.Path(path)
+        try:
+            raw, data = config.read_preset_file(path)
+        except (OSError, ValueError) as e:
+            self._error(_("Could not load preset"), str(e))
+            return
+        versions = config.preset_versions(data)
+        if not versions:                    # changed since the menu was made
+            self._presets_changed()
+            return
+        stored = data.get("values", {})
+        now = self._applicable(stored)
+        labels = [moment_text(v.replaced) if v.replaced is not None
+                  else _("Unknown date") for v in versions]
+        choose = Adw.ComboRow(title=_("Replaced On"),
+                              model=Gtk.StringList.new(labels))
+        choose.set_factory(label_factory(chars=24))
+        choose.set_list_factory(label_factory(in_list=True))
+        page = Adw.PreferencesPage()
+        top = Adw.PreferencesGroup()
+        top.add(choose)
+        page.add(top)
+        header = Adw.HeaderBar(show_start_title_buttons=False,
+                               show_end_title_buttons=False)
+        cancel = Gtk.Button(label=_("Cancel"))
+        cancel.connect("clicked", lambda b: dialog.close())
+        restore = Gtk.Button(label=_("Restore"))
+        restore.add_css_class("suggested-action")
+        header.pack_start(cancel)
+        header.pack_end(restore)
+        shown = []
+
+        def fill(*_args):
+            for group in shown:
+                page.remove(group)
+            shown.clear()
+            version = versions[choose.get_selected()]
+            differ, same = compare(self._applicable(version.values), now)
+            text = (_("Settings that differ: {n}. The same in both: {same}.").format(
+                n=len(differ), same=same) if differ else
+                _("This version has the same settings as the preset now."))
+            if self.active_preset == path:
+                text += "\n" + _("“Restore” also applies the preset.")
+            top.set_description(text)
+            restore.set_sensitive(version.values != stored)
+            shown.extend(self._compared_groups(
+                (labels[choose.get_selected()], _("Saved")), differ))
+            for group in shown:
+                page.add(group)
+
+        def on_restore(_button):
+            version = versions[choose.get_selected()]
+            dialog.close()
+            self._ask_restore_version(path, raw, version)
+
+        choose.connect("notify::selected", fill)
+        restore.connect("clicked", on_restore)
+        fill()
+        dialog = self.fit_dialog(Adw.Dialog(title=_("Previous Versions")))
+        toolbar = Adw.ToolbarView(content=page)
+        toolbar.add_top_bar(header)
+        dialog.set_child(toolbar)
+        dialog.version_row, dialog.restore_button = choose, restore  # for the tests
+        log.info("Showing %d earlier versions of preset %s", len(versions), path.name)
+        dialog.present(self)
+        return dialog
+
+    def _ask_restore_version(self, path, raw, version):
+        """Restore an earlier version of the preset path. Only the active one
+        is applied too; for it, first offer to save unsaved changes, applying
+        would lose them. Asked before restoring: saved after it, they would
+        replace the version just restored. Bound to the wheelbase as it is
+        now, as at _ask_apply_preset()."""
+        if self.active_preset != path:
+            self._restore_version(path, raw, version)
+            return
+        bound = self._capture_values()
+        reread = bool(self._unsaved_preset_changes())   # saving changes the file
+        self._ask_save_changes(
+            lambda: self._restore_version(path, None if reread else raw, version, bound),
+            f"restoring a version of {path.name}",
+            _("These settings differ from the preset. Then “{name}” is "
+              "applied.").format(name=short(self._preset_name(path))))
+
+    def _restore_version(self, path, raw, version, bound=None):
+        """Give the preset path the values of an earlier version in its file,
+        which must hold raw still (None: whatever it holds now), and apply
+        it if it is the active preset; of another one, only the file changes.
+        The values it had are an earlier version then, so this can be taken
+        back the same way. If nothing may be written to the wheelbase now,
+        only the file is changed, and that is told."""
+        try:
+            if raw is None:
+                raw = config.read_preset_file(path)[0]
+            data = config.restore_preset_version(path, raw, version)
+        except config.PresetConflict as e:
+            self._save_conflict(str(e))
+            self._presets_changed()
+            return
+        except (OSError, ValueError) as e:
+            self._error(_("Could not restore the version"), str(e))
+            self._presets_changed()
+            return
+        log.info("Preset %s: version replaced at %s restored", path.name,
+                 version.replaced)
+        values = self._applicable(data["values"])
+        self._preset_values_replaced(
+            path, values, tuple(a for a in data["values"] if a not in values))
+        self._presets_changed()
+        if self.active_preset != path:
+            self._notify(_("Earlier version of “{name}” restored").format(
+                name=short(self._preset_name(path))))
+            return
+        if self._tuning_edits_blocked():
+            self._notify(_("Earlier version of “{name}” restored, but not "
+                           "applied: settings can't be changed right now").format(
+                name=short(self._preset_name(path))))
+            return
+        self._ask_apply_preset(path, bound=bound, asked=True)
+
     def _compared_groups(self, names, differ):
         """differ (settings.compare()) as Adw.PreferencesGroups, one per tab
-        with settings that differ: the names of both presets above their
+        with settings that differ: the names of both sides above their
         values, in columns that line up from row to row."""
-        chars = 10 if self._narrow else 17
+        chars = 11 if self._narrow else 17      # “Gespeichert” whole
 
         def row(title, texts, css_class):
             columns = Gtk.Box(spacing=12, valign=Gtk.Align.CENTER, homogeneous=True)
