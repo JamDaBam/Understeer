@@ -5030,6 +5030,10 @@ def steps(win):
     yield "presets searched", searched
 
     def edge_scrolled():
+        # The bar for choosing, ended by the step before, slides away below
+        # the page, which gets higher meanwhile
+        check(settle(lambda: win.preset_selection.bar.get_height() == 0),
+              "the bar for choosing is gone")
         scroll = win.preset_scroll
         page, place = scroll.page, scroll.page.get_vadjustment()
         height = page.get_height()
@@ -15271,9 +15275,10 @@ def steps(win):
         check(win.get_visible_dialog() is cover["c"].dialog, "cover search is a dialog"),
         check(cover["c"].nav.get_visible_page().get_tag() == "key", "key page shown"),
         cover["c"].key_row.row.set_text("good-2"))
-    yield "wait for key check", lambda: None
-    yield "wait for key check", lambda: None
     yield "cover search goes on", lambda: (
+        # the row's timer and the answer from its thread, then the checks
+        settle(lambda: cover["c"].nav.get_visible_page().get_tag() != "key"
+               and key_entry().row.get_text() == "good-2"),
         check(config.get_setting(key) == "good-2", "cover search saved the key"),
         check(cover["c"].nav.get_visible_page().get_tag() != "key", "search shown"),
         check(key_entry().row.get_text() == "good-2", "prefs row shows the key"),
