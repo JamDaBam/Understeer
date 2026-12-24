@@ -753,6 +753,13 @@ class PresetsMixin:
         menu = Gio.Menu()
         if self.active_preset is not None:
             update = Gio.Menu()
+            if self._preset_not_written():
+                item = Gio.MenuItem.new(_("Apply “{name}”").format(
+                    name=menu_label(self._active_name())), None)
+                item.set_action_and_target_value(
+                    "win.apply-preset",
+                    GLib.Variant.new_string(str(self.active_preset)))
+                update.append_item(item)
             update.append(_("Save to “{name}”").format(
                 name=menu_label(self._active_name())), "win.update-preset")
             update.append(_("Remove “{name}” from Slot").format(
@@ -809,8 +816,28 @@ class PresetsMixin:
         """[(attr id, stored value or None, current value)] that differ."""
         return changes(stored, self._collect_values())
 
+    def _preset_not_written(self):
+        """Whether the active preset was chosen without a wheelbase and one
+        is connected now: still not written to it, as connecting only reads
+        (_check_plugged()). The user can apply it then."""
+        return (self.active_preset is not None and bool(self.device_path)
+                and self.preset_state == OFFLINE_STATE)
+
+    def _apply_not_written(self, path):
+        """Apply path, as offered when the wheelbase got connected: only if
+        it still is the active preset and still not written."""
+        if self._preset_not_written() and self.active_preset == path:
+            self._ask_apply_preset(path)
+
     def _unsaved_preset_changes(self):
         """The diff of the active preset if it has unsaved changes, else [].
+        None while it was never written to the wheelbase connected
+        (_preset_not_written()): the tiles show the wheelbase's own values
+        then, and saving those would overwrite the preset."""
+        return [] if self._preset_not_written() else self._changes_to_preset()
+
+    def _changes_to_preset(self):
+        """The diff of the active preset to the tiles, [] if there is none.
 
         Only settings stored in the preset count; older presets may hold
         just a few values. A value its tile showed otherwise when it was
@@ -900,7 +927,7 @@ class PresetsMixin:
             _("Preset “{name}” has unsaved changes").format(name=short(name))
             if modified else _("Apply or save a preset"))
         self.preset_button.set_tooltip_text("\n".join(tips))
-        self.update_action.set_enabled(modified)
+        self.update_action.set_enabled(bool(self._changes_to_preset()))
 
     def _collect_values(self):
         """The values to save: those of the tiles that can be used, each a

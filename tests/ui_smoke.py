@@ -15892,6 +15892,100 @@ def steps(win):
               f"FF 64 again, as the next steps expect: {win.device_values['FF']}")
     yield "connected while a game runs", connected_while_game_runs
 
+    def apply_once_connected():
+        """A preset chosen without a wheelbase: connecting one writes nothing
+        by itself, but offers it, in the message and in the menu. The values
+        of the wheelbase aren't taken for changes to the preset then: saving
+        them, as asked before, overwrote it."""
+        later = config.preset_path("Later Test")
+        config.write_preset(later, "Later Test", {"FF": 35})
+        stored = later.read_bytes()
+        offer = "Wheelbase connected. Preset “Later Test” has not been written yet."
+        path = win.device_path
+
+        def entry():
+            """The first entry of the Presets menu, if it applies one."""
+            section = win.preset_button.get_menu_model().get_item_link(0, "section")
+            text = section.get_item_attribute_value(0, "label").get_string()
+            target = section.get_item_attribute_value(0, "target")
+            return (text, target.get_string()) if text.startswith("Apply ") else None
+
+        def connect(choose=later):
+            """Choose a preset without a wheelbase, then switch it on."""
+            win.device_path = None
+            win._apply_preset(choose, bound=win._capture_values())
+            check(win.preset_state == "offline" and entry() is None,
+                  f"chosen, nothing to apply it to: {win.preset_state} {entry()}")
+            (dev / "FF").write_text("20\n")                 # its own value
+            mark = drv.mark()
+            win._plug_tick = -1                             # look right now
+            win._check_plugged()
+            check(win.device_path == path and since(mark) == []
+                  and win.rows["FF"].get() == 20,
+                  f"connected, only read: {since(mark)} {win.rows['FF'].get()}")
+
+        def offered():
+            check(toast() == offer and win._toast.get_button_label() == "Apply Now",
+                  f"offered: {toast()!r} {win._toast.get_button_label()!r}")
+            check(entry() == ("Apply “Later Test”", str(later)), f"menu: {entry()}")
+            check(not win._unsaved_preset_changes() and win.update_action.get_enabled()
+                  and win.preset_label.get_label() == "Later Test ○",
+                  f"no changes to the preset: {win.preset_label.get_label()}")
+
+        def applied(how):
+            complete_preset_readback()
+            check(win._save_dialog is None and later.read_bytes() == stored
+                  and (dev / "FF").read_text().strip() == "35"
+                  and win.preset_state == "applied" and entry() is None,
+                  f"applied {how}: {win.preset_state} {entry()}")
+        try:
+            connect()
+            offered()
+            win._on_toast_button(win._toast)
+            applied("from the message")
+            mark = drv.mark()
+            win._apply_not_written(later)
+            check(since(mark) == [], f"offered once only: {since(mark)}")
+            connect()
+            offered()
+            win.lookup_action("apply-preset").activate(
+                GLib.Variant.new_string(entry()[1]))
+            applied("from the menu")
+            connect()
+            win.apply_from_tray(later, win.bind_from_tray())
+            check(not win.get_visible(), "tray: nothing to ask, stays closed")
+            applied("from the tray")
+            # Another preset active by now: the old message applies nothing
+            connect(bg_preset)
+            mark = drv.mark()
+            win._apply_not_written(later)
+            check(since(mark) == [] and win.active_preset == bg_preset,
+                  f"not the one offered: {since(mark)} {win.active_preset}")
+            # Nothing may be written: only told that it is connected
+            win._tuning_edits_blocked = lambda: True
+            try:
+                connect_text = "Wheelbase connected"
+                win.device_path = None
+                win._plug_tick = -1
+                win._check_plugged()
+                check(toast() == connect_text and not win._toast.get_button_label(),
+                      f"blocked, not offered: {toast()!r}")
+            finally:
+                del win._tuning_edits_blocked
+        finally:
+            # As the step before left it
+            win.device_path = None
+            win._apply_preset(bg_preset, game="BeamNG", bound=win._capture_values())
+            win.device_path = path
+            wb_report(FF=64)
+            win._load_from_device()
+            later.unlink()
+            win._presets_changed()
+            notes.clear()
+        check(win.active_preset == bg_preset and win.preset_state == "offline"
+              and win.device_values["FF"] == 64, "as the next steps expect")
+    yield "apply once connected", apply_once_connected
+
     def preset_from_tray():
         tray_preset = config.preset_path("Tray Test")
         config.write_preset(tray_preset, "Tray Test", {"FF": 30})
