@@ -123,6 +123,8 @@ When you save other settings into a preset or replace it with an import, Underst
 2. Choose a version at the top, by the date and time it was replaced. Below you see the settings that differ from the preset as it is saved now. Your current settings on the *Tuning* page play no part in it.
 3. Click *Restore*. The saved preset gets these values back.
 
+![An earlier version of a preset next to the preset as it is saved now](preset-versions.png)
+
 If it is the active preset, it is applied right away. Understeer asks about unsaved changes first. If settings can't be changed at that moment, e.g. on the read-only setup *Auto*, only the saved preset changes, and Understeer says so.
 
 If another preset is active, nothing is applied: the active preset and the wheelbase stay as they are.
@@ -139,7 +141,7 @@ A preset belongs to the slot you applied it in. When you switch slots, here or o
 
 ### When the wheelbase was off
 
-- **You chose a preset while it was off:** It isn't written by itself once you switch the wheelbase on. Click the button in the message, or *Apply “…”* in the *Presets* menu.
+- **You chose a preset while it was off:** It isn't written by itself once you switch the wheelbase on. Click the button in the message, or *Apply “…”* in the *Presets* menu. While Understeer runs [in the background](#running-in-the-background), a notification offers it.
 - **You applied a preset before it was off:** The preset is marked with *?* until its values have been read again. If one of them differs, the mark stays.
 
 ### Finding and sorting
@@ -227,6 +229,10 @@ Understeer has to be running, the wheelbase has to be connected, and its setting
 
 Where the answer is no, apply the preset yourself, e.g. from the *Presets* menu.
 
+A game that is gone for less than 10 seconds and comes back doesn't count as started again, as some launchers restart it. If Steam starts it anew, it counts at once.
+
+If the preset set for a game no longer exists, Understeer tells you when the game starts, also with a notification of the desktop. Choose another one on the *Games* page then.
+
 ### Adding games
 
 - **Steam games** are found by themselves, in all libraries of native, Flatpak and Snap Steam.
@@ -249,7 +255,11 @@ An icon in the system tray shows that it is running:
 
 The tray icon works in KDE Plasma, Cinnamon, XFCE and others, and in GNOME with the AppIndicator extension.
 
-When a game starts, a notification tells you whether its preset was applied. You can switch this off under *Preferences → Games*. To quit completely, use *Quit* in the tray menu or the main menu (Ctrl+Q).
+When a game starts, a notification tells you whether its preset was applied. You can switch this off under *Preferences → Games*.
+
+If no wheelbase was connected when the game started, or when you chose a preset in the tray menu, the preset isn't written once you connect it: that could change the force while you hold the wheel. A notification offers it instead. *Apply Now* in it applies the preset without opening the window. For the preset of a game it is only offered while the game runs, and not if you switched the notifications off.
+
+To quit completely, use *Quit* in the tray menu or the main menu (Ctrl+Q).
 
 ## Your hardware
 

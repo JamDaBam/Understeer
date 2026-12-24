@@ -7,10 +7,10 @@ Runs Understeer on an invisible screen (Xvfb) with its own home folder in
 the work folder (a new folder in /tmp if none is given; it is left there
 for a look afterwards), a fake wheelbase, example presets, games and
 community catalog, and saves docs/screenshot.png, presets.png,
-preset-values.png, preset-compare.png, select.png, library.png, games.png,
-diagnostics.png and hardware.png in a 1040 px window (higher for
-hardware.png, to show the device details whole), and wide.png, the Tuning
-view in a maximized Full HD window. Nothing of your own configuration is read or changed;
+preset-values.png, preset-compare.png, preset-versions.png, select.png,
+library.png, games.png, diagnostics.png and hardware.png in a 1040 px window
+(higher for hardware.png, to show the device details whole), and wide.png,
+the Tuning view in a maximized Full HD window. Nothing of your own configuration is read or changed;
 only the covers of the example games are copied from your Steam cache if
 it has them (otherwise the tiles show their name). Real hardware and the
 network are never used: an attempt is refused and makes the run fail.
@@ -56,6 +56,10 @@ NOTES = {       # name: the note on it
     "GT3 Endurance": "Long races: less force, easier on the arms",
     "Spa GT3": "Porsche 992, dry track. Brake at 65 % if the wheels lock",
 }
+VERSIONS = ("Spa GT3", [    # earlier versions of it: when replaced, changes to BASE
+    (1796500000, {"SEN": 540, "FF": 68, "FEI": 50}),
+    (1796400000, {"SEN": 540, "FF": 60}),
+])
 CATALOG = [     # made-up entries: name, game, wheelbase, drive, changes to BASE
     ("Example GT3", "Assetto Corsa Competizione", "CSL DD", "direct_drive",
      {"SEN": 480, "FF": 70}),
@@ -64,7 +68,7 @@ CATALOG = [     # made-up entries: name, game, wheelbase, drive, changes to BASE
     ("Example Rally", "DiRT Rally 2.0", "ClubSport Wheel Base V2.5", "belt",
      {"SEN": 540, "FF": 80}),
 ]
-SHOTS = 10      # pictures a complete run saves
+SHOTS = 11      # pictures a complete run saves
 
 
 def steam_covers(target):
@@ -222,6 +226,11 @@ def inner(work):
                             dict(BASE, **changes), folder=folder)
     for name, note in NOTES.items():
         config.set_preset_note(config.preset_path(name), note)
+    name, versions = VERSIONS
+    path = config.preset_path(name)
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), history=[
+        {"replaced": when, "values": dict(BASE, **changes)}
+        for when, changes in versions])))
     config.save_games([{"game": f"steam:{appid}", "name": name,
                         "preset": f"{preset}.json", "auto": True}
                        for appid, name, preset in GAMES])
@@ -355,6 +364,9 @@ def inner(work):
                      for i in range(chosen.get_model().get_n_items())]
             chosen.set_selected(names.index("GT3 Endurance"))
         yield from dialog(compare, "preset-compare")
+        yield from dialog(
+            lambda: win._show_versions(config.preset_path("Spa GT3")),
+            "preset-versions")
         yield from dialog(lambda: win._show_library(), "library")
         yield lambda: win.set_default_size(*TALL)
         yield from settle()
