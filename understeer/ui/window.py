@@ -1646,8 +1646,17 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._detect_device()
         if self.device_path:
             # Only read anew (_detect_device()): no preset is applied for a
-            # game already running, that happens only when a game starts
-            self._notify(_("Wheelbase connected"))
+            # game already running, that happens only when a game starts.
+            # One chosen without a wheelbase is only offered: writing it can
+            # change the force while the wheel is held
+            if self._preset_not_written() and not self._tuning_edits_blocked():
+                self._notify(
+                    _("Wheelbase connected. Preset “{name}” has not been "
+                      "written yet.").format(name=short(self._active_name())),
+                    _("Apply Now"),
+                    lambda path=self.active_preset: self._apply_not_written(path))
+            else:
+                self._notify(_("Wheelbase connected"))
         elif had_device:
             self._notify(_("Wheelbase disconnected"))
         return True
