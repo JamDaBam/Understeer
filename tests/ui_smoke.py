@@ -456,6 +456,7 @@ games.download_cover = _refused("games.download_cover", OSError)
 from understeer import app, background, backup, config, inputs, releases, sharing, trash, updates, log as session_log  # noqa: E402
 from understeer import i18n  # noqa: E402
 from understeer.ui import cover_search, files, look_prefs, theme  # noqa: E402
+from understeer.ui.edge_scroll import speed  # noqa: E402
 from understeer.ui.setting_tile import SettingTile  # noqa: E402
 from understeer.ui import window as window_module  # noqa: E402
 
@@ -4946,7 +4947,7 @@ def steps(win):
     yield "folders", folders
 
     # The Presets page with more presets than fit: its head stays, the
-    # search
+    # search, and scrolling while a preset is dragged near an edge
     many = {f"Find {letter}": config.preset_path(f"Find {letter}")
             for letter in "ABCDEFGHIJKLMNOPQRSTUVWX"}
     many_view = []
@@ -4965,7 +4966,7 @@ def steps(win):
     yield "many presets", many_presets
 
     def head_stays():
-        page, entry = win.preset_page, win.preset_search_entry
+        page, entry = win.preset_scroll.page, win.preset_search_entry
         place = page.get_vadjustment()
         fixed = (entry, win.preset_selection.button)
         check(entry.get_mapped() and not any(w.is_ancestor(page) for w in fixed),
@@ -4988,7 +4989,7 @@ def steps(win):
               f"found by name and folder: {preset_names(win.presets_box)}")
         check(list(win.folder_flows) == ["Finders"] and win.presets_flow is None,
               f"only folders with a match: {list(win.folder_flows)}")
-        check(win.preset_page.get_vadjustment().get_value() == 0,
+        check(win.preset_scroll.page.get_vadjustment().get_value() == 0,
               "matches shown from the top")
         labels = [w.get_label() for w in walk(win.presets_box)
                   if isinstance(w, Gtk.Label)]
@@ -5026,14 +5027,79 @@ def steps(win):
         check(not sel.active, "Esc in the empty search ends choosing")
     yield "presets searched", searched
 
-    def many_presets_gone():
-        win.preset_search_entry.set_text("")
-        for path in many.values():
-            path.unlink(missing_ok=True)
-        config.set_setting("preset_folders", None)
-        win._presets_changed()
-        win._select_page(many_view[0])
-    yield "many presets gone", many_presets_gone
+    def edge_scrolled():
+        scroll = win.preset_scroll
+        page, place = scroll.page, scroll.page.get_vadjustment()
+        height = page.get_height()
+        x = page.get_width() / 2
+
+        def marked():
+            return [w for w in win._drop_targets
+                    if w.get_state_flags() & Gtk.StateFlags.DROP_ACTIVE]
+
+        def under(y):
+            widget = page.pick(x, y, Gtk.PickFlags.DEFAULT)
+            while widget is not None and widget not in win._drop_targets:
+                widget = widget.get_parent()
+            return [widget] if widget is not None else []
+        try:
+            check(speed(height / 2, height) == 0 and speed(59, height) < 0
+                  and speed(0, height) < speed(30, height)
+                  and speed(height, height) == -speed(0, height)
+                  and speed(20, 40) == 0 and speed(0, 0) == 0,
+                  "faster nearer the edge, still in the middle")
+            place.set_value(0)
+            scroll.pointer(x, height - 1)
+            check(not scroll._tick and not marked(), "no preset dragged, no scrolling")
+            scroll.start()
+            scroll.pointer(x, height - 1)
+            # The pointer rests, the page goes on to its end
+            end = place.get_upper() - place.get_page_size()
+            check(settle(lambda: place.get_value() >= end - 1),
+                  f"scrolled down: {place.get_value()} of {end}")
+            check(settle(lambda: marked() == under(height - 1) == []),
+                  f"nothing to drop on in the margin at the end: {len(marked())}")
+            # In the last folder, above its padding and the margin
+            last = win._drop_targets[-1:]
+            place.set_value(0)          # placed anew with the next frame
+            check(settle(lambda: under(height - 30) != last), "at the top again")
+            scroll.pointer(x, height - 30)
+            check(marked() == under(height - 30) and marked() != last,
+                  "highlighted at the start")
+            check(settle(lambda: place.get_value() >= end - 1),
+                  f"scrolled down again: {place.get_value()} of {end}")
+            check(settle(lambda: under(height - 30) == last),
+                  "the last folder is below the resting pointer")
+            check(settle(lambda: marked() == last),
+                  "and highlighted, no other: "
+                  f"{[win._drop_targets.index(w) for w in marked()]}")
+            scroll.pointer(x, height / 2)
+            check(settle(lambda: not scroll._tick), "stops in the middle")
+            check(place.get_value() >= end - 1, "and stays there")
+            scroll.pointer(x, 1)
+            check(settle(lambda: place.get_value() < end - 100), "scrolls up")
+            scroll.leave()
+            stopped = place.get_value()
+            check(not scroll._tick and not marked(), "stops off the page")
+            scroll.pointer(x, 1)
+            check(scroll._tick and scroll.active, "back on the page, on again")
+            scroll.stop()
+            check(not scroll._tick and not scroll.active and not marked()
+                  and abs(place.get_value() - stopped) < 1, "stops when dropped")
+            # The page built again during a drag: nothing scrolls on
+            scroll.start()
+            scroll.pointer(x, height - 1)
+            win._rebuild_presets_list()
+            check(not scroll._tick and not scroll.active, "stops when built again")
+        finally:
+            scroll.stop()
+            win.preset_search_entry.set_text("")
+            for path in many.values():
+                path.unlink(missing_ok=True)
+            config.set_setting("preset_folders", None)
+            win._presets_changed()
+            win._select_page(many_view[0])
+    yield "presets scroll while dragged", edge_scrolled
 
     def choose_and_trash():
         a, b = config.preset_path("Pick A"), config.preset_path("Pick B")

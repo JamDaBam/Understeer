@@ -24,6 +24,7 @@ from ..names import free_name, menu_label
 from ..settings import (SETTINGS, SETTINGS_BY_ID, SIM_DEFAULTS, TABS, changes,
                         fit_step, format_value)
 from . import files, layout
+from .edge_scroll import EdgeScroll
 from .names import cap_row, full_name_tip, join_names, name_label, short
 from .selection import Selection
 from .setting_tile import OBSERVED, UNOBSERVED
@@ -379,7 +380,7 @@ class PresetsMixin:
         page, column = layout.scroll_page()
         column.set_margin_top(6)
         page.add_css_class("undershoot-top")    # a line while scrolled down
-        self.preset_page = page
+        self.preset_scroll = EdgeScroll(page, self._mark_drop_target)
         head = layout.margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
                                       spacing=6), 12, ("top", "start", "end"))
         head.set_margin_bottom(6)
@@ -429,7 +430,7 @@ class PresetsMixin:
     def _search_presets(self, entry):
         if entry is self.preset_search_entry:   # not one replaced since
             self._rebuild_presets_list()
-            self.preset_page.get_vadjustment().set_value(0)
+            self.preset_scroll.page.get_vadjustment().set_value(0)
 
     def _stop_preset_search(self, entry):
         """Esc in the search: empties it, then ends choosing as elsewhere
@@ -440,6 +441,8 @@ class PresetsMixin:
             self.preset_selection.stop()
 
     def _rebuild_presets_list(self):
+        self.preset_scroll.stop()       # the tile dragged is built again too
+        self._drop_targets = []
         self._active_preset_note = None
         while (child := self.presets_box.get_first_child()) is not None:
             self.presets_box.remove(child)
@@ -566,18 +569,23 @@ class PresetsMixin:
             x, y = grab.get("at", (0, 0))
             src.set_icon(Gtk.WidgetPaintable.new(tile), int(x), int(y))
             tile.add_css_class("dragged")
+            self.preset_scroll.start()
+
+        def end(*_args):
+            tile.remove_css_class("dragged")
+            self.preset_scroll.stop()
 
         source.connect("prepare", prepare)
         source.connect("drag-begin", begin)
-        source.connect("drag-end", lambda *a: tile.remove_css_class("dragged"))
+        source.connect("drag-end", end)
         tile.add_controller(source)
 
-    @staticmethod
-    def _drop_target(widget, dropped):
+    def _drop_target(self, widget, dropped):
         """widget takes dragged presets: dropped(path) on a drop."""
         target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
 
         def drop(_target, value, _x, _y):
+            self.preset_scroll.stop()
             path = pathlib.Path(value) if isinstance(value, str) else None
             if path is None or path.parent != config.CONFIG_DIR \
                     or path.suffix != ".json" or not path.is_file():
@@ -588,6 +596,22 @@ class PresetsMixin:
 
         target.connect("drop", drop)
         widget.add_controller(target)
+        self._drop_targets.append(widget)
+
+    def _mark_drop_target(self, x, y):
+        """Highlight what a preset dropped at x, y of the page would go to
+        (None: nothing). GTK does so only when the pointer moves, so while
+        the page scrolls below it, the folder that was there before stayed
+        highlighted. The drop itself goes to the one below the pointer."""
+        below = self.preset_scroll.page.pick(x, y, Gtk.PickFlags.DEFAULT) \
+            if x is not None else None
+        while below is not None and below not in self._drop_targets:
+            below = below.get_parent()
+        for widget in self._drop_targets:
+            if widget == below:
+                widget.set_state_flags(Gtk.StateFlags.DROP_ACTIVE, False)
+            else:
+                widget.unset_state_flags(Gtk.StateFlags.DROP_ACTIVE)
 
     def _drop_preset(self, path, folder):
         """A preset dropped into folder (None: out of any)."""
