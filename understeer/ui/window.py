@@ -644,9 +644,10 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             self._on_slot_selected() if widget is self.slot_dropdown else None)
         header.pack_start(self.slot_dropdown)
 
-        # The active preset's name, ending in "…" when long
+        # The active preset's name, ending in "…" when long. Asks for less
+        # than the slot: with a wide font the header didn't fit otherwise
         self.preset_label = name_label(
-            Gtk.Label(label=_("Presets"), width_chars=6), chars=24)
+            Gtk.Label(label=_("Presets"), width_chars=4), chars=24)
         self.preset_button = Gtk.MenuButton(
             child=self.preset_label, always_show_arrow=True)
         self.preset_button.set_tooltip_text(_("Apply or save a preset"))
