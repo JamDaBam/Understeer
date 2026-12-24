@@ -89,7 +89,7 @@ A preset holds a complete setup under a name. Balanced sim racing defaults are b
 
 - **Save:** *Save as Preset…* saves all current settings under a new name.
 - **Look first:** *Show Values* in the ⋮ menu of a preset lists its values and marks those that differ from your current settings.
-- **Apply:** One click on *Apply*, or choose the preset in the *Presets* menu. Undo then goes back to the values of this preset.
+- **Apply:** One click on *Apply*, or choose the preset in the *Presets* menu. Undo then goes back to the values of this preset. Understeer reads the values back a moment later and tells you if some of them differ.
 - **Update:** *Save Here* saves your current settings into the active preset. Before a preset is overwritten, Understeer lists every setting that changes, e.g. 70 % → 85 %. You can [go back](#previous-versions) later.
 - **Rename:** Click the pencil next to its name.
 
@@ -380,12 +380,12 @@ More languages can be added easily, see [Translations](development.md#translatio
 2. Write what happened and click **Open on GitHub**. A [new issue](https://github.com/JamDaBam/Understeer/issues/new?template=bug_report.yml) opens in your browser, already filled in.
 3. Check it and submit it. This needs a GitHub account.
 
-The report contains the versions, your wheelbase and steering wheel (USB IDs, firmware, driver build), the access rights and the end of the log. Your user name and home folder are left out, and nothing is sent until you submit the issue. The report is also put on the clipboard.
+The report contains the versions, your wheelbase and steering wheel (USB IDs, firmware, driver build), the access rights, whether the presets you applied were read back as written, and the end of the log. Your user name and home folder are left out, and nothing is sent until you submit the issue. The report is also put on the clipboard.
 
 Ideas are welcome too: choose *Suggest an idea* under [New issue](https://github.com/JamDaBam/Understeer/issues/new/choose).
 
 ### The log file
 
-Understeer writes a log for every session to `~/.local/state/Understeer/understeer.log` and keeps the previous one as `understeer.previous.log`. It records the wheelbase, the driver version, the access rights of the tuning settings and every value written, including the reason when the driver rejects one.
+Understeer writes a log for every session to `~/.local/state/Understeer/understeer.log` and keeps the previous one as `understeer.previous.log`. It records the wheelbase, the driver version, the access rights of the tuning settings and every value written, including the reason when the driver rejects one. If a value of a preset is read back otherwise after it was written, that is recorded too.
 
 If you are asked for the whole file, open its folder with *Preferences → Data → Log File → Show Folder* and drag it into the issue.

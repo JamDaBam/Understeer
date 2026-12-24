@@ -126,6 +126,10 @@ if not (dev / "device").exists():
 
 from understeer import capabilities, device, steamgriddb  # noqa: E402
 
+# No report on its way undoes a value of these files: no need to wait between
+# two of them, about 10 s in all steps. The pause itself: test_device.py.
+device.WRITE_PAUSE_S = 0
+
 device.SYSFS_GLOB = str(scratch / "sysfs" / "ftec_tuning" / "*")
 device.RUMBLE_GLOB = str(scratch / "sysfs" / "none" / "*" / "rumble")
 capabilities.HID_GLOB = str(scratch / "sysfs" / "none" / "*")
@@ -16303,6 +16307,14 @@ def steps(win):
             check(not win.get_visible(), "the window stays closed")
             check(notes[-1][0] == "tray-preset" and "matches" in notes[-1][2],
                   f"told what became of it: {notes[-1]}")
+            # A value lost after it was written: in a problem report
+            before = win._presets_checked, win._presets_otherwise
+            win._apply_preset(offered, bound=win._capture_values())
+            (dev / "FF").write_text("20\n")
+            complete_preset_readback()
+            told = dict(win.report_details())["Presets applied"]
+            check(told == f"{before[0] + 1} checked, {before[1] + 1} read back "
+                  "otherwise, last (written → read): FF 35 → 20", f"reported: {told}")
             wb_report(FF=20)
             note = chosen()
             application.activate_action("apply-offered", old[3][2])

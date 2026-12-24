@@ -1420,6 +1420,14 @@ def _write_in(permit, folder, name, data):
     return reason, error, attempted
 
 
+# Between two values written in one go. With every value hid-fanatecff (0.3.2)
+# sends all it knows, and a report of the wheelbase replaces all of that: one
+# still on its way undoes the values written meanwhile, and the next write
+# sends the old ones. On a CSL DD, writing 16 values without a pause lost some
+# of them each time, with 5 ms none in 6 tries.
+WRITE_PAUSE_S = 0.02
+
+
 def write_tuning(permit, values):
     """Write values {attribute: value} under permit, in order, each once,
     and return the TuningWriteResult. Only the permit's attributes, all of
@@ -1430,7 +1438,8 @@ def write_tuning(permit, values):
     the folder expected (_write_attr()): nothing is made. The first
     refusal or failure ends the batch; what was written stays written,
     nothing is tried again. A value write that failed from write() on
-    holds value writes back (REFUSED_LOCKED)."""
+    holds value writes back (REFUSED_LOCKED). Waits WRITE_PAUSE_S between
+    two values, about a third of a second for a whole preset."""
     names = list(values) if isinstance(values, dict) else []
 
     def refuse(reason):
@@ -1458,6 +1467,8 @@ def write_tuning(permit, values):
     written, attempted = [], []
     for i, (name, text) in enumerate(zip(names, texts)):
         rest = tuple(names[i + 1:])
+        if i:
+            time.sleep(WRITE_PAUSE_S)       # then checked again as it is now
         reason = _verify(guard, expected, permit.op)
         error = None
         if reason is None and _is_center(os.path.join(expected.folder, name)):

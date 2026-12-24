@@ -3474,7 +3474,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                                          else "not writable")))
         caps = self.capabilities or capabilities.detect()
         details += [("Hardware functions", capabilities.summary(caps)),
-                    ("Driver generation", capabilities.driver_text(caps))]
+                    ("Driver generation", capabilities.driver_text(caps)),
+                    ("Presets applied", self.check_details())]
         details.append(("Language / layout", "{} / {}".format(
             config.get_text("language") or "system", self.layout)))
         return details
