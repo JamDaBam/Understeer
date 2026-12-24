@@ -49,26 +49,51 @@
          update, and the release build takes the GitHub notes from here.
          Translations: the same element again with xml:lang. -->
     <releases>
-        <release version="2.4.1" date="2026-12-24">
+        <release version="2.5.0-beta.1" date="2026-12-24" type="development">
             <description>
-                <p>A small update with safer exports, tidier preferences and a correction to the notes of 2.4.0.</p>
-                <p xml:lang="de">Ein kleines Update mit sichereren Exporten, aufgeräumten Einstellungen und einer Korrektur zu den Hinweisen von 2.4.0.</p>
+                <p>The first test version (beta) of 2.5.0, with the changes since 2.4.0. Please try it and tell what works and what doesn't.</p>
+                <p xml:lang="de">Die erste Testversion (Beta) von 2.5.0 mit den Änderungen seit 2.4.0. Probiere sie bitte aus und erzähle, was funktioniert und was nicht.</p>
+
+                <p>New Features</p>
+                <p xml:lang="de">Neue Funktionen</p>
+                <ul>
+                    <li>Notes on presets: Add Note… in the ⋮ menu of a preset keeps a few words with it, e.g. the car or the track. The tile and Show Values show the note. Sharing the preset leaves it out, an export under Preferences → Data contains it</li>
+                    <li xml:lang="de">Notizen zu Presets: „Notiz hinzufügen …“ im ⋮-Menü eines Presets hält ein paar Worte dazu fest, z. B. Auto oder Strecke. Die Notiz steht auf der Kachel und unter „Werte anzeigen“. Beim Teilen des Presets bleibt sie außen vor, ein Export unter „Einstellungen → Daten“ enthält sie</li>
+                    <li>Compare two presets: Compare With… in the ⋮ menu shows a preset next to another saved one, with only the settings that differ</li>
+                    <li xml:lang="de">Zwei Presets vergleichen: „Vergleichen mit …“ im ⋮-Menü zeigt ein Preset neben einem anderen gespeicherten, und zwar nur die Einstellungen, die sich unterscheiden</li>
+                    <li>Search on the Presets page: finds presets by name, folder or note</li>
+                    <li xml:lang="de">Suche auf der Seite „Presets“: findet Presets nach Name, Ordner oder Notiz</li>
+                    <li>If you choose a preset while no wheelbase is connected, you can apply it once one is: with Apply Now in the message or at the top of the Presets menu. Nothing is written by itself</li>
+                    <li xml:lang="de">Wählst du ein Preset, während keine Wheelbase verbunden ist, kannst du es nach dem Verbinden anwenden: mit „Jetzt anwenden“ in der Meldung oder oben im Menü „Presets“. Von selbst wird nichts geschrieben</li>
+                </ul>
+
+                <p>Improvements</p>
+                <p xml:lang="de">Verbesserungen</p>
+                <ul>
+                    <li>After you switch the wheelbase off and on again, the “?” on the active preset goes away by itself if the wheelbase still has all its values. Understeer only reads them for this</li>
+                    <li xml:lang="de">Nach dem Aus- und Einschalten der Wheelbase verschwindet das „?“ am aktiven Preset von selbst, wenn die Wheelbase noch alle seine Werte hat. Understeer liest sie dafür nur</li>
+                    <li>The buttons and the search at the top of the Presets page stay in place while you scroll, and the page scrolls when you drag a preset to its top or bottom edge</li>
+                    <li xml:lang="de">Die Schaltflächen und die Suche oben auf der Seite „Presets“ bleiben beim Scrollen stehen, und die Seite scrollt mit, wenn du ein Preset an ihren oberen oder unteren Rand ziehst</li>
+                    <li>Understeer now fits into small windows, down to 440 × 510 pixels, without cutting anything off</li>
+                    <li xml:lang="de">Understeer passt jetzt auch in kleine Fenster bis 440 × 510 Pixel, ohne dass etwas abgeschnitten wird</li>
+                    <li>Run in the Background and Start at Login are now under Preferences → General. Notify When a Game Starts stays under Games. They work as before</li>
+                    <li xml:lang="de">„Im Hintergrund weiterlaufen“ und „Bei der Anmeldung starten“ stehen jetzt unter „Einstellungen → Allgemein“. „Beim Spielstart benachrichtigen“ bleibt unter „Spiele“. Alle drei funktionieren wie bisher</li>
+                </ul>
 
                 <p>Bug Fixes</p>
                 <p xml:lang="de">Fehlerbehebungen</p>
                 <ul>
                     <li>Preferences → Data → Export no longer writes your SteamGridDB API key into the ZIP file. It stays in Understeer. On another computer, enter it again after the import</li>
                     <li xml:lang="de">„Einstellungen → Daten → Exportieren“ schreibt deinen SteamGridDB-API-Schlüssel nicht mehr in die ZIP-Datei. In Understeer bleibt er erhalten. Auf einem anderen Rechner trägst du ihn nach dem Import neu ein</li>
+                    <li>Choosing a preset again that was not written yet no longer asks to save the values of the wheelbase into it</li>
+                    <li xml:lang="de">Wählst du ein noch nicht geschriebenes Preset erneut aus, fragt Understeer nicht mehr, ob es die Werte der Wheelbase darin speichern soll</li>
+                    <li>The ⋮ menu of a game is easy to read in every theme</li>
+                    <li xml:lang="de">Das ⋮-Menü eines Spiels ist in jedem Theme gut lesbar</li>
+                    <li>If moving a preset into a new folder fails, no empty folder is left behind</li>
+                    <li xml:lang="de">Schlägt das Verschieben eines Presets in einen neuen Ordner fehl, bleibt kein leerer Ordner zurück</li>
                 </ul>
                 <p>Exports made with 2.4.0 or older can still contain the key, so don't share them. If you already passed one on, replace your key on SteamGridDB. Importing older exports works as before.</p>
                 <p xml:lang="de">Exporte aus 2.4.0 oder älter können den Schlüssel noch enthalten, gib sie also nicht weiter. Hast du schon einen weitergegeben, ersetze deinen Schlüssel bei SteamGridDB. Ältere Exporte lassen sich weiterhin importieren.</p>
-
-                <p>Improvements</p>
-                <p xml:lang="de">Verbesserungen</p>
-                <ul>
-                    <li>Run in the Background and Start at Login are now under Preferences → General. Notify When a Game Starts stays under Games. They work as before</li>
-                    <li xml:lang="de">„Im Hintergrund weiterlaufen“ und „Bei der Anmeldung starten“ stehen jetzt unter „Einstellungen → Allgemein“. „Beim Spielstart benachrichtigen“ bleibt unter „Spiele“. Alle drei funktionieren wie bisher</li>
-                </ul>
 
                 <p>Missing from the notes of 2.4.0</p>
                 <p xml:lang="de">Fehlte in den Hinweisen zu 2.4.0</p>
@@ -77,6 +102,19 @@
                     <li xml:lang="de">Seit 2.4.0 wendet Understeer das Preset eines Spiels nicht mehr von selbst an, wenn du die Wheelbase bei schon laufendem Spiel einschaltest, einsteckst oder neu verbindest. Das ist aus Sicherheitsgründen so gewollt: Beim Verbinden werden nur die aktuellen Einstellungen gelesen. Wende das Preset dann selbst an, z. B. über das Menü „Presets“</li>
                     <li>If the wheelbase is connected and its settings can be changed when a game starts, its preset is still applied automatically</li>
                     <li xml:lang="de">Ist die Wheelbase beim Spielstart verbunden und sind ihre Einstellungen änderbar, wird das Preset weiterhin automatisch angewendet</li>
+                </ul>
+
+                <p>Good to know for testing</p>
+                <p xml:lang="de">Gut zu wissen beim Testen</p>
+                <ul>
+                    <li>I can only test with a CSL DD, so reports about other wheelbases help most, above all about switching the wheelbase off and on while a preset is active. Report a Problem… in the main menu is the quickest way</li>
+                    <li xml:lang="de">Ich kann nur mit einer CSL DD testen. Deshalb helfen Berichte zu anderen Wheelbases am meisten, vor allem zum Aus- und Einschalten der Wheelbase bei aktivem Preset. Am schnellsten geht das über „Problem melden …“ im Hauptmenü</li>
+                    <li>A beta must be downloaded by hand from the release page on GitHub. Keep your previous AppImage and back up your settings and presets first</li>
+                    <li xml:lang="de">Eine Beta musst du von Hand über die Release-Seite auf GitHub herunterladen. Behalte dein bisheriges AppImage und sichere vorher deine Einstellungen und Presets</li>
+                    <li>You can go back to 2.4.0. It doesn't show notes, but keeps them when you save, rename or move a preset. Replacing a preset with an import there drops its note</li>
+                    <li xml:lang="de">Du kannst zu 2.4.0 zurückkehren. Es zeigt Notizen nicht an, behält sie aber beim Speichern, Umbenennen und Verschieben eines Presets. Ersetzt du dort ein Preset durch einen Import, geht seine Notiz verloren</li>
+                    <li>If you come from 2.3.3 or older, read the notes of 2.4.0 first: changing values needs the tuning interface of hid-fanatecff 0.3.0 or newer</li>
+                    <li xml:lang="de">Kommst du von 2.3.3 oder älter, lies zuerst die Hinweise zu 2.4.0: Zum Ändern von Werten brauchst du die Tuning-Schnittstelle von hid-fanatecff 0.3.0 oder neuer</li>
                 </ul>
             </description>
         </release>
