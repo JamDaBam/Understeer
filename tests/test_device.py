@@ -2671,6 +2671,65 @@ def test_write_tuning_writes_each_once_in_order(sysfs, tmp_path,
     assert {n: (d / n).read_bytes() for n in kept} == before
 
 
+@pytest.mark.parametrize("pause, kept", [(0, False), (None, True)])
+def test_reports_on_their_way_undo_no_value(sysfs, tmp_path, monkeypatch,
+                                            driver, pause, kept):
+    """As hid-fanatecff does: the wheelbase answers each write with a
+    report of all values as they were then, and it replaces all the driver
+    knows (here: the files) when it comes in 2 ms later. Without a pause
+    that undoes values written meanwhile."""
+    d, _hid = _base(sysfs, tmp_path)
+    now, reports = [0.0], []
+
+    def passes(seconds):
+        now[0] += seconds
+        while reports and reports[0][0] <= now[0]:
+            for name, text in reports.pop(0)[1].items():
+                _set(d, name, text)
+
+    def answered():
+        reports.append((now[0] + 0.002, {n: (d / n).read_text() for n in VALUES}))
+        passes(0.001)
+    driver.after.update(dict.fromkeys(VALUES, answered))
+    monkeypatch.setattr(device.time, "sleep", passes)
+    if pause is not None:
+        monkeypatch.setattr(device, "WRITE_PAUSE_S", pause)
+    guard = device.TuningGuard()
+    wanted = dict(zip(VALUES, (11, 22, 33, 44)))
+    result = device.write_tuning(_permit(guard, _expect(guard, d)), wanted)
+    passes(1)
+    assert result.complete
+    assert ({n: int((d / n).read_text()) for n in VALUES} == wanted) is kept
+
+
+def test_pauses_only_between_values(sysfs, tmp_path, monkeypatch, driver):
+    d, _hid = _base(sysfs, tmp_path)
+    pauses = []
+    monkeypatch.setattr(device.time, "sleep",
+                        lambda s: pauses.append((s, len(driver.writes))))
+    guard = device.TuningGuard()
+    expected = _expect(guard, d)
+    device.write_tuning(_permit(guard, expected, attrs={"FF"}), {"FF": 1})
+    assert pauses == [] and len(driver.writes) == 1
+    driver.writes.clear()
+    device.write_tuning(_permit(guard, expected), dict(zip(VALUES, (1, 2, 3, 4))))
+    assert pauses == [(device.WRITE_PAUSE_S, n) for n in (1, 2, 3)]
+    assert 0.01 <= device.WRITE_PAUSE_S <= 0.05
+
+
+def test_another_slot_during_the_pause_ends_the_batch(sysfs, tmp_path,
+                                                      monkeypatch, driver):
+    d, _hid = _base(sysfs, tmp_path, slot="2")
+    monkeypatch.setattr(device.time, "sleep", lambda _s: _set(d, "SLOT", "3\n"))
+    guard = device.TuningGuard()
+    result = device.write_tuning(_permit(guard, _expect(guard, d)),
+                                 dict(zip(VALUES, (1, 2, 3, 4))))
+    assert result == device.TuningWriteResult(
+        written=("FF",), refused=(("SEN", device.REFUSED_SLOT),),
+        not_tried=("DPR", "FOR"))
+    assert [n for n, _b in driver.writes] == ["FF"]
+
+
 def test_write_tuning_through_a_link_to_the_folder(sysfs, tmp_path, driver):
     """The folder is resolved when the user acts: written there only."""
     d, _hid = _base(sysfs, tmp_path)

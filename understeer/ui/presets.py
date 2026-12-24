@@ -18,7 +18,7 @@ from ..device import (VALUE_MISSING, VALUE_READY, REFUSED_AUTO_READ_ONLY,
                       REFUSED_IDENTITY, REFUSED_INTERFACE, REFUSED_LOCKED,
                       REFUSED_MODE, REFUSED_NOT_PERMITTED, REFUSED_PERMIT,
                       REFUSED_SLOT, REFUSED_SPENT, REFUSED_UNCHANGED,
-                      sample_tuning)
+                      WRITE_PAUSE_S, sample_tuning)
 from ..i18n import _
 from ..names import free_name, menu_label
 from ..settings import (SETTINGS, SETTINGS_BY_ID, SIM_DEFAULTS, TABS, changes,
@@ -1880,12 +1880,48 @@ class PresetsMixin:
             readback={a: observed.get(a) for a in result.written})
         return result, observed, stamp
 
+    # For a problem report: presets looked at again after they were written,
+    # those with a value read back otherwise, and these values of the last one
+    _presets_checked = _presets_otherwise = 0
+    _last_otherwise = ""
+
+    def _record_check(self, path, result):
+        """Log whether the values written of a preset (its result, as read
+        a moment later) are still there, and keep it for a problem report:
+        whether a driver or wheelbase loses some can't be told from here."""
+        read = {a: (result.readback or {}).get(a) for a in result.written}
+        if not read or None in read.values():
+            return                          # not all of them read
+        self._presets_checked += 1
+        otherwise = ", ".join(f"{a} {result.queued[a]} → {v}"
+                              for a, v in read.items() if v != result.queued[a])
+        if not otherwise:
+            log.info("Preset %s: all %d values read back as written", path.name,
+                     len(read))
+            return
+        self._presets_otherwise += 1
+        self._last_otherwise = otherwise
+        log.warning("Preset %s: of %d values written, read back otherwise "
+                    "(written → read): %s; pause between them %d ms", path.name,
+                    len(read), otherwise, round(WRITE_PAUSE_S * 1000))
+
+    def check_details(self):
+        """The line about it in a problem report."""
+        if not self._presets_checked:
+            return "none checked"
+        text = f"{self._presets_checked} checked, "
+        if not self._presets_otherwise:
+            return text + "all as written"
+        return text + (f"{self._presets_otherwise} read back otherwise, "
+                       f"last (written → read): {self._last_otherwise}")
+
     def _check_preset(self, verification):
         """Consume this application's later observation and publish its result."""
         if self._preset_check is not verification:
             return GLib.SOURCE_REMOVE
         self._preset_check = None
         result, observed, stamp = self._read_preset_check(verification)
+        self._record_check(verification.path, result)
         cls = classify(result)
         info = None
         for attr_id, value in observed.items():

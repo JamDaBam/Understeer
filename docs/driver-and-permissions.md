@@ -4,6 +4,7 @@ What Understeer needs from the [hid-fanatecff](https://github.com/gotzl/hid-fana
 
 - [Which driver you need](#which-driver-you-need)
 - [Tested hardware](#tested-hardware)
+- [Values lost while writing](#values-lost-while-writing)
 - [Updating the driver](#updating-the-driver)
 - [Hardware permissions](#hardware-permissions)
 - [Older Understeer rule](#older-understeer-rule)
@@ -28,6 +29,12 @@ The firmware version of the wheelbase needs hid-fanatecff 0.2.3 or newer. The st
 ## Tested hardware
 
 Understeer is developed and tested with a CSL DD and a Podium Steering Wheel GT (firmware 8). Earlier testing used wheelbase firmware 1537. The real-hardware tests for 2.4.0 used firmware 2305 with hid-fanatecff 0.3.2 and covered reading, switching slots and the tuning menu, undo, and saving and applying presets, not every function. Other Fanatec hardware should work as far as hid-fanatecff supports it, but hasn't been tried by me.
+
+## Values lost while writing
+
+hid-fanatecff 0.3.2 can lose a value when several are written right after each other, as for a preset: a report of the wheelbase that comes in meanwhile replaces the values the driver just took. Understeer up to 2.5.0-beta.1 wrote them without a pause. On my CSL DD, one or two of the 16 values of a preset often kept their old value then.
+
+From 2.5.0-beta.2, Understeer waits 20 ms between two values, so a whole preset takes about a third of a second. In my measurements 5 ms were enough, but I could only test with a CSL DD. If Understeer tells you that values were read back otherwise, please [report it](user-guide.md#reporting-problems): the report names these values, your wheelbase and the driver.
 
 ## Updating the driver
 
