@@ -819,10 +819,12 @@ class PresetsMixin:
         self.games_page.refresh()
         self._rebuild_preset_menu()
         self._update_preset_indicator()
+        self._check_apply_offer()
 
     def _preset_status_changed(self):
         """Refresh status where the active preset is already displayed."""
         self._update_preset_indicator()
+        self._check_apply_offer()
         if self._active_preset_note is not None:
             _checked, note = self.tray_preset_mark()
             label = _("Active preset")
@@ -1333,6 +1335,7 @@ class PresetsMixin:
         and what its tiles showed on the wheelbase before is no reference
         for its changes any more. Nothing is written, read or shown."""
         self._cancel_preset_check()
+        self._drop_apply_offer()            # made for the one before
         if self._slot_presets or self._preset_slot is not None:
             log.info("Wheelbase changed: the presets of its slots are forgotten")
         self._slot_presets, self._preset_slot = {}, None
@@ -1605,6 +1608,8 @@ class PresetsMixin:
         the messages, all as classify() tells the result. Returns that
         Classification, None if result is None (it couldn't be told).
         show_name: the application was explicitly requested by the user."""
+        self._drop_apply_offer()
+        self._offline_game = game
         # Whatever it was, a preset was applied in this slot: the one
         # confirmed here before isn't known to be so any more; only one
         # applied as confirmed now is (E9-b, below)
@@ -2182,6 +2187,18 @@ class PresetsMixin:
         title = _("{game} started").format(game=short(game))
         log.info("Notification for %s: preset %s %s", game, name, outcome)
         self._desktop_notify("game-preset", title, text)
+
+    def _game_preset_missing(self, game, preset):
+        """A game started whose preset (its file name) is gone: told in the
+        window and, also while that is open behind the game, on the
+        desktop, unless its notifications are switched off."""
+        text = _("The preset “{name}” set for it no longer exists.").format(
+            name=short(pathlib.Path(preset).stem))
+        self._notify(_("{game} started: {message}").format(game=short(game),
+                                                           message=text))
+        if config.get_setting("game_notifications", True):
+            self._desktop_notify("game-preset", _("{game} started").format(
+                game=short(game)), text)
 
     def _show_changes(self, dialog, diff):
         """Show diff in an Adw.AlertDialog, wide enough for its columns."""

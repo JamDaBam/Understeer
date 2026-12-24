@@ -8,9 +8,9 @@ A modern GTK4/Libadwaita app for tuning Fanatec wheelbases on Linux. It uses the
 
 - **Live tuning:** Changes reach the wheelbase while you move a control, with undo for single settings or everything.
 - **Live input display:** See the steering angle and how far each pedal is pressed.
-- **Presets:** Keep named presets in folders, add notes, compare them with each other or with your current settings, and share them as a file or text.
+- **Presets:** Keep named presets in folders, add notes, compare them with each other or with your current settings, go back to earlier versions of a preset, and share them as a file or text.
 - **Community Library (experimental):** Browse and import presets others shared, or offer one of yours.
-- **Presets per game:** Understeer applies a game's preset once when the game starts, if the wheelbase is connected and its settings can be changed at that moment. It can run in the background with a tray icon for that.
+- **Presets per game:** Understeer applies a game's preset once when the game starts, if the wheelbase is connected and its settings can be changed at that moment. It can run in the background with a tray icon for that. If the wheelbase is only connected later, a notification offers the preset.
 - **Tuning slots and menu:** Switch and name the tuning slots, and choose the Standard or Advanced tuning menu.
 - **Diagnostics:** Check axes, pedals, buttons and LEDs without starting a game.
 - **Your look:** Light or dark, four themes and an accent colour. The app is available in English and German.

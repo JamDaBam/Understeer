@@ -58,6 +58,7 @@ from .setting_tile import (CONTEXT_UNCONFIRMED, DRIVER_NOT_READY, INVALID_VALUE,
                            SettingTile)
 from .dates import date_text
 from .names import label_factory, name_label, short
+from .apply_offer import ApplyOfferMixin
 from .trash_dialog import TrashMixin
 from .library_dialog import LibraryMixin
 from .preset_dialogs import PresetDialogsMixin
@@ -193,7 +194,7 @@ class SwitchFollow:
 
 class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                   LibraryMixin, ShareMixin, PresetDialogsMixin, UpdateCheckMixin,
-                  Adw.ApplicationWindow):
+                  ApplyOfferMixin, Adw.ApplicationWindow):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.set_title("Understeer")
@@ -543,6 +544,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if self._shut_down:
             return
         self._shut_down = True
+        self._drop_apply_offer()
         self.diagnostics_page.leave()
         self.flush_live()
         self.games_page.key_entry.flush()   # an API key still being typed
@@ -573,19 +575,25 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                 _("It applies the presets of your games when they start. "
                   "Open or quit it with its icon in the system tray."))
 
-    def _desktop_notify(self, key, title, body):
-        """A notification of the desktop; clicking it opens the window."""
+    def _desktop_notify(self, key, title, body, button=None):
+        """A notification of the desktop; clicking it opens the window.
+        button: (label, action, its target), for one more thing to do."""
         note = Gio.Notification.new(title)
         note.set_body(body)
+        # Else a click on it isn't reported, e.g. by KDE
+        note.set_default_action("app.open-window")
         # Without an installed .desktop file the desktop knows no icon
         if APP_ICON.is_file():
             note.set_icon(Gio.FileIcon.new(Gio.File.new_for_path(str(APP_ICON))))
+        if button is not None:
+            note.add_button_with_target(*button)
         self.get_application().send_notification(key, note)
 
     def show_again(self, token=None):
         """Show the window (again). token: Wayland activation token."""
         if token:
             self.set_startup_id(token)
+        offer = self._drop_apply_offer()
         if self._in_background:
             self._in_background = False
             log.info("Window shown again")
@@ -595,6 +603,10 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             # game that started meanwhile
             if not self.pending:
                 self._reload_from_device()
+            # What the notification offered is offered here instead
+            if (offer is not None and self._offer_holds(offer.path)
+                    and not self._tuning_edits_blocked()):
+                self._notify_not_written()
         self.present()
         GLib.idle_add(lambda: self._show_news() and False)   # after an update
         GLib.idle_add(lambda: self._start_update_check() and False)
@@ -1657,11 +1669,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             # One chosen without a wheelbase is only offered: writing it can
             # change the force while the wheel is held
             if self._preset_not_written() and not self._tuning_edits_blocked():
-                self._notify(
-                    _("Wheelbase connected. Preset “{name}” has not been "
-                      "written yet.").format(name=short(self._active_name())),
-                    _("Apply Now"),
-                    lambda path=self.active_preset: self._apply_not_written(path))
+                self._notify_not_written()
+                self._offer_apply()         # on the desktop, in the background
             else:
                 self._notify(_("Wheelbase connected"))
         elif had_device:
@@ -3401,8 +3410,14 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             return GLib.SOURCE_CONTINUE
         running = {g["game"] for g in self.games_page.games
                    if games.is_running(g["game"], running)}
-        started, stopped = self._game_watch.update(running)
+        try:
+            launches = (games.steam_launches()
+                        if any(g.startswith("steam:") for g in running) else None)
+        except OSError:
+            launches = None
+        started, stopped = self._game_watch.update(running, launches)
         self.games_page.set_running(self._game_watch.running)
+        self._check_apply_offer()           # e.g. for a game that has ended
         for game in self.games_page.games:
             if game["game"] in stopped:
                 log.info("Game stopped: %s (%s)", game["name"], game["game"])
@@ -3415,6 +3430,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             if game["auto"] and game["preset"] and path is None:
                 log.warning("Preset %s of %s no longer exists", game["preset"],
                             game["name"])
+                self._game_preset_missing(game["name"], game["preset"])
             if game["auto"] and path is not None:
                 # Bound to the wheelbase as the start is seen; refused, it
                 # is told and never tried again for this start

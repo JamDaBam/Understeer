@@ -342,6 +342,28 @@ def running_games(proc=None):
     return found
 
 
+def steam_launches(proc=None):
+    """{"steam:<appid>": {(pid, start time), ...}}: the process Steam starts
+    a game under ("reaper SteamLaunch AppId=<appid> -- ..."). It lasts until
+    the game has ended, also while a launcher restarts the game itself."""
+    found = {}
+    for pid_dir in (proc or PROC).iterdir():
+        if not pid_dir.name.isdigit():
+            continue
+        try:
+            argv = (pid_dir / "cmdline").read_bytes().split(b"\0", 3)
+        except OSError:
+            continue
+        if (len(argv) < 3 or argv[0].rsplit(b"/", 1)[-1] != b"reaper"
+                or argv[1] != b"SteamLaunch" or not argv[2].startswith(b"AppId=")):
+            continue
+        appid = argv[2][len(b"AppId="):].decode(errors="replace")
+        start = _start_time(pid_dir)
+        if appid.isdigit() and start:       # 0: just ended
+            found.setdefault(steam_id(appid), set()).add((pid_dir.name, start))
+    return found
+
+
 def is_running(game_id, running):
     """Whether the game with this id is among running_games()."""
     if game_id in running:
@@ -398,7 +420,8 @@ class StartWatch:
     A game counts as started once, when it shows up; while it runs, nothing
     is reported again, so changes the user makes are kept. It counts as
     stopped only after it was gone for GONE_SECONDS, so a launcher that
-    restarts the game process doesn't look like a second start.
+    restarts the game process doesn't look like a second start. A game Steam
+    started anew counts as started at once, however short it was gone.
     The application keeps one StartWatch, so rebuilding the window (e.g.
     after changing the language) doesn't forget which games already run.
     """
@@ -408,19 +431,28 @@ class StartWatch:
         self.clock = clock
         self.running = set()        # started and not yet stopped
         self._missing = {}          # id -> when it was first seen gone
+        self._launches = {}         # id -> its launches by Steam last seen
 
-    def update(self, active):
-        """Ids of the games running now -> (started, stopped)."""
+    def update(self, active, launches=None):
+        """Ids of the games running now -> (started, stopped). launches:
+        those of them started by Steam, see steam_launches()."""
         now = self.clock()
         active = set(active)
         for game_id in active:
             self._missing.pop(game_id, None)
         started = active - self.running
+        for game_id, seen in (launches or {}).items():
+            if game_id not in active or not seen:
+                continue
+            if seen.isdisjoint(self._launches.get(game_id, seen)):
+                started.add(game_id)
+            self._launches[game_id] = set(seen)
         for game_id in self.running - active:
             self._missing.setdefault(game_id, now)
         stopped = {g for g, since in self._missing.items()
                    if now - since >= self.gone_seconds}
         for game_id in stopped:
             del self._missing[game_id]
+            self._launches.pop(game_id, None)
         self.running = (self.running | active) - stopped
         return started, stopped

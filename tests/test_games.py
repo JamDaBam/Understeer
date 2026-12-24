@@ -556,6 +556,61 @@ def test_stop_after_grace_then_new_start():
     assert watch.update({"steam:1"}) == ({"steam:1"}, set())
 
 
+def test_started_anew_by_steam_counts_at_once():
+    clock = Clock()
+    watch = games.StartWatch(10, clock)
+    first, second = {"steam:1": {("10", 500)}}, {"steam:1": {("20", 900)}}
+    assert watch.update({"steam:1"}, first) == ({"steam:1"}, set())
+    clock.now += 2
+    assert watch.update({"steam:1"}, first) == (set(), set())
+    # Gone for a moment, or not even seen gone: another launch either way
+    clock.now += 2
+    assert watch.update(set(), {}) == (set(), set())
+    clock.now += 2
+    assert watch.update({"steam:1"}, second) == ({"steam:1"}, set())
+    clock.now += 2
+    assert watch.update({"steam:1"}, second) == (set(), set())
+    assert watch.update({"steam:1"}, first) == ({"steam:1"}, set())
+    assert watch.running == {"steam:1"}
+
+
+def test_game_restarted_by_its_launcher_is_no_new_start():
+    clock = Clock()
+    watch = games.StartWatch(10, clock)
+    launch = {"steam:1": {("10", 500)}}
+    watch.update({"steam:1"}, launch)
+    clock.now += 2
+    assert watch.update(set(), {}) == (set(), set())
+    clock.now += 2
+    assert watch.update({"steam:1"}, launch) == (set(), set())
+    # A launch not seen for a moment, or first seen later, is none either
+    assert watch.update({"steam:1"}, {}) == (set(), set())
+    assert watch.update({"steam:1"}, launch) == (set(), set())
+    watch.update({"steam:1", "steam:2"})
+    assert watch.update({"steam:1", "steam:2"},
+                        {**launch, "steam:2": {("11", 600)}}) == (set(), set())
+    # Launches of games not set up change nothing
+    assert watch.update({"steam:1", "steam:2"}, {"steam:3": {("12", 1)}}) == (set(), set())
+
+
+def test_steam_launches(tmp_path):
+    def process(pid, *argv, start=700):
+        folder = tmp_path / str(pid)
+        folder.mkdir()
+        (folder / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        (folder / "stat").write_text(f"{pid} (rea) per) S " + "0 " * 18 + f"{start} 0 0")
+    process(10, "/s/reaper", "SteamLaunch", "AppId=42", "--", "/g/game")
+    process(11, "/s/launch-client", "--", "/s/reaper", "SteamLaunch", "AppId=42", "--")
+    process(12, "/g/game")
+    process(13, "/s/reaper", "SteamLaunch", "AppId=x", "--", "/g/game")
+    process(14, "/s/reaper", "SteamLaunch")
+    process(15, "/s/reaper", "SteamLaunch", "AppId=7", "--", "/g/other", start=900)
+    (tmp_path / "16").mkdir()                   # ended meanwhile
+    (tmp_path / "self").mkdir()
+    assert games.steam_launches(tmp_path) == {
+        "steam:42": {("10", 700)}, "steam:7": {("15", 900)}}
+
+
 def test_games_tracked_separately():
     clock = Clock()
     watch = games.StartWatch(10, clock)

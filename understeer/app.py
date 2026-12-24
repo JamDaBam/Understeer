@@ -7,7 +7,7 @@ from . import (APP_ICON, APP_ID, DATA_DIR, background, config, games, i18n, log,
 from .device import TuningGuard
 from .ui.window import SwitchFollow, TunerWindow  # also selects the GTK version
 from .i18n import _
-from .ui import theme, toolkit_versions
+from .ui import apply_offer, theme, toolkit_versions
 from .ui.tray import Tray
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
@@ -69,6 +69,15 @@ class TunerApplication(Adw.Application):
         quit_action = Gio.SimpleAction.new("quit", None)
         quit_action.connect("activate", lambda *a: self.quit_all())
         self.add_action(quit_action)
+        # A click on a notification (TunerWindow._desktop_notify())
+        opened = Gio.SimpleAction.new("open-window", None)
+        opened.connect("activate", lambda *a: self._tray_open(None))
+        self.add_action(opened)
+        # The button of a notification (ui/apply_offer.py)
+        offered = Gio.SimpleAction.new(apply_offer.ACTION, GLib.VariantType.new("s"))
+        offered.connect("activate", lambda _a, token: self._apply_offered(
+            token.get_string()))
+        self.add_action(offered)
         self.set_accels_for_action("app.quit", ["<Control>q"])
         background.refresh_autostart()      # e.g. the AppImage moved
         trash.expire()                      # older than trash.KEEP_DAYS
@@ -146,6 +155,11 @@ class TunerApplication(Adw.Application):
         win = self._main_window()
         if win is not None:
             win.apply_from_tray(pathlib.Path(key), bound)
+
+    def _apply_offered(self, token):
+        win = self._main_window()
+        if win is not None:
+            win.apply_offered(token)
 
     def quit_all(self, restart=None):
         """Quit for real, also when running in the background; first
