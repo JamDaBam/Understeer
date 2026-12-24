@@ -15986,6 +15986,95 @@ def steps(win):
               and win.device_values["FF"] == 64, "as the next steps expect")
     yield "apply once connected", apply_once_connected
 
+    def confirmed_after_reconnecting():
+        """An applied preset, the wheelbase switched off and on: confirmed
+        again once its values were read twice as the preset has them, by
+        reading only. Not with another value, in another slot, or if
+        something changed in between."""
+        kept = config.preset_path("Reconnect Test")
+        config.write_preset(kept, "Reconnect Test", {"FF": 35, "SHO": 50})
+        path = win.device_path
+        glob, sho = device.SYSFS_GLOB, int((dev / "SHO").read_text())
+        slot = win.device_values["SLOT"]
+
+        def off_and_on(**values):
+            """Applied, off, its own values changed meanwhile, on again."""
+            win._apply_preset(kept, bound=win._capture_values())
+            complete_preset_readback()
+            check(win.preset_state == "applied", f"applied: {win.preset_state}")
+            for on in (False, True):
+                device.SYSFS_GLOB = glob if on else str(scratch / "sysfs" / "none" / "*")
+                if on and values:
+                    wb_report(**values)
+                win._detect_device()
+            check(win.device_path == path and win.preset_state == "unconfirmed"
+                  and win._reconnect_check is not None,
+                  f"on again, first not confirmed: {win.preset_state}")
+            return drv.mark()
+
+        def look():
+            request = win._reconnect_check
+            win._check_reconnected(request)
+            win._check_reconnected(request)         # once only
+        try:
+            mark = off_and_on()
+            before = toast()
+            check(settle(lambda: win.preset_state == "applied", 3),
+                  f"confirmed by itself: {win.preset_state}")
+            check(since(mark) == [] and toast() == before
+                  and win.preset_label.get_label() == "Reconnect Test"
+                  and win._confirmed_here is not None and not win._preset_unwritten,
+                  f"only read, nothing told: {since(mark)} {toast()!r}")
+            mark = off_and_on(FF=20)
+            look()
+            check(win.preset_state == "unconfirmed" and since(mark) == []
+                  and win.preset_label.get_label() == "Reconnect Test ? •",
+                  f"another value: {win.preset_label.get_label()}")
+            # The first read as the preset, the second not, and the other
+            # way round (what the driver showed at first)
+            mark = off_and_on()
+            wb_report(SHO=70)
+            look()
+            check(win.preset_state == "unconfirmed" and since(mark) == [],
+                  f"changed since the first read: {win.preset_state}")
+            mark = off_and_on(SHO=70)
+            wb_report(SHO=50)
+            look()
+            check(win.preset_state == "unconfirmed" and since(mark) == [],
+                  f"otherwise at first: {win.preset_state}")
+            # Another slot chosen on the wheelbase before the second read
+            mark = off_and_on()
+            wb_report(SLOT=2 if slot != 2 else 3)
+            look()
+            check(win.preset_state != "applied" and since(mark) == [],
+                  f"another slot: {win.preset_state}")
+            wb_report(SLOT=slot or "auto")
+            win._load_from_device()
+            # Gone again before the second read; its file changed meanwhile
+            off_and_on()
+            request = win._reconnect_check
+            win._detect_device()
+            win._check_reconnected(request)
+            check(win.preset_state == "unconfirmed", "connected anew: that look is void")
+            off_and_on()
+            config.write_preset(kept, "Reconnect Test", {"FF": 36, "SHO": 50})
+            look()
+            check(win.preset_state == "unconfirmed", "its file holds other values")
+        finally:
+            # As the step before left it
+            device.SYSFS_GLOB = glob
+            win.device_path = None
+            win._apply_preset(bg_preset, game="BeamNG", bound=win._capture_values())
+            win.device_path = path
+            wb_report(FF=64, SHO=sho, SLOT=slot or "auto")
+            win._load_from_device()
+            kept.unlink()
+            win._presets_changed()
+            notes.clear()
+        check(win.active_preset == bg_preset and win.preset_state == "offline"
+              and win.device_values["FF"] == 64, "as the next steps expect")
+    yield "confirmed after reconnecting", confirmed_after_reconnecting
+
     def preset_from_tray():
         tray_preset = config.preset_path("Tray Test")
         config.write_preset(tray_preset, "Tray Test", {"FF": 30})

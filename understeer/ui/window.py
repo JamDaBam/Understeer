@@ -295,6 +295,9 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._confirmed_here = None
         self._slot_confirmed = {}
         self._preset_check = None
+        # A wheelbase got connected with a preset active: whether its values
+        # are still to be looked at, and what for (_follow_reconnect())
+        self._reconnect_due, self._reconnect_check = False, None
         self._preset_display_request = None
         self._preset_baselines = {}
         self._preset_write_context = None
@@ -1817,6 +1820,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._set_driver_status()
         self._preset_unobserved(a for a, (state, _c) in self.value_states.items()
                                 if state == UNOBSERVED)
+        if valid:
+            self._follow_reconnect()
         self._update_preset_indicator()
         self._update_mode_switch()
 

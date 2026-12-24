@@ -44,6 +44,7 @@ OFFLINE_STATE = "offline"           # loaded without a wheelbase
 SAVED_STATE = "saved"               # saved from the settings shown
 _KEEP = object()                    # _set_active_preset(): as it was
 PRESET_READBACK_MS = 250            # an observation in a later main loop turn
+RECONNECT_CHECK_MS = 1000           # the driver may show other values at first
 
 # Why values aren't written that the guard doesn't tell (its own reasons:
 # device.REFUSED_*). For the log and refusal_text(), never shown as such.
@@ -1318,13 +1319,69 @@ class PresetsMixin:
         # Values pending were bound to the one before: never written to
         # this one (reading it, _load_from_device(), drops them too)
         self._values_expected = None
+        self._reconnect_check, self._reconnect_due = None, False
         if self.active_preset is None:
             return
         self._preset_unwritten = True
         self.preset_adjusted = {}
         if self.preset_state in (APPLIED_STATE, LIMITED_STATE, PENDING_STATE):
             self.preset_state = UNCONFIRMED_STATE
+        self._reconnect_due = self.preset_state == UNCONFIRMED_STATE
         self._presets_changed()
+
+    def _follow_reconnect(self):
+        """After the first full read of a wheelbase that got connected: look
+        a little later whether it has the values of the active preset, not
+        confirmed since the wheelbase was gone (_check_reconnected())."""
+        due, self._reconnect_due = self._reconnect_due, False
+        if (due and self.active_preset is not None
+                and self.preset_state == UNCONFIRMED_STATE):
+            request = (self.active_preset, self._read_context)
+            self._reconnect_check = request
+            GLib.timeout_add(RECONNECT_CHECK_MS, self._check_reconnected, request)
+
+    def _check_reconnected(self, request):
+        """Read the settings of the active preset again: confirmed if every
+        one of them was read twice as the preset has it, in the same slot
+        and tuning menu with nothing seen changed. Else it stays not
+        confirmed. Only reads, and tells nothing but the mark at its name."""
+        if self._reconnect_check is not request:
+            return GLib.SOURCE_REMOVE
+        self._reconnect_check = None
+        path, read_context = request
+        context = self._verification_context()
+        if (context is None or context[0] != read_context or self.pending
+                or self.active_preset != path or self.preset_state != UNCONFIRMED_STATE
+                or self._unobserved_of(self.active_values)):
+            return GLib.SOURCE_REMOVE
+        try:
+            name, values, ignored = self._read_preset_parts(path)
+        except (OSError, ValueError):
+            return GLib.SOURCE_REMOVE
+        used = tuple(a for a in values if a in self.rows and self.rows[a].has_value)
+        if values != self.active_values or not used:
+            return GLib.SOURCE_REMOVE
+        result, observed, stamp = self._read_preset_check(_PresetCheck(
+            path, name, PresetApply(
+                requested=values, ignored=ignored, assumed=used,
+                skipped=tuple(a for a in values if a not in used)),
+            context, None, False, MappingProxyType({}), (), False, False),
+            state=UNCONFIRMED_STATE)
+        cls = classify(result)
+        if cls.outcome != APPLIED:
+            log.info("Preset %s: not confirmed after connecting", path.name)
+            return GLib.SOURCE_REMOVE
+        shown = {a: v for a, v in observed.items() if self.rows[a].get() == v}
+        info = self._slot_confirmation(
+            path, values, result, shown,
+            LIMITED_STATE if cls.limited else APPLIED_STATE, stamp)
+        if info is not None:
+            log.info("Preset %s: its values read after connecting", path.name)
+            self._confirmed_here = info
+            self._preset_unwritten = False
+            self.preset_state = info.state
+            self._preset_status_changed()
+        return GLib.SOURCE_REMOVE
 
     def _remove_preset_from_slot(self):
         """Take the active preset out of the slot: no preset is active any
@@ -1769,11 +1826,12 @@ class PresetsMixin:
         self.preset_state = UNCONFIRMED_STATE
         self._presets_changed()
 
-    def _read_preset_check(self, verification):
-        """Read every applicable value within one verified context."""
+    def _read_preset_check(self, verification, state=CHECKING_STATE):
+        """Read every applicable value within one verified context, while
+        the preset is known as state."""
         result = verification.result
         stamp = self._preset_file_stamp(verification.path)
-        if (self.active_preset != verification.path or self.preset_state != CHECKING_STATE
+        if (self.active_preset != verification.path or self.preset_state != state
                 or self._verification_context() != verification.context
                 or not self._preset_file_matches(verification, stamp)):
             return result, {}, stamp
