@@ -3,7 +3,7 @@ column, section headings, grids of tiles and the dashed tiles that make
 something new."""
 import weakref
 
-from gi.repository import Adw, GLib, GObject, Gtk
+from gi.repository import Adw, Gdk, GLib, GObject, Gtk
 
 SIDES = ("top", "bottom", "start", "end")
 # How wide the content of a page gets in a large window: more than a
@@ -179,17 +179,142 @@ def tile_grid(min_per_line=1, max_per_line=5, columns=None):
                     row_spacing=12, valign=Gtk.Align.START, vexpand=False)
 
 
+def _place(child, x, y, width, height):
+    place = Gdk.Rectangle()
+    place.x, place.y, place.width, place.height = x, y, width, height
+    child.size_allocate(place, -1)
+
+
+def _shown(widget):
+    child = widget.get_first_child()
+    while child is not None:
+        if child.should_layout():
+            yield child
+        child = child.get_next_sibling()
+
+
+class _FlowLayout(Gtk.LayoutManager):
+    """Widgets next to each other, each as wide as it would like to be, in
+    as many lines as the width needs (Adw.WrapBox needs Libadwaita 1.7)."""
+
+    def __init__(self, spacing):
+        super().__init__()
+        self.spacing = spacing
+
+    def do_get_request_mode(self, widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def _lines(self, widget, width):
+        """[(height, [(child, width)])] for this width, -1: a single line."""
+        lines, used = [], 0
+        for child in _shown(widget):
+            minimum, size = child.measure(Gtk.Orientation.HORIZONTAL, -1)[:2]
+            if width >= 0:
+                size = max(minimum, min(size, width))
+            if lines and (width < 0 or used + self.spacing + size <= width):
+                lines[-1].append((child, size))
+                used += self.spacing + size
+            else:
+                lines.append([(child, size)])
+                used = size
+        return [(max(c.measure(Gtk.Orientation.VERTICAL, w)[1] for c, w in line),
+                 line) for line in lines]
+
+    def do_measure(self, widget, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            sizes = [c.measure(orientation, -1)[:2] for c in _shown(widget)]
+            return (max((s[0] for s in sizes), default=0),
+                    sum(s[1] for s in sizes)
+                    + self.spacing * max(0, len(sizes) - 1), -1, -1)
+        lines = self._lines(widget, for_size)
+        height = (sum(h for h, _line in lines)
+                  + self.spacing * max(0, len(lines) - 1))
+        return height, height, -1, -1
+
+    def do_allocate(self, widget, width, _height, _baseline):
+        y = 0
+        for height, line in self._lines(widget, width):
+            x = 0
+            for child, size in line:
+                _place(child, x, y, size, height)
+                x += size + self.spacing
+            y += height + self.spacing
+
+
+class _HeadLayout(Gtk.LayoutManager):
+    """A text and what belongs at its end: side by side if there is room
+    for both, else the second below the text."""
+    TEXT = 260      # room a long text needs next to it before that
+
+    def __init__(self, spacing, line_spacing):
+        super().__init__()
+        self.spacing = spacing
+        self.line_spacing = line_spacing
+
+    def do_get_request_mode(self, widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def _beside(self, text, suffix, width):
+        """How wide suffix is next to text, None: it goes below."""
+        minimum, natural = text.measure(Gtk.Orientation.HORIZONTAL, -1)[:2]
+        size = suffix.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+        room = max(minimum, min(natural, self.TEXT)) + self.spacing + size
+        return size if width < 0 or room <= width else None
+
+    def do_measure(self, widget, orientation, for_size):
+        text, suffix = _shown(widget)
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            one, two = (c.measure(orientation, -1) for c in (text, suffix))
+            return max(one[0], two[0]), one[1] + self.spacing + two[1], -1, -1
+        size = self._beside(text, suffix, for_size)
+        if size is not None:
+            rest = -1 if for_size < 0 else for_size - self.spacing - size
+            height = max(text.measure(orientation, rest)[1],
+                         suffix.measure(orientation, size)[1])
+        else:
+            height = (text.measure(orientation, for_size)[1] + self.line_spacing
+                      + suffix.measure(orientation, for_size)[1])
+        return height, height, -1, -1
+
+    def do_allocate(self, widget, width, height, _baseline):
+        text, suffix = _shown(widget)
+        size = self._beside(text, suffix, width)
+        if size is not None:
+            _place(text, 0, 0, width - self.spacing - size, height)
+            _place(suffix, width - size, 0, size, height)
+            return
+        above = text.measure(Gtk.Orientation.VERTICAL, width)[1]
+        below = above + self.line_spacing
+        _place(text, 0, 0, width, above)
+        _place(suffix, 0, below, width, height - below)
+
+
+def flow_row(spacing=6):
+    """A box whose widgets wrap to more lines in a narrow window."""
+    row = Gtk.Box()
+    row.set_layout_manager(_FlowLayout(spacing))
+    return row
+
+
+def _head(text, suffix):
+    head = Gtk.Box()
+    head.set_layout_manager(_HeadLayout(12, 6))
+    head.append(text)
+    head.append(suffix)
+    return head
+
+
 def section(column, title, description=None, suffix=None):
     """A section heading in column, with a line about it and a widget at
-    its end (e.g. buttons)."""
-    head = Gtk.Box(spacing=12)
-    label = Gtk.Label(label=title, xalign=0, hexpand=True)
+    its end (e.g. buttons), below it where there is no room."""
+    label = Gtk.Label(label=title, xalign=0, hexpand=True, wrap=True,
+                      natural_wrap_mode=Gtk.NaturalWrapMode.NONE)
     label.add_css_class("section-title")
-    head.append(label)
     if suffix is not None:
         suffix.set_valign(Gtk.Align.END)
-        head.append(suffix)
-    column.append(head)
+        column.append(_head(label, suffix))
+    else:
+        column.append(label)
     if description:
         section_text(column, description)
 
@@ -203,6 +328,15 @@ def section_text(column, text):
     column.append(desc)
 
 
+def wrap_heading(label):
+    """Let a centred label take more lines, but only where there is no room
+    for it in one. Returns it."""
+    label.set_wrap(True)
+    label.set_natural_wrap_mode(Gtk.NaturalWrapMode.NONE)
+    label.set_justify(Gtk.Justification.CENTER)
+    return label
+
+
 def tab_row(stack, tabs):
     """A row of tab buttons above stack, as above the settings of the
     Tuning view. tabs: [(key, title, page)]; the first is shown. Returns
@@ -211,6 +345,8 @@ def tab_row(stack, tabs):
     buttons = {}
     for key, title, page in tabs:
         button = Gtk.ToggleButton(label=title, css_classes=["flat", "tab"])
+        # Long names take two lines where they don't fit next to each other
+        wrap_heading(button.get_child())
         if buttons:
             button.set_group(next(iter(buttons.values())))
         button.connect("toggled", lambda b, k=key: b.get_active() and
@@ -225,15 +361,18 @@ def tab_row(stack, tabs):
 
 
 def page_head(column, intro, buttons=()):
-    """The line about a page, with its buttons at the end."""
-    head = Gtk.Box(spacing=12)
+    """The line about a page, with its buttons at the end, below it where
+    there is no room."""
     label = Gtk.Label(label=intro, xalign=0, wrap=True, hexpand=True)
     label.add_css_class("dim-label")
-    head.append(label)
+    if not buttons:
+        column.append(label)
+        return
+    row = flow_row(12)
+    row.set_valign(Gtk.Align.START)
     for button in buttons:
-        button.set_valign(Gtk.Align.START)
-        head.append(button)
-    column.append(head)
+        row.append(button)
+    column.append(_head(label, row))
 
 
 def level_bar(**props):
@@ -260,7 +399,7 @@ def dashed_tile(icon, title, hint=None, action=None, clicked=None):
     image.add_css_class("tile-icon")
     image.set_halign(Gtk.Align.CENTER)
     inner.append(image)
-    inner.append(Gtk.Label(label=title, css_classes=["heading"]))
+    inner.append(wrap_heading(Gtk.Label(label=title, css_classes=["heading"])))
     if hint:
         label = Gtk.Label(label=hint, wrap=True, max_width_chars=30,
                           justify=Gtk.Justification.CENTER)

@@ -110,7 +110,7 @@ class SettingTile:
         value_line.append(self.id_label)
         body.append(value_line)
         self.value_line = value_line
-        self.compact = False
+        self.compact = self.narrow = False
 
         # Control
         if kind == "choice":
@@ -165,17 +165,27 @@ class SettingTile:
         if compact:
             self.value_label.set_hexpand(False)
             self.value_label.set_valign(Gtk.Align.CENTER)
-            self.value_label.set_ellipsize(Pango.EllipsizeMode.NONE)
             self.head.append(self.value_label)
         else:
             self.value_label.set_hexpand(True)
             self.value_label.set_valign(Gtk.Align.FILL)
-            self.value_label.set_ellipsize(Pango.EllipsizeMode.END)
             self.value_line.prepend(self.value_label)
         self.head.set_spacing(6 if compact else 10)
         self.info_btn.set_visible(not compact)
+        self._update_ellipsize()
         self._update_id_line()
         self._update_label()
+
+    def set_narrow(self, narrow):
+        """In a narrow window a long choice may be cut next to the name in
+        a compact tile: the list below shows it whole. A number never is."""
+        self.narrow = narrow
+        self._update_ellipsize()
+
+    def _update_ellipsize(self):
+        cut = not self.compact or (self.narrow and hasattr(self, "combo"))
+        self.value_label.set_ellipsize(Pango.EllipsizeMode.END if cut
+                                       else Pango.EllipsizeMode.NONE)
 
     def _update_id_line(self):
         # In compact tiles only a value that can't be used is told there.

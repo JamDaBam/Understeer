@@ -68,6 +68,7 @@ PLUG_TICKS = 4       # ... and every 4th time (1 s) for a wheelbase plugged in o
 CAPS_TICKS = 8       # ... and every 8th time (2 s) for the hardware functions
 INPUT_SETTLE_MS = 2000  # udev may give access to a new input device a bit later
 GAMES_WATCH_MS = 2000   # how often to look for started games
+MIN_WIDTH, MIN_HEIGHT = 440, 510    # of the window
 DIALOG_MIN_WIDTH = 720  # big dialogs: About, What's New, Preferences, ...
 DIALOG_MIN_HEIGHT = 680
 DIALOG_MAX_WIDTH = 1000
@@ -196,6 +197,9 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         super().__init__(**kwargs)
         self.set_title("Understeer")
         self.set_default_size(1060, 780)
+        # With breakpoints a window no longer gets a minimum size from its
+        # content. Everything fits into this one, see _set_narrow().
+        self.set_size_request(MIN_WIDTH, MIN_HEIGHT)
         layout = config.get_text("layout")
         self.layout = layout if layout in LAYOUTS else "full"
 
@@ -598,13 +602,13 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         """Build the window content; again after the language changed.
 
         The message overlay holds no text and stays, so a shown message
-        survives a rebuild. So does the narrow-window breakpoint, which only
-        calls _set_narrow().
+        survives a rebuild. So do the breakpoints for smaller windows, which
+        only call _set_medium() and _set_narrow().
         """
         if not hasattr(self, "toasts"):
             self.toasts = Adw.ToastOverlay()
             self.set_content(self.toasts)
-            self._narrow = self._medium = False
+            self._narrow = self._medium = self._low = False
             # Below the width the four views need side by side: icons
             # above their names. Added first: of two that match, the one
             # added last applies.
@@ -617,6 +621,11 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             bp.connect("apply", lambda b: self._set_narrow(True))
             bp.connect("unapply", lambda b: self._set_narrow(False))
             self.add_breakpoint(bp)
+            low = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(
+                "max-width: 640sp and max-height: 640sp"))
+            low.connect("apply", lambda b: self._set_narrow(True, low=True))
+            low.connect("unapply", lambda b: self._set_narrow(False))
+            self.add_breakpoint(low)
 
         self._group_summaries = []
         content_view = Adw.ToolbarView()
@@ -626,7 +635,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.slot_dropdown = Gtk.DropDown.new_from_strings(
             [_("Slot {n}").format(n=i) for i in range(1, SLOTS + 1)])
         # Slot names are the user's: short on the button, whole in the list
-        self.slot_dropdown.set_factory(label_factory(chars=16))
+        self.slot_dropdown.set_factory(label_factory(chars=16, least=6))
         self.slot_dropdown.set_list_factory(label_factory(in_list=True))
         self.slot_dropdown.set_tooltip_text(
             _("Tuning slot on the wheelbase that is being edited"))
@@ -635,8 +644,10 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             self._on_slot_selected() if widget is self.slot_dropdown else None)
         header.pack_start(self.slot_dropdown)
 
-        # The active preset's name, ending in "…" when long
-        self.preset_label = name_label(Gtk.Label(label=_("Presets")), chars=24)
+        # The active preset's name, ending in "…" when long. Asks for less
+        # than the slot: with a wide font the header didn't fit otherwise
+        self.preset_label = name_label(
+            Gtk.Label(label=_("Presets"), width_chars=4), chars=24)
         self.preset_button = Gtk.MenuButton(
             child=self.preset_label, always_show_arrow=True)
         self.preset_button.set_tooltip_text(_("Apply or save a preset"))
@@ -679,13 +690,14 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.switcher = Adw.ViewSwitcher(stack=self.views,
                                          policy=Adw.ViewSwitcherPolicy.WIDE)
         # In a narrow window the views move to a bar at the bottom and the
-        # title shows the status instead.
-        self.window_title = Adw.WindowTitle(title="Understeer")
+        # title shows the status instead, without the name of the app: the
+        # slot and the preset need the room.
+        self.window_title = Adw.WindowTitle()
         self.switcher_bar = Adw.ViewSwitcherBar(stack=self.views)
 
         # Shown instead of live writing when there is no write access
         self.pending_bar = Gtk.ActionBar()
-        self.pending_label = Gtk.Label()
+        self.pending_label = Gtk.Label(xalign=0, wrap=True)
         self.pending_bar.pack_start(self.pending_label)
         self.apply_btn = Gtk.Button(label=_("Apply"))
         self.apply_btn.add_css_class("suggested-action")
@@ -723,7 +735,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.diagnostics_page.shown_changed()
         if tab:
             self.tabs.set_visible_child_name(tab)
-        self._set_narrow(self._narrow)
+        self._set_narrow(self._narrow, self._low)
         self._set_medium(self._medium)
         self.toasts.set_child(content_view)
         self._apply_layout()        # the tiles are new
@@ -735,8 +747,12 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.switcher.set_policy(Adw.ViewSwitcherPolicy.NARROW if medium
                                  else Adw.ViewSwitcherPolicy.WIDE)
 
-    def _set_narrow(self, narrow):
-        self._narrow = narrow
+    def _set_narrow(self, narrow, low=False):
+        """narrow: the views in a bar at the bottom, one thing below the
+        other. low: with little height too, so the live strip leaves out the
+        pedals (they are on their tab as well), else a banner or the changes
+        to apply push that bar out of the window."""
+        self._narrow, self._low = narrow, low
         self.header.set_title_widget(self.window_title if narrow else self.switcher)
         self.switcher_bar.set_reveal(narrow)
         self.status_label.set_visible(not narrow)   # the title shows it then
@@ -744,6 +760,12 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                                         else Gtk.Orientation.HORIZONTAL)
         self.live_divider.set_orientation(Gtk.Orientation.HORIZONTAL if narrow
                                           else Gtk.Orientation.VERTICAL)
+        self.live_divider.set_visible(not low)
+        self.strip_pedals.set_visible(not low)
+        self._place_preset_head(low)
+        for tile in self.rows.values():
+            tile.set_narrow(narrow)
+        layout.update_columns()     # the tiles have other minimum widths
 
     def _build_tuning_view(self):
         """Live input on top, the settings below in tabs."""
@@ -2203,6 +2225,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
     def _set_status(self, text):
         self._d1_status_context = None   # a newer status replaces the write notice
         self.window_title.set_subtitle(text)
+        self.window_title.set_tooltip_text(text)
         self.status_label.set_label(text)
         self.status_label.set_tooltip_text(text)    # whole, where cut
 

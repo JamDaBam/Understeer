@@ -1886,23 +1886,33 @@ def _with_folder(names, folder):
 
 
 def set_preset_folder(path, folder):
-    """Move one preset, keeping its other fields. A new folder can also
-    be kept in app.json; if that was refused, move the preset and return
-    False, as with a preset saved into an unkept folder."""
+    """Move one preset, keeping its other fields, then keep a new folder in
+    app.json too. In this order nothing is left of a new folder if the
+    preset can't be written: it is only shown while a preset is in it.
+    Returns whether the folders kept hold it (False: the preset was moved
+    all the same, as with a preset saved into an unkept folder). Raises
+    OSError or ValueError if the preset wasn't moved (WriteUnfinished: if
+    what followed writing it failed)."""
     folder = existing_folder(folder)
     target, text = _plan_preset_folder(path, folder)
     _check_preset_folder_target(target)
-    kept = True
-    if folder is not None and folder.casefold() not in {
-            name.casefold() for name in _kept_folders()}:
-        try:
-            settings = _plan_folder_list(lambda names: _with_folder(names, folder))
-            _check_preset_folder_target(target)
-            _write_folder_list(*settings)
-        except SettingsFileError:
-            kept = False
     write_import_file(target, text)
-    return kept
+
+    def kept():
+        return folder is None or folder.casefold() in {
+            name.casefold() for name in _kept_folders()}
+
+    if kept():
+        return True
+    try:
+        _write_folder_list(*_plan_folder_list(
+            lambda names: _with_folder(names, folder)))
+    except SettingsFileError:
+        return False
+    except WriteUnfinished as e:
+        log.warning("Folder %r: %s", folder, e)
+        return kept()
+    return True
 
 
 def rename_folder(old, new):

@@ -344,7 +344,10 @@ class GamesPage:
 
         button = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu,
                                 halign=Gtk.Align.END, valign=Gtk.Align.START)
-        button.add_css_class("osd")
+        # Only the button on the picture is dark: with the class on the
+        # MenuButton its menu got it too, see-through and without the
+        # colours of the theme
+        button.get_first_child().add_css_class("osd")
         button.add_css_class("circular")
         button.set_margin_top(6)
         button.set_margin_end(6)
@@ -970,7 +973,8 @@ class GamesPage:
                      if games.steam_id(appid) not in added]
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_size_request(420, -1)
+        if not self.window._narrow:
+            box.set_size_request(420, -1)
         search = Gtk.SearchEntry(placeholder_text=_("Search games"))
         listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         listbox.add_css_class("boxed-list")
@@ -1146,7 +1150,8 @@ class GamesPage:
         listbox.connect("row-activated", lambda lb, row: use(row.program))
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_size_request(420, -1)
+        if not self.window._narrow:
+            box.set_size_request(420, -1)
         for w in (fields, suggestions, hint, search_box, scroll):
             box.append(w)
         dialog = Adw.AlertDialog(

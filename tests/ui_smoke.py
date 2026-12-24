@@ -18188,6 +18188,72 @@ def steps(win):
               "active preset kept over relocalize"),
         win._select_page("tuning"))
 
+    def small_windows():
+        """RT-07: the window can get no smaller than what everything in it
+        needs, in the longer language too. With breakpoints GTK doesn't see
+        to that: what didn't fit was cut off."""
+        H, V = Gtk.Orientation.HORIZONTAL, Gtk.Orientation.VERTICAL
+        smallest = (window_module.MIN_WIDTH, window_module.MIN_HEIGHT)
+        check(tuple(win.get_size_request()) == smallest,
+              f"smallest window: {win.get_size_request()}")
+        before = (win._narrow, win._low, win._medium, win.layout)
+        content = win.toasts.get_child()
+        roles = win.axis_roles
+        four = [_inputs.Axis("FANATEC Pedals", n, 0, 255, 0) for n in range(1, 5)]
+        try:
+            # Four pedals in the live strip, the most and widest there are
+            win.axis_roles = dict(zip((a.key for a in four), (
+                "throttle", "brake", "clutch", "handbrake")))
+            win._rebuild_strip_pedals(four)
+            check(len(win.strip_widgets) == 4, "four pedals in the strip")
+            for win.layout in ("compact", "full"):
+                win._apply_layout()
+                for width, narrow, medium in ((smallest[0], True, True),
+                                              (641, False, True),
+                                              (1021, False, False)):
+                    win._set_narrow(narrow, low=narrow)
+                    win._set_medium(medium)
+                    needs = content.measure(H, -1)[0]
+                    check(needs <= width, f"{win.layout}: fits into {width} px: "
+                          f"{needs} px, pages " + ", ".join(
+                              str(win.views.get_child_by_name(k).measure(H, -1)[0])
+                              for k in ("tuning", "presets", "games", "diagnostics")))
+                    needs = content.measure(V, width)[0]
+                    check(needs <= smallest[1],
+                          f"{win.layout}: {width} px wide, fits into the height: {needs}")
+                    check(win.strip_pedals.get_visible() == (not narrow),
+                          "pedals left out of the live strip in a low window only")
+                    check((win.preset_head.get_ancestor(Gtk.ScrolledWindow)
+                           is not None) == narrow,
+                          "head of the presets scrolls in a low window only")
+            # The buttons next to the heading wrap below it instead
+            row = win.preset_selection.button.get_parent()
+            head = row.get_parent()
+            check(head.measure(V, smallest[0])[0] > head.measure(V, 1021)[0]
+                  and row.measure(V, 300)[0] > row.measure(V, 1021)[0],
+                  "the buttons of the presets wrap")
+        finally:
+            win.layout = before[3]
+            win._apply_layout()
+            win._set_narrow(*before[:2])
+            win._set_medium(before[2])
+            win.axis_roles = roles
+            win._rebuild_axes_list()
+    yield "small windows", small_windows
+
+    def game_menu_readable():
+        """RT-08: the button on a picture is dark, its menu has the colours
+        of the theme: below a widget with "osd" it was see-through."""
+        button = win.games_page._game_menu(
+            {"game": "dummy:menu", "name": "Menu", "preset": None, "auto": False})
+        above, found = button.get_popover(), []
+        while above is not None:
+            found += [c for c in above.get_css_classes() if c == "osd"]
+            above = above.get_parent()
+        check(not found and button.get_first_child().has_css_class("osd"),
+              f"game menu in the colours of the theme: {found}")
+    yield "game menu readable", game_menu_readable
+
     def share_german():
         menu = win._share_menu(share["path"])
         section = menu.get_item_link(menu.get_n_items() - 1, "section")

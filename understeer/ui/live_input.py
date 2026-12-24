@@ -185,6 +185,11 @@ class LiveInputMixin:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             name = Gtk.Label(xalign=0, label=_(dict(AXIS_ROLES)[role]) if role
                              else _("Axis {name}").format(name=axis.name))
+            # All as wide as the longest: four of them didn't fit next to
+            # the steering in a window of medium width
+            name.set_ellipsize(Pango.EllipsizeMode.END)
+            name.set_width_chars(5)
+            box.set_tooltip_text(name.get_label())
             name.add_css_class("dim-label")
             bar = layout.level_bar(css_classes=["strip-bar"])
             value = Gtk.Label(xalign=0)

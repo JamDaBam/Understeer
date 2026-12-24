@@ -38,16 +38,18 @@ def cap_row(row, title_lines=2, subtitle_lines=2):
     return row
 
 
-def label_factory(texts=None, chars=LIST_CHARS, in_list=False):
+def label_factory(texts=None, chars=LIST_CHARS, in_list=False, least=-1):
     """Rows of a Gtk.DropDown of strings as labels ending in "…" when long.
 
     texts: what to show instead, one per row, e.g. only a preset's name on
     the button and "Folder – Name" in the list. in_list: for the list that
-    opens, whose entries are as wide as their text, up to chars."""
+    opens, whose entries are as wide as their text, up to chars. least: the
+    characters that stay readable in the narrowest window."""
     factory = Gtk.SignalListItemFactory()
 
     def setup(_f, item):
-        item.set_child(name_label(Gtk.Label(xalign=0), chars=chars))
+        item.set_child(name_label(Gtk.Label(xalign=0, width_chars=least),
+                                  chars=chars))
 
     def bind(_f, item):
         text = item.get_item().get_string() if texts is None \
