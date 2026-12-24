@@ -8,7 +8,7 @@ from types import MappingProxyType
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
-from .. import config, sharing, trash
+from .. import config, preset_search, sharing, trash
 from ..apply_result import (APPLIED, CHECKING, EMPTY, FAILED, MISMATCH, NO_DEVICE,
                             NONE_APPLICABLE, NOT_KNOWN, PARTLY, PENDING,
                             UNCONFIRMED, UNREAD, UNVERIFIED, WRITE_FAILED,
@@ -24,6 +24,7 @@ from ..names import free_name, menu_label
 from ..settings import (SETTINGS, SETTINGS_BY_ID, SIM_DEFAULTS, TABS, changes,
                         fit_step, format_value)
 from . import files, layout
+from .edge_scroll import EdgeScroll
 from .names import cap_row, full_name_tip, join_names, name_label, short
 from .selection import Selection
 from .setting_tile import OBSERVED, UNOBSERVED
@@ -374,7 +375,15 @@ class PresetsMixin:
     applied or saved preset, self.active_values the values stored in it."""
 
     def _build_presets_page(self):
+        """The heading with its buttons and the search stay in place, the
+        presets scroll below them."""
         page, column = layout.scroll_page()
+        column.set_margin_top(6)
+        page.add_css_class("undershoot-top")    # a line while scrolled down
+        self.preset_scroll = EdgeScroll(page, self._mark_drop_target)
+        head = layout.margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                                      spacing=6), 12, ("top", "start", "end"))
+        head.set_margin_bottom(6)
         bring = Gtk.Box(spacing=6)
         for label, tip, action in (
                 (_("Import File…"), _("Add a preset shared as a file"),
@@ -392,9 +401,20 @@ class PresetsMixin:
             lambda keys: self._delete_presets([pathlib.Path(k) for k in keys]))
         bring.append(self._trash_button("preset"))
         bring.append(self.preset_selection.button)
-        layout.section(column, _("Saved Presets"),
-                      _("Saves all current settings under a name in "
-                        "~/.config/Understeer/."), bring)
+        layout.section(head, _("Saved Presets"), suffix=bring)
+        # What was searched for stays when the page is built again, e.g. in
+        # another language
+        before = getattr(self, "preset_search_entry", None)
+        entry = self.preset_search_entry = Gtk.SearchEntry(
+            placeholder_text=_("Search presets"), halign=Gtk.Align.START,
+            margin_start=6, max_width_chars=40)
+        entry.update_property([Gtk.AccessibleProperty.LABEL], [_("Search presets")])
+        entry.set_text(before.get_text() if before is not None else "")
+        entry.connect("search-changed", self._search_presets)
+        entry.connect("stop-search", self._stop_preset_search)
+        head.append(entry)
+        layout.section_text(column, _("Saves all current settings under a name in "
+                                      "~/.config/Understeer/."))
         # The presets without a folder, then a heading and tiles per folder;
         # all of them and the tiles above in the same columns
         self.preset_columns = layout.columns()
@@ -402,26 +422,67 @@ class PresetsMixin:
                                    spacing=12)
         column.append(self.presets_box)
         self._rebuild_presets_list()
-        return self.preset_selection.page(page)
+        view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        view.append(layout.content_clamp(head))
+        view.append(page)
+        return self.preset_selection.page(view)
+
+    def _search_presets(self, entry):
+        if entry is self.preset_search_entry:   # not one replaced since
+            self._rebuild_presets_list()
+            self.preset_scroll.page.get_vadjustment().set_value(0)
+
+    def _stop_preset_search(self, entry):
+        """Esc in the search: empties it, then ends choosing as elsewhere
+        on the page."""
+        if entry.get_text():
+            entry.set_text("")
+        else:
+            self.preset_selection.stop()
 
     def _rebuild_presets_list(self):
+        self.preset_scroll.stop()       # the tile dragged is built again too
+        self._drop_targets = []
         self._active_preset_note = None
         while (child := self.presets_box.get_first_child()) is not None:
             self.presets_box.remove(child)
         self.preset_columns.clear()     # all of its grids are made again here
         groups = config.list_presets_by_folder(empty=True)
-        presets = [p for _f, group in groups for p in group]
-        loose = groups[0][1] if groups and groups[0][0] is None else []
-        choosing = self.preset_selection.active
-        self.preset_selection.available([str(p) for _n, p in presets])
-        # Making new things and the built-in preset, no drop target as a whole
-        actions = layout.tile_grid(max_per_line=7, columns=self.preset_columns)
-        self.presets_box.append(actions)
+        text = self.preset_search_entry.get_text()
+        searching = bool(text.strip())
+        self.preset_search_entry.set_visible(bool(groups) or searching)
+        found = preset_search.matching(groups, text)
+        loose = found[0][1] if found and found[0][0] is None else []
+        # Only what is shown can be chosen, and so deleted
+        self.preset_selection.available(
+            [str(p) for _f, group, _total in found for _n, p in group])
         self.folder_flows = {}
+        if not searching:
+            self.presets_box.append(self._preset_actions(
+                any(group for _f, group in groups)))
+        elif not found:
+            nothing = Gtk.Label(label=_("No presets found"), margin_top=24)
+            nothing.add_css_class("dim-label")
+            self.presets_box.append(nothing)
+        # The presets without a folder, if there are any; dropping one on
+        # their section takes it out of its folder
+        self.presets_flow = layout.tile_grid(
+            max_per_line=7, columns=self.preset_columns) if loose else None
+        if loose or (found and not searching):
+            total = found[0][2] if loose else 0
+            self.presets_box.append(self._preset_section(None, loose, total))
+        for folder, group, total in found:
+            if folder is not None:
+                self.presets_box.append(self._preset_section(folder, group, total))
+
+    def _preset_actions(self, any_presets):
+        """Making new things and the built-in preset, no drop target as a
+        whole."""
+        actions = layout.tile_grid(max_per_line=7, columns=self.preset_columns)
         actions.append(layout.dashed_tile(
             "list-add-symbolic", _("Save as Preset…"),
-            None if presets else _("Saved presets appear here and in the "
-                                   "Presets menu at the top."),
+            None if any_presets else _("Saved presets appear here and in the "
+                                       "Presets menu at the top."),
             action="win.save-preset"))
         folder_tile = layout.dashed_tile(
             "folder-new-symbolic", _("New Folder…"),
@@ -429,23 +490,17 @@ class PresetsMixin:
         self._drop_target(folder_tile, self._ask_new_folder)
         actions.append(folder_tile)
         actions.append(self._sim_defaults_tile())
-        actions.set_sensitive(not choosing)     # nothing to choose there
-        # The presets without a folder, if there are any; dropping one on
-        # their section takes it out of its folder
-        self.presets_flow = layout.tile_grid(
-            max_per_line=7, columns=self.preset_columns) if loose else None
-        if loose or len(groups) > (1 if loose else 0):
-            self.presets_box.append(self._preset_section(None, loose))
-        for folder, group in groups:
-            if folder is not None:
-                self.presets_box.append(self._preset_section(folder, group))
+        # Nothing to choose there
+        actions.set_sensitive(not self.preset_selection.active)
+        return actions
 
-    def _preset_section(self, folder, group):
-        """A folder (None: the presets without one): its heading and its
-        tiles; presets dropped on it go in."""
+    def _preset_section(self, folder, group, total):
+        """A folder (None: the presets without one): its heading and the
+        tiles of group, those shown of the total in it; presets dropped on
+        it go in."""
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         section.add_css_class("preset-folder")
-        section.append(self._folder_head(folder, group))
+        section.append(self._folder_head(folder, len(group), total))
         flow = self.presets_flow if folder is None else \
             layout.tile_grid(max_per_line=7, columns=self.preset_columns)
         if group:
@@ -463,9 +518,10 @@ class PresetsMixin:
         self._drop_target(section, lambda path: self._drop_preset(path, folder))
         return section
 
-    def _folder_head(self, folder, group):
-        """Heading of a folder: its name, how many presets, rename, delete;
-        for folder None (no folder) just the name and count."""
+    def _folder_head(self, folder, shown, total):
+        """Heading of a folder: its name, how many presets (while a search
+        leaves some out: shown/total), rename, delete; for folder None (no
+        folder) just the name and count."""
         head = Gtk.Box(spacing=8, margin_start=6)
         icon = Gtk.Image.new_from_icon_name(
             "folder-symbolic" if folder is not None else "view-grid-symbolic")
@@ -477,7 +533,8 @@ class PresetsMixin:
             full_name_tip(label, folder, 30)
         label.add_css_class("heading")
         head.append(label)
-        count = Gtk.Label(label=_("Presets: {n}").format(n=len(group)), xalign=0)
+        count = Gtk.Label(label=_("Presets: {n}").format(
+            n=total if shown == total else f"{shown}/{total}"), xalign=0)
         count.add_css_class("dim-label")
         count.add_css_class("caption")
         head.append(count)
@@ -491,7 +548,7 @@ class PresetsMixin:
         delete = Gtk.Button(icon_name="user-trash-symbolic",
                             tooltip_text=_("Delete Folder"))
         delete.add_css_class("flat")
-        delete.connect("clicked", lambda b: self._ask_delete_folder(folder, len(group)))
+        delete.connect("clicked", lambda b: self._ask_delete_folder(folder, total))
         head.append(delete)
         return head
 
@@ -512,18 +569,23 @@ class PresetsMixin:
             x, y = grab.get("at", (0, 0))
             src.set_icon(Gtk.WidgetPaintable.new(tile), int(x), int(y))
             tile.add_css_class("dragged")
+            self.preset_scroll.start()
+
+        def end(*_args):
+            tile.remove_css_class("dragged")
+            self.preset_scroll.stop()
 
         source.connect("prepare", prepare)
         source.connect("drag-begin", begin)
-        source.connect("drag-end", lambda *a: tile.remove_css_class("dragged"))
+        source.connect("drag-end", end)
         tile.add_controller(source)
 
-    @staticmethod
-    def _drop_target(widget, dropped):
+    def _drop_target(self, widget, dropped):
         """widget takes dragged presets: dropped(path) on a drop."""
         target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
 
         def drop(_target, value, _x, _y):
+            self.preset_scroll.stop()
             path = pathlib.Path(value) if isinstance(value, str) else None
             if path is None or path.parent != config.CONFIG_DIR \
                     or path.suffix != ".json" or not path.is_file():
@@ -534,6 +596,22 @@ class PresetsMixin:
 
         target.connect("drop", drop)
         widget.add_controller(target)
+        self._drop_targets.append(widget)
+
+    def _mark_drop_target(self, x, y):
+        """Highlight what a preset dropped at x, y of the page would go to
+        (None: nothing). GTK does so only when the pointer moves, so while
+        the page scrolls below it, the folder that was there before stayed
+        highlighted. The drop itself goes to the one below the pointer."""
+        below = self.preset_scroll.page.pick(x, y, Gtk.PickFlags.DEFAULT) \
+            if x is not None else None
+        while below is not None and below not in self._drop_targets:
+            below = below.get_parent()
+        for widget in self._drop_targets:
+            if widget == below:
+                widget.set_state_flags(Gtk.StateFlags.DROP_ACTIVE, False)
+            else:
+                widget.unset_state_flags(Gtk.StateFlags.DROP_ACTIVE)
 
     def _drop_preset(self, path, folder):
         """A preset dropped into folder (None: out of any)."""

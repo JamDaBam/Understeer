@@ -191,11 +191,16 @@ def section(column, title, description=None, suffix=None):
         head.append(suffix)
     column.append(head)
     if description:
-        desc = Gtk.Label(label=description, xalign=0, wrap=True)
-        desc.add_css_class("dim-label")
-        desc.set_margin_start(6)
-        desc.set_margin_bottom(6)
-        column.append(desc)
+        section_text(column, description)
+
+
+def section_text(column, text):
+    """The line about a section, below its heading."""
+    desc = Gtk.Label(label=text, xalign=0, wrap=True)
+    desc.add_css_class("dim-label")
+    desc.set_margin_start(6)
+    desc.set_margin_bottom(6)
+    column.append(desc)
 
 
 def tab_row(stack, tabs):
