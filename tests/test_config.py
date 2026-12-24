@@ -3254,6 +3254,44 @@ def test_folder_list_published_before_io_failure_is_reported(home, monkeypatch):
     assert {path: path.read_bytes() for path in presets} == presets
 
 
+@pytest.mark.parametrize("app", [None, "{}", '{"preset_folders": ["Kept"]}'])
+def test_no_folder_is_left_of_a_preset_that_couldnt_be_moved(home, monkeypatch, app):
+    """V4: the new folder was kept in app.json before the preset was
+    written, and stayed there empty if that failed."""
+    presets = _two_presets_in_wrc()
+    if app is not None:
+        config.APP_SETTINGS_FILE.write_text(app)
+    before, folders = _files(), config.list_folders()
+
+    def write(target, data, folder=None):
+        assert target.path == config.preset_path("Climb")
+        raise config.WriteRefused(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(config, "write_import_file", write)
+    with pytest.raises(config.WriteRefused, match="not permitted"):
+        config.set_preset_folder(config.preset_path("Climb"), "Gravel")
+    assert _files() == before and config.list_folders() == folders
+    assert {path: path.read_bytes() for path in presets} == presets
+
+
+def test_a_moved_preset_is_told_as_moved_if_app_json_isnt_synced(home, monkeypatch):
+    """Written but not made durable: the preset is in the folder, and the
+    folder kept."""
+    _two_presets_in_wrc()
+    real_write = config.write_import_file
+
+    def write(target, data, folder=None):
+        real_write(target, data, folder)
+        if target.path == config.APP_SETTINGS_FILE:
+            raise config.WriteUnfinished(errno.EIO, "sync failed after replace")
+
+    monkeypatch.setattr(config, "write_import_file", write)
+    path = config.preset_path("Climb")
+    assert config.set_preset_folder(path, "Gravel") is True
+    assert config.preset_folder(path) == "Gravel"
+    assert config.get_setting("preset_folders") == ["Gravel", "WRC"]
+
+
 def test_folder_change_leaves_existing_sidecars_alone(home):
     presets = _two_presets_in_wrc()
     preset = config.preset_path("Climb")
