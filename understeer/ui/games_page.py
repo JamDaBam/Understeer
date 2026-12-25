@@ -4,7 +4,7 @@ import pathlib
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from .. import config, games, steamgriddb, trash
+from .. import config, games, safe_files, steamgriddb, trash
 from ..i18n import _
 from . import cover_search, files, layout, tasks
 from . import look_prefs as prefs
@@ -775,7 +775,7 @@ class GamesPage:
             return False
         before = self._copy()
         old = config.game_cover_path(game)
-        old_seen = config.file_seen(old) if old is not None else None
+        old_seen = safe_files.file_seen(old) if old is not None else None
         game["cover"] = new.name
         if steamgriddb is not None:
             game["steamgriddb"] = steamgriddb
@@ -803,7 +803,7 @@ class GamesPage:
             return
         before = self._copy()
         old = config.game_cover_path(game)
-        old_seen = config.file_seen(old) if old is not None else None
+        old_seen = safe_files.file_seen(old) if old is not None else None
         game.pop("cover", None)
         if not self._save(before):
             return

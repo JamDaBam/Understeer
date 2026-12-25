@@ -9,7 +9,7 @@ import stat
 import pytest
 
 from game_files import put_game, restore_game, set_game_cover
-from understeer import config, trash
+from understeer import config, safe_files, trash
 
 
 @pytest.fixture
@@ -271,7 +271,7 @@ def test_an_item_changed_since_it_was_made_isnt_the_one_made(home, tmp_path):
     other = put_game(dict(game, game="steam:2"),
                            made=other_made)
     entry = home / "trash" / f"{other}.json"
-    config.write_file(entry, entry.read_text())
+    safe_files.write_file(entry, entry.read_text())
     assert trash.read_game(other, []).seen != other_made
 
 
@@ -339,7 +339,7 @@ def test_unusable_envelopes_do_not_block_neighbours(home, raw):
     good = _preset_entry(home, "good")
     bad = home / "trash" / "bad.json"
     bad.write_bytes(raw)
-    held = config.file_seen(bad)
+    held = safe_files.file_seen(bad)
     assert [item["id"] for item in trash.items()] == ["good"]
     refused = trash.restore_preset("bad")
     assert not refused.restored and isinstance(refused.error, trash.Error)
@@ -348,7 +348,7 @@ def test_unusable_envelopes_do_not_block_neighbours(home, raw):
     assert counts == {trash.Removal.REMOVED: 1, trash.Removal.KEPT: 0,
                       trash.Removal.PARTIAL: 0}
     assert not good.exists()
-    assert _files(bad.parent) == [(bad.name, raw)] and config.file_seen(bad) == held
+    assert _files(bad.parent) == [(bad.name, raw)] and safe_files.file_seen(bad) == held
 
 
 def test_missing_and_unreadable_entries_are_skipped(home, monkeypatch):
@@ -356,7 +356,7 @@ def test_missing_and_unreadable_entries_are_skipped(home, monkeypatch):
     missing = _preset_entry(home, "missing")
     denied = _preset_entry(home, "denied")
     before = _files(good.parent)
-    read = config._read_regular
+    read = safe_files.read_regular
 
     def read_at_selection(path, *, follow):
         assert follow is False
@@ -367,7 +367,7 @@ def test_missing_and_unreadable_entries_are_skipped(home, monkeypatch):
         return read(path, follow=follow)
 
     with monkeypatch.context() as m:
-        m.setattr(config, "_read_regular", read_at_selection)
+        m.setattr(safe_files, "read_regular", read_at_selection)
         assert [item["id"] for item in trash.items()] == ["good"]
         missing_result = trash.restore_preset("missing")
         denied_result = trash.restore_preset("denied")
@@ -384,7 +384,7 @@ def test_trash_reads_neither_link_nor_fifo(home, monkeypatch):
     link.symlink_to(target)
     fifo = good.parent / "fifo.json"
     os.mkfifo(fifo)
-    before = {path: config.file_seen(path) for path in (good, target, link, fifo)}
+    before = {path: safe_files.file_seen(path) for path in (good, target, link, fifo)}
     target_bytes = target.read_bytes()
     real_open, real_read = os.open, os.read
 
@@ -406,7 +406,7 @@ def test_trash_reads_neither_link_nor_fifo(home, monkeypatch):
         for item_id in ("link", "fifo"):
             refused = trash.restore_preset(item_id)
             assert not refused.restored and isinstance(refused.error, trash.Error)
-    assert {path: config.file_seen(path) for path in before} == before
+    assert {path: safe_files.file_seen(path) for path in before} == before
     assert target.read_bytes() == target_bytes and link.readlink() == target
     assert set(good.parent.iterdir()) == {good, link, fifo}
 
@@ -466,12 +466,12 @@ def test_trash_depth_is_checked_before_both_parses(home, monkeypatch):
 
 def test_unencodable_preset_text_leaves_the_entry_and_settings_alone(home):
     bad = _preset_entry(home, "unencodable", folder="New", content="\ud800")
-    before = bad.read_bytes(), config.file_seen(bad)
+    before = bad.read_bytes(), safe_files.file_seen(bad)
     refused = trash.restore_preset("unencodable")
     assert not refused.restored and "cannot be written as UTF-8" in str(refused.error)
     assert not config.preset_path("Preset").exists()
     assert not config.APP_SETTINGS_FILE.exists()
-    assert (bad.read_bytes(), config.file_seen(bad)) == before
+    assert (bad.read_bytes(), safe_files.file_seen(bad)) == before
     assert set(bad.parent.iterdir()) == {bad}
 
 
@@ -491,11 +491,11 @@ def test_invalid_dates_never_make_entries_eligible(home, deleted):
         data = json.loads(bad.read_bytes())
         data.pop("deleted")
         bad.write_text(json.dumps(data), encoding="utf-8")
-    before, held = bad.read_bytes(), config.file_seen(bad)
+    before, held = bad.read_bytes(), safe_files.file_seen(bad)
     assert trash.expire(now=100 + 31 * 86400) == 0
     assert trash.empty()[trash.Removal.REMOVED] == 0
     assert trash.remove("bad") is trash.Removal.KEPT
-    assert _files(bad.parent) == [(bad.name, before)] and config.file_seen(bad) == held
+    assert _files(bad.parent) == [(bad.name, before)] and safe_files.file_seen(bad) == held
 
 
 def test_retention_uses_a_strict_age_boundary_and_keeps_damaged_presets(home):
@@ -504,13 +504,13 @@ def test_retention_uses_a_strict_age_boundary_and_keeps_damaged_presets(home):
     boundary = _preset_entry(home, "boundary", deleted=cutoff)
     recent = _preset_entry(home, "recent", deleted=cutoff + 1)
     damaged = _preset_entry(home, "damaged", deleted=1, content="{broken")
-    untouched = {p: (p.read_bytes(), config.file_seen(p)) for p in (boundary, recent, damaged)}
+    untouched = {p: (p.read_bytes(), safe_files.file_seen(p)) for p in (boundary, recent, damaged)}
     assert trash.expire(now=cutoff + trash.KEEP_DAYS * 86400) == 1
     assert not old.exists()
-    assert {p: (p.read_bytes(), config.file_seen(p)) for p in untouched} == untouched
+    assert {p: (p.read_bytes(), safe_files.file_seen(p)) for p in untouched} == untouched
     assert trash.empty()[trash.Removal.KEPT] == 1
     assert _files(damaged.parent) == [(damaged.name, untouched[damaged][0])]
-    assert config.file_seen(damaged) == untouched[damaged][1]
+    assert safe_files.file_seen(damaged) == untouched[damaged][1]
 
 
 @pytest.mark.parametrize("operation", ["remove", "empty", "expire"])
@@ -522,8 +522,8 @@ def test_replaced_entry_is_never_unlinked(home, monkeypatch, operation):
     replacement = entry.parent / "replacement"
     replacement.write_bytes(entry.read_bytes())
     replacement.replace(entry)
-    assert config.file_seen(entry) != selected[0]["files"][entry]
-    before = {p: (p.read_bytes(), config.file_seen(p)) for p in (entry, other)}
+    assert safe_files.file_seen(entry) != selected[0]["files"][entry]
+    before = {p: (p.read_bytes(), safe_files.file_seen(p)) for p in (entry, other)}
     if operation == "remove":
         assert trash.remove("item", selected=selected[0]) is trash.Removal.KEPT
     elif operation == "empty":
@@ -532,7 +532,7 @@ def test_replaced_entry_is_never_unlinked(home, monkeypatch, operation):
         with monkeypatch.context() as m:
             m.setattr(trash, "items", lambda: selected)
             assert trash.expire(now=100 + 31 * 86400) == 0
-    assert {p: (p.read_bytes(), config.file_seen(p)) for p in before} == before
+    assert {p: (p.read_bytes(), safe_files.file_seen(p)) for p in before} == before
     assert set(entry.parent.iterdir()) == set(before)
 
 
@@ -543,10 +543,10 @@ def test_only_the_referenced_cover_can_be_removed(home, tmp_path):
     cover = next(path for path in item["files"] if path.suffix != ".json")
     other = cover.with_name(f"{item_id}.cover.other.png")
     other.write_bytes(b"same prefix, unrelated")
-    before = config.file_seen(other)
+    before = safe_files.file_seen(other)
     assert trash.remove(item_id, selected=item) is trash.Removal.REMOVED
     assert _files(cover.parent) == [(other.name, b"same prefix, unrelated")]
-    assert config.file_seen(other) == before
+    assert safe_files.file_seen(other) == before
 
 
 def test_inconsistent_cover_reference_cannot_authorize_removal(home, tmp_path):
@@ -559,23 +559,23 @@ def test_inconsistent_cover_reference_cannot_authorize_removal(home, tmp_path):
     data["cover"] = other.name
     entry.write_text(json.dumps(data), encoding="utf-8")
     before = _files(entry.parent)
-    identities = {p: config.file_seen(p) for p in entry.parent.iterdir()}
+    identities = {p: safe_files.file_seen(p) for p in entry.parent.iterdir()}
     assert trash.items() == []
     assert trash.remove(item_id) is trash.Removal.KEPT
     assert trash.expire(now=data["deleted"] + 31 * 86400) == 0
     assert _files(entry.parent) == before
-    assert {p: config.file_seen(p) for p in entry.parent.iterdir()} == identities
+    assert {p: safe_files.file_seen(p) for p in entry.parent.iterdir()} == identities
 
 
 def test_incomplete_game_is_excluded_from_permanent_cleanup(home):
     entry = _preset_entry(home, "incomplete", kind="game", game={"game": "steam:1"})
-    before = entry.read_bytes(), config.file_seen(entry)
+    before = entry.read_bytes(), safe_files.file_seen(entry)
     [item] = trash.items()
     assert item["id"] == "incomplete"
     assert trash.expire(now=100 + 31 * 86400) == 0
     assert trash.empty()[trash.Removal.KEPT] == 1
     assert trash.remove("incomplete", selected=item) is trash.Removal.KEPT
-    assert (entry.read_bytes(), config.file_seen(entry)) == before
+    assert (entry.read_bytes(), safe_files.file_seen(entry)) == before
     assert set(entry.parent.iterdir()) == {entry}
 
 
@@ -595,12 +595,12 @@ def test_changed_cover_keeps_the_entry_and_the_new_file(home, tmp_path, change):
         newer.write_bytes(b"new picture")
     newer.replace(cover)
     paths = (entry, cover, target)
-    before = {p: (p.read_bytes(), config.file_seen(p)) for p in paths}
+    before = {p: (p.read_bytes(), safe_files.file_seen(p)) for p in paths}
     assert trash.remove(item_id, selected=item) is trash.Removal.KEPT
     if change == "symlink":
         assert trash.remove(item_id) is trash.Removal.KEPT
         assert cover.readlink() == target
-    assert {p: (p.read_bytes(), config.file_seen(p)) for p in paths} == before
+    assert {p: (p.read_bytes(), safe_files.file_seen(p)) for p in paths} == before
     assert set(entry.parent.iterdir()) == {entry, cover}
 
 
@@ -611,7 +611,7 @@ def test_empty_counts_only_completed_removals(home, tmp_path, monkeypatch):
     [cover] = list(partial.parent.glob(f"{item_id}.cover*"))
     kept = _preset_entry(home, "kept")
     removed = _preset_entry(home, "removed")
-    before = {p: (p.read_bytes(), config.file_seen(p)) for p in (partial, kept)}
+    before = {p: (p.read_bytes(), safe_files.file_seen(p)) for p in (partial, kept)}
     real_unlink = os.unlink
 
     def fail_entries(path, *, dir_fd=None):
@@ -626,7 +626,7 @@ def test_empty_counts_only_completed_removals(home, tmp_path, monkeypatch):
         m.setattr(os, "unlink", fail_entries)
         assert trash.empty() == dict.fromkeys(trash.Removal, 1)
     assert not cover.exists() and not removed.exists()
-    assert {p: (p.read_bytes(), config.file_seen(p)) for p in before} == before
+    assert {p: (p.read_bytes(), safe_files.file_seen(p)) for p in before} == before
     assert set(partial.parent.iterdir()) == set(before)
 
 
@@ -637,7 +637,7 @@ def test_drop_checks_entry_again_after_unlinking_the_cover(home, tmp_path, monke
     entry = home / "trash" / f"{item_id}.json"
     replacement = entry.with_name("replacement")
     replacement.write_bytes(entry.read_bytes() + b"\n")
-    before = replacement.read_bytes(), config.file_seen(replacement)
+    before = replacement.read_bytes(), safe_files.file_seen(replacement)
     real_unlink = os.unlink
 
     def replace_after_cover(name, *, dir_fd=None):
@@ -648,7 +648,7 @@ def test_drop_checks_entry_again_after_unlinking_the_cover(home, tmp_path, monke
     with monkeypatch.context() as m:
         m.setattr(os, "unlink", replace_after_cover)
         assert trash.drop(found) is False
-    assert (entry.read_bytes(), config.file_seen(entry)) == before
+    assert (entry.read_bytes(), safe_files.file_seen(entry)) == before
     assert set(entry.parent.iterdir()) == {entry}
 
 
@@ -1251,12 +1251,12 @@ def test_the_original_picture_is_told_from_one_changed_meanwhile(home, tmp_path)
         "cover-not-a-name", "bad-steamgriddb"])
 def test_a_stored_game_that_is_incomplete_isnt_put_back(home, stored):
     entry = _preset_entry(home, "broken", kind="game", game=stored)
-    before = entry.read_bytes(), config.file_seen(entry)
+    before = entry.read_bytes(), safe_files.file_seen(entry)
     with pytest.raises(trash.Error):
         trash.read_game("broken", [])
     with pytest.raises(trash.Error):
         restore_game("broken", [])
-    assert (entry.read_bytes(), config.file_seen(entry)) == before
+    assert (entry.read_bytes(), safe_files.file_seen(entry)) == before
     assert not (home / "covers").exists()
 
 
@@ -1275,11 +1275,11 @@ def test_a_picture_in_the_bin_that_is_no_regular_file_stops_the_restore(home, tm
     else:
         kept.mkdir()
     entry = home / "trash" / f"{item}.json"
-    before = entry.read_bytes(), config.file_seen(entry)
+    before = entry.read_bytes(), safe_files.file_seen(entry)
     for call in (trash.read_game, restore_game):
         with pytest.raises(trash.Error):
             call(item, [])
-    assert (entry.read_bytes(), config.file_seen(entry)) == before
+    assert (entry.read_bytes(), safe_files.file_seen(entry)) == before
     assert os.path.lexists(kept) and target.read_bytes() == b"target"
     assert _files(home / "covers") == [(_cover.name, b"png of steam:1")]
 
@@ -1323,7 +1323,7 @@ def test_the_picture_is_copied_back_as_a_new_verified_file(home, tmp_path):
     found = trash.read_game(item, [])
     back = trash.copy_cover_back(found)
     assert back.path.parent == home / "covers" and back.path.name != game["cover"]
-    assert back.path.read_bytes() == picture and back.seen == config.file_seen(back.path)
+    assert back.path.read_bytes() == picture and back.seen == safe_files.file_seen(back.path)
     back.verify()
     assert _files(home / "trash") == in_bin
     back.path.write_bytes(b"changed")

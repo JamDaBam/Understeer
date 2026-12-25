@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from game_files import set_game_cover
-from understeer import config
+from understeer import config, safe_files
 
 
 @pytest.fixture
@@ -197,9 +197,9 @@ def test_games_only_name_files_in_their_folders(home, monkeypatch):
 
 def test_write_file_replaces_completely(home):
     path = config.CONFIG_DIR / "settings" / "app.json"
-    config.write_file(path, '{"a": "Ü"}')
+    safe_files.write_file(path, '{"a": "Ü"}')
     assert path.read_bytes() == '{"a": "Ü"}'.encode("utf-8")
-    config.write_file(path, b'{"a": 2}')
+    safe_files.write_file(path, b'{"a": 2}')
     assert path.read_text() == '{"a": 2}'
     assert [p.name for p in path.parent.iterdir()] == ["app.json"]
 
@@ -222,7 +222,7 @@ def test_write_file_leaves_unrelated_parts_alone(tmp_path):
     directory = folder / "directory.part"
     directory.mkdir()
     for name in ("file", "link", "directory"):
-        config.write_file(alias / name, b"new")
+        safe_files.write_file(alias / name, b"new")
         target = folder / name
         assert target.read_bytes() == b"new"
         assert stat.S_IMODE(target.stat().st_mode) & ~0o600 == 0
@@ -260,11 +260,11 @@ def test_write_file_lifecycle(tmp_path, monkeypatch, caplog, failure):
         else:
             assert pathlib.Path(name) == path.parent and flags & os.O_PATH
         fd = real_open(name, flags, mode, dir_fd=dir_fd)
-        opened.append((fd, config._dir_identity(os.fstat(fd))))
+        opened.append((fd, safe_files.dir_identity(os.fstat(fd))))
         return fd
 
     def close_bound(fd):
-        entry = (fd, config._dir_identity(os.fstat(fd)))
+        entry = (fd, safe_files.dir_identity(os.fstat(fd)))
         assert entry in opened and entry not in closed
         real_close(fd)
         closed.append(entry)
@@ -288,7 +288,7 @@ def test_write_file_lifecycle(tmp_path, monkeypatch, caplog, failure):
             step("close")
 
     def sync(fd):
-        assert (fd, config._dir_identity(os.fstat(fd))) == opened[-1]
+        assert (fd, safe_files.dir_identity(os.fstat(fd))) == opened[-1]
         step("fsync")
         real_fsync(fd)
 
@@ -308,10 +308,10 @@ def test_write_file_lifecycle(tmp_path, monkeypatch, caplog, failure):
         m.setattr(os, "fsync", sync)
         m.setattr(os, "replace", replace)
         if failure in (None, "close-after"):
-            config.write_file(path, b"new")
+            safe_files.write_file(path, b"new")
         else:
             with pytest.raises(OSError) as exc:
-                config.write_file(path, b"new")
+                safe_files.write_file(path, b"new")
             assert exc.value is error
     assert opened and closed == opened[::-1]
     assert len(opened) == (1 if failure == "create" else 2)
@@ -369,7 +369,7 @@ def test_write_file_checks_identity_before_publishing(tmp_path, monkeypatch, cha
         m.setattr(os, "unlink", unlink)
         m.setattr(os, "replace", unexpected_replace)
         with pytest.raises(OSError) as exc:
-            config.write_file(path, b"new")
+            safe_files.write_file(path, b"new")
     assert mismatch_reported
     assert exc.value.errno == errno.ESTALE
     assert path.read_bytes() == b"old" and other.read_bytes() == b"foreign"
@@ -395,7 +395,7 @@ def test_failed_write_keeps_old_file(home, monkeypatch):
 def test_failed_save_is_logged(home, monkeypatch, caplog):
     def denied(path, data):
         raise OSError(13, "Permission denied")
-    monkeypatch.setattr(config, "write_file", denied)
+    monkeypatch.setattr(safe_files, "write_file", denied)
     with caplog.at_level("WARNING", logger="understeer.config"):
         config.save_axis_roles({"x": "brake"})
     assert "Could not save" in caplog.text
@@ -750,7 +750,7 @@ def test_restoring_stops_if_the_file_changed(home, monkeypatch):
     with monkeypatch.context() as m:
         def full(*_args):
             raise OSError("No space left")
-        m.setattr(config, "write_file", full)
+        m.setattr(safe_files, "write_file", full)
         with pytest.raises(OSError):
             config.restore_preset_version(path, raw, version)
     assert path.read_bytes() == raw
@@ -921,7 +921,7 @@ def test_a_failed_save_keeps_the_preset(home, monkeypatch, failing):
     path, raw = _preset_file()
     new = config.preset_path("New")
     error = OSError(errno.ENOSPC, "No space left on device")
-    real_replace_file, real_replace = config._replace_file, os.replace
+    real_replace_file, real_replace = safe_files.replace_file, os.replace
     directory = path.parent.stat()
 
     def fail_write(_data):
@@ -941,7 +941,7 @@ def test_a_failed_save_keeps_the_preset(home, monkeypatch, failing):
 
     with monkeypatch.context() as m:
         if failing == "write":
-            m.setattr(config, "_replace_file", replace_file)
+            m.setattr(safe_files, "replace_file", replace_file)
         else:
             m.setattr(os, "replace", replace)
         with pytest.raises(OSError) as exc:
@@ -997,7 +997,7 @@ def test_saving_is_told_what_the_file_holds(home, expected):
 
 
 def _never_written(written):
-    """A stand-in for config.write_file that only records being called."""
+    """A stand-in for safe_files.write_file that only records being called."""
     def write_file(*args, **kwargs):
         written.append(args)
     return write_file
@@ -1014,7 +1014,7 @@ def test_a_number_too_big_for_a_float_is_left_as_it_is(home, monkeypatch, number
     path.parent.mkdir(parents=True)
     path.write_bytes(content)
     written = []
-    monkeypatch.setattr(config, "write_file", _never_written(written))
+    monkeypatch.setattr(safe_files, "write_file", _never_written(written))
     with pytest.raises(ValueError):
         config.read_preset_file(path)
     with pytest.raises(ValueError):
@@ -1045,7 +1045,7 @@ def test_a_preset_that_cant_be_written_is_left_as_it_is(home, monkeypatch, error
     def dumps(*args, **kwargs):
         raise error("made to fail here")
     with monkeypatch.context() as m:
-        m.setattr(config, "write_file", _never_written(written))
+        m.setattr(safe_files, "write_file", _never_written(written))
         m.setattr(config.json, "dumps", dumps)
         with pytest.raises(ValueError):
             config.update_preset(path, "Rally", {"FF": 65}, raw, "Folder")
@@ -1137,9 +1137,9 @@ def _before_checks(monkeypatch, *actions):
 
 
 def _write_fails_for(monkeypatch, target, meanwhile=None):
-    """config.write_file fails for target, after meanwhile(); the rest is
+    """safe_files.write_file fails for target, after meanwhile(); the rest is
     written as before."""
-    real = config.write_file
+    real = safe_files.write_file
 
     def write_file(path, data):
         if pathlib.Path(path) == target:
@@ -1147,7 +1147,7 @@ def _write_fails_for(monkeypatch, target, meanwhile=None):
                 meanwhile()
             raise OSError(28, "No space left on device")
         return real(path, data)
-    monkeypatch.setattr(config, "write_file", write_file)
+    monkeypatch.setattr(safe_files, "write_file", write_file)
 
 
 def _unlink_fails_for(monkeypatch, wanted, error=None):
@@ -1216,8 +1216,8 @@ def test_rename_writes_no_games_file_without_games_using_it(games, monkeypatch, 
     there) isn't written, nor made."""
     old, raw, new, before = _setup(games, entries)
     written = []
-    real = config.write_file
-    monkeypatch.setattr(config, "write_file",
+    real = safe_files.write_file
+    monkeypatch.setattr(safe_files, "write_file",
                         lambda p, d: written.append(p) or real(p, d))
     assert config.rename_preset(old, "Stage") == new
     after = _files()
@@ -2153,7 +2153,7 @@ def test_rename_to_the_same_name_writes_nothing(games, monkeypatch):
     old, raw, new, before = _setup(games)
     called = []
     with monkeypatch.context() as m:
-        m.setattr(config, "write_file", lambda *a: called.append(a))
+        m.setattr(safe_files, "write_file", lambda *a: called.append(a))
         m.setattr(config.os, "link", lambda *a, **k: called.append(a))
         m.setattr(config.tempfile, "mkstemp", lambda **k: called.append(k))
         assert config.rename_preset(old, "Rally") == old
@@ -2346,7 +2346,7 @@ def test_rename_isnt_undone_if_games_temp_cant_be_identified(games, monkeypatch)
         raise OSError(errno.EACCES, "cannot identify the temporary file")
 
     with monkeypatch.context() as m:
-        m.setattr(config, "_is_own_temp", unknown)
+        m.setattr(safe_files, "is_own_temp", unknown)
         with pytest.raises(config.PresetRenameIncomplete) as e:
             config.rename_preset(old, "Stage")
     assert _incomplete(e, "removed", "unchanged", "kept")
@@ -2833,7 +2833,7 @@ def _no_writes(monkeypatch):
     """write_file() fails the test if it is called at all."""
     def write_file(path, data):
         raise AssertionError(f"write_file was called for {path}")
-    monkeypatch.setattr(config, "write_file", write_file)
+    monkeypatch.setattr(safe_files, "write_file", write_file)
 
 
 def _check_left_alone(name, path, before, listing, told, write):
@@ -2908,7 +2908,7 @@ def test_a_file_that_cant_be_read_is_left_alone(settings, monkeypatch, name, err
     where, kind, write, reads_nothing = SETTINGS_FILES[name]
     path = where()
     path.write_bytes(b"{}" if kind is dict else b"[]")      # usable but for the error
-    real_read, real_lstat = config._read_regular, os.lstat
+    real_read, real_lstat = safe_files.read_regular, os.lstat
 
     def read_regular(p, follow=True):
         if pathlib.Path(p) == path:
@@ -2922,7 +2922,7 @@ def test_a_file_that_cant_be_read_is_left_alone(settings, monkeypatch, name, err
                 and pathlib.Path(p) == path:
             raise PermissionError(13, "Permission denied", str(p))
         return real_lstat(p, *args, **kwargs)
-    monkeypatch.setattr(config, "_read_regular", read_regular)
+    monkeypatch.setattr(safe_files, "read_regular", read_regular)
     before, listing = _seen(path), _settings_dir_listing()
     monkeypatch.setattr(config.os, "lstat", lstat)
     assert config._settings_read(path, kind)[:2] == (config.UNUSABLE, None)
@@ -3083,7 +3083,7 @@ def test_a_settings_write_that_fails_is_false(settings, monkeypatch):
 
     def disk_full(path, data):
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(config, "write_file", disk_full)
+    monkeypatch.setattr(safe_files, "write_file", disk_full)
     assert config.save_axis_roles({"Pedals:1": "throttle"}) is False
     assert config.save_axis_roles({"Pedals:1": "throttle"}) is False
     assert _seen(config.AXES_FILE) == before and _settings_dir_listing() == listing
@@ -3130,13 +3130,13 @@ def test_what_was_read_from_an_unusable_file_never_replaces_a_repaired_one(
     assert config.read_games()[1] == config.OK or held != "games"
     assert config.read_axis_roles()[2] == config.OK or held != "axes"
     config.load_games()
-    real = config.write_file
+    real = safe_files.write_file
     _no_writes(monkeypatch)
     assert save(change, loaded) is False
     assert _seen(path) == before
     assert [t[:2] for t in settings] == [(path.name, False)]
     assert "read it again first" in settings[0][2]
-    monkeypatch.setattr(config, "write_file", real)
+    monkeypatch.setattr(safe_files, "write_file", real)
     data, loaded = read()                               # read again
     assert loaded == config.OK
     assert save(change, loaded) is True
@@ -3153,10 +3153,10 @@ def test_what_was_read_from_an_unusable_file_isnt_written_after_it_went(
     path.write_bytes(damaged)
     data, loaded = read()
     path.unlink()
-    real = config.write_file
+    real = safe_files.write_file
     _no_writes(monkeypatch)
     assert save(change, loaded) is False and not os.path.lexists(path)
-    monkeypatch.setattr(config, "write_file", real)
+    monkeypatch.setattr(safe_files, "write_file", real)
     data, loaded = read()
     assert loaded == config.MISSING
     assert save(change, loaded) is True and read() == (change, config.OK)
@@ -3177,11 +3177,11 @@ def test_what_was_read_while_missing_isnt_written_over_a_file_made_meanwhile(
     else:
         path.write_bytes(repaired if made == "usable" else damaged)
     before = _seen(path)
-    real = config.write_file
+    real = safe_files.write_file
     _no_writes(monkeypatch)
     assert save(change, loaded) is False and _seen(path) == before
     assert len(settings) == 1
-    monkeypatch.setattr(config, "write_file", real)
+    monkeypatch.setattr(safe_files, "write_file", real)
     data, loaded = read()
     if made == "usable":
         assert loaded == config.OK
@@ -3203,10 +3203,10 @@ def test_what_was_read_as_it_was_is_checked_again_before_writing(settings,
     assert loaded == config.OK
     path.write_bytes(damaged)
     before = _seen(path)
-    real = config.write_file
+    real = safe_files.write_file
     _no_writes(monkeypatch)
     assert save(change, loaded) is False and _seen(path) == before
-    monkeypatch.setattr(config, "write_file", real)
+    monkeypatch.setattr(safe_files, "write_file", real)
     path.unlink()                                       # gone meanwhile
     assert save(change, loaded) is True and read() == (change, config.OK)
 
@@ -3870,7 +3870,7 @@ def test_a_copied_picture_replaces_nothing(covers, tmp_path, suffix):
     again, _seen = config.copy_game_cover(game, source)
     assert game == held
     assert path.parent == covers and path.suffix == suffix
-    assert seen == config.file_seen(path)
+    assert seen == safe_files.file_seen(path)
     assert len({path.name, again.name, held["cover"]}) == 3
     assert _covers_held(covers) == sorted(
         before + [(path.name, b"new picture"), (again.name, b"new picture")])
@@ -3883,7 +3883,7 @@ def test_a_new_file_replaces_nothing(covers):
     taken = covers / "taken.png"
     taken.write_bytes(b"someone's")
     with pytest.raises(FileExistsError):
-        config.write_new_file(taken, b"mine")
+        safe_files.write_new_file(taken, b"mine")
     assert _covers_held(covers) == [("taken.png", b"someone's")]
 
 
@@ -3896,7 +3896,7 @@ def test_a_picture_changed_since_it_was_known_stays(covers, tmp_path):
     path.write_bytes(b"put there meanwhile, longer")
     assert config.delete_game_cover(path, [], seen) is False
     assert path.read_bytes() == b"put there meanwhile, longer"
-    assert config.delete_game_cover(path, [], config.file_seen(path)) is True
+    assert config.delete_game_cover(path, [], safe_files.file_seen(path)) is True
     assert not os.path.lexists(path)
 
 
@@ -4141,7 +4141,7 @@ def test_a_name_taken_for_the_temporary_file_is_never_opened(
     _foreign(importing, "c2.part", "symlink", outside)
     _foreign(importing, "c3.part", "regular", outside)
     names = iter(["c1.part", "c2.part", "c3.part", "free.part"])
-    monkeypatch.setattr(config, "_import_temp_name", lambda: next(names))
+    monkeypatch.setattr(safe_files, "_temp_name", lambda: next(names))
     path = importing / "axes.json"
     before = _listing(importing)
     config.write_import_file(config.import_target(path), b"{}")
@@ -4156,8 +4156,8 @@ def test_a_name_taken_for_the_temporary_file_is_never_opened(
 def test_no_free_name_for_the_temporary_file_refuses(importing, opened, tmp_path,
                                                      monkeypatch):
     _foreign(importing, "c1.part", "fifo", tmp_path)
-    monkeypatch.setattr(config, "IMPORT_TEMP_TRIES", 3)
-    monkeypatch.setattr(config, "_import_temp_name", lambda: "c1.part")
+    monkeypatch.setattr(safe_files, "TEMP_TRIES", 3)
+    monkeypatch.setattr(safe_files, "_temp_name", lambda: "c1.part")
     path = importing / "axes.json"
     path.write_bytes(b"old")
     before = _listing(importing)
@@ -4874,7 +4874,7 @@ def test_publish_preset_bytes_preserves_occupied_targets(home, monkeypatch, occu
     assert result.state is config.PublicationState.COLLISION
     assert result.target is None and isinstance(result.error, FileExistsError)
     assert len(links) == (occupied == "at-link")
-    assert config._target_identity(path.lstat()) == config._target_identity(held[0])
+    assert safe_files.target_identity(path.lstat()) == safe_files.target_identity(held[0])
     if occupied == "dangling-symlink":
         assert path.is_symlink() and path.readlink() == missing and not missing.exists()
     else:
@@ -5113,7 +5113,7 @@ def test_read_bound_file_reads_only_plain_regular_files(covers, tmp_path, kind):
         os.mkfifo(path)
     elif kind == "directory":
         path.mkdir()
-    before = outside.read_bytes(), config.file_seen(outside)
+    before = outside.read_bytes(), safe_files.file_seen(outside)
     if kind == "regular":
         target, data = config.read_bound_file(path)
         assert data == b"picture" and target.seen == config.import_target(path).seen
@@ -5125,7 +5125,7 @@ def test_read_bound_file_reads_only_plain_regular_files(covers, tmp_path, kind):
             config.read_bound_file(path)
         assert not isinstance(raised.value, FileNotFoundError)
         assert os.path.lexists(path)
-    assert (outside.read_bytes(), config.file_seen(outside)) == before
+    assert (outside.read_bytes(), safe_files.file_seen(outside)) == before
 
 
 @pytest.mark.parametrize("fail_sync", [False, True])

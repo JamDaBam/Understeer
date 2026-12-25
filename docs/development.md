@@ -38,6 +38,7 @@ Run the app from a checkout with `python3 -m understeer` (needs PyGObject with G
 | `inputs.py` | Live steering angle and pedal travel from `/dev/input/event*` |
 | `axis_health.py` | The health check of the steering and the pedals |
 | `config.py` | Presets and app settings in `~/.config/Understeer/` |
+| `safe_files.py` | Reading and writing files so that nothing is lost, used by every module that saves something |
 | `preset_search.py` | Searching the saved presets |
 | `sharing.py` | Sharing presets as a file or text, and finding presets in pasted text |
 | `library.py` | The catalog format of the Community Library and how it is checked ([data contract](preset-library.md)) |

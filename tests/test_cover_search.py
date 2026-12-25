@@ -1,6 +1,6 @@
 """The file of a SteamGridDB cover download: a path of its own for each
 download, taken as the cover only while it is the file the download made
-(config._target_identity()), taken away afterwards in any case, never
+(safe_files.target_identity()), taken away afterwards in any case, never
 another file there under its name. Only local files made here; no
 network, no hardware, no config written."""
 import errno
@@ -13,7 +13,7 @@ import types
 import pytest
 
 pytest.importorskip("gi")
-from understeer import config, device, display, games, leds, steamgriddb  # noqa: E402
+from understeer import config, device, display, games, leds, safe_files, steamgriddb  # noqa: E402
 from understeer.ui import cover_search, games_page, tasks  # noqa: E402
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning:gi.events")
@@ -23,7 +23,7 @@ NAME = re.compile(r"^steamgriddb-[0-9a-f]{32}\.png$")
 
 class _Place:
     """COVER_DIR (covers), the config folder (config: never made) and every
-    config.write_file() (writes; only below COVER_DIR, else refused)."""
+    safe_files.write_file() (writes; only below COVER_DIR, else refused)."""
 
     def __init__(self, tmp_path):
         self.covers = tmp_path / "cache" / "covers"
@@ -59,11 +59,11 @@ def place(tmp_path, monkeypatch):
                          (leds, "_write"), (display, "write"),
                          (games, "download_cover"), (steamgriddb, "fetch"),
                          (steamgriddb, "search"), (steamgriddb, "covers"),
-                         (steamgriddb, "find_cover"), (config, "write_new_file"),
+                         (steamgriddb, "find_cover"), (safe_files, "write_new_file"),
                          (config, "write_import_file"), (config, "set_setting"),
                          (config, "save_games")):
         monkeypatch.setattr(module, name, refused(f"{module.__name__}.{name}"))
-    real_write = config.write_file
+    real_write = safe_files.write_file
 
     def write_file(path, data):
         path = pathlib.Path(path)
@@ -71,7 +71,7 @@ def place(tmp_path, monkeypatch):
         if path.parent != here.covers:
             raise AssertionError(f"test: {path} written")
         return real_write(path, data)
-    monkeypatch.setattr(config, "write_file", write_file)
+    monkeypatch.setattr(safe_files, "write_file", write_file)
     monkeypatch.setattr(cover_search, "saved_key", lambda: "test-key")
     return here
 
@@ -357,7 +357,7 @@ def test_a_name_taken_is_never_written_over(place, tmp_path, monkeypatch, caplog
 @pytest.mark.parametrize("foreign", ["file", "symlink"])
 def test_a_foreign_part_file_is_left_alone(place, tmp_path, monkeypatch, caplog, foreign):
     """A .part entry under the name of the first draw (a file or a symlink)
-    isn't the download's: that name is used, config.write_file() makes its
+    isn't the download's: that name is used, safe_files.write_file() makes its
     own temporary file, and the entry stays as it is."""
     place.covers.mkdir(parents=True)
     draws = []

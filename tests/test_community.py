@@ -11,7 +11,7 @@ import urllib.parse
 
 import pytest
 
-from understeer import community, config, library
+from understeer import community, config, library, safe_files
 
 FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "library" / "catalog.json"
 GOOD = FIXTURE.read_bytes()
@@ -334,7 +334,7 @@ def test_cache_that_cant_be_written_still_gives_the_catalog(server, cache,
                                                             monkeypatch):
     def fail(path, data):
         raise OSError("disk full")
-    monkeypatch.setattr(config, "write_file", fail)
+    monkeypatch.setattr(safe_files, "write_file", fail)
     assert len(community.refresh().catalog.entries) == 2
 
 

@@ -8,7 +8,7 @@ import threading
 
 from gi.repository import Adw, Gdk, GLib, Gtk
 
-from .. import config, steamgriddb
+from .. import config, safe_files, steamgriddb
 from ..i18n import _
 from . import tasks
 from .layout import margins, tile_grid
@@ -82,7 +82,7 @@ def download_path(suffix):
 
 def own_file(path):
     """(path, what identifies it) of the file a download just made, in
-    the thread that made it: config._target_identity() (device, inode,
+    the thread that made it: safe_files.target_identity() (device, inode,
     size, mtime_ns, ctime_ns) of the regular file there now, not through
     a symlink; None if none is seen. is_own() tells whether it is still
     that file, remove_own() takes away only that one. Seen after the
@@ -92,7 +92,7 @@ def own_file(path):
         st = os.lstat(path)
     except OSError:
         return path, None
-    return path, config._target_identity(st) if stat.S_ISREG(st.st_mode) else None
+    return path, safe_files.target_identity(st) if stat.S_ISREG(st.st_mode) else None
 
 
 def is_own(path, made):
@@ -105,7 +105,7 @@ def is_own(path, made):
         st = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISREG(st.st_mode) and config._target_identity(st) == made
+    return stat.S_ISREG(st.st_mode) and safe_files.target_identity(st) == made
 
 
 def remove_own(path, made):
@@ -125,7 +125,7 @@ def remove_own(path, made):
     except OSError as e:
         log.warning("Downloaded file %s kept: %s", path.name, e.strerror)
         return
-    if not stat.S_ISREG(st.st_mode) or config._target_identity(st) != made:
+    if not stat.S_ISREG(st.st_mode) or safe_files.target_identity(st) != made:
         log.warning("Downloaded file %s kept: it isn't the one this download "
                     "made", path.name)
         return

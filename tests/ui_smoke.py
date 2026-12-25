@@ -478,7 +478,7 @@ answers.Listener = _Answers
 answers.BOOT_ID = str(scratch / "boot_id")      # not the one of this computer
 (scratch / "boot_id").write_text("00000000-0000-4000-8000-000000000000\n")
 
-from understeer import app, background, backup, config, inputs, releases, sharing, trash, updates, log as session_log  # noqa: E402
+from understeer import app, background, backup, config, inputs, releases, safe_files, sharing, trash, updates, log as session_log  # noqa: E402
 from understeer import i18n  # noqa: E402
 from understeer.names import short  # noqa: E402
 from understeer.settings import SETTINGS_BY_ID, format_value  # noqa: E402
@@ -5597,7 +5597,7 @@ def steps(win):
         bad.write_bytes(b"{broken")
         bad_date.write_text(json.dumps({"kind": "preset", "deleted": float("inf"),
                                         "content": "{}"}), encoding="utf-8")
-        before = {p: (p.read_bytes(), config.file_seen(p)) for p in (bad, bad_date)}
+        before = {p: (p.read_bytes(), safe_files.file_seen(p)) for p in (bad, bad_date)}
         real_folder = trash._folder
         try:
             trash._folder = lambda: folder
@@ -5611,7 +5611,7 @@ def steps(win):
             check(not shown.items and not shown.empty_button.get_sensitive(),
                   "the refreshed dialog has no remaining usable entries")
             check(set(folder.iterdir()) == set(before)
-                  and {p: (p.read_bytes(), config.file_seen(p)) for p in before} == before,
+                  and {p: (p.read_bytes(), safe_files.file_seen(p)) for p in before} == before,
                   "the damaged entries remain untouched")
         finally:
             close_dialogs(win)
@@ -5629,7 +5629,7 @@ def steps(win):
                                         "content": "{}"}), encoding="utf-8")
         unrelated = folder / "kept.cover.png"
         unrelated.write_bytes(b"unrelated to the selected preset")
-        before = {p: (p.read_bytes(), config.file_seen(p)) for p in (kept, unrelated)}
+        before = {p: (p.read_bytes(), safe_files.file_seen(p)) for p in (kept, unrelated)}
         real_folder, real_unlink = trash._folder, os.unlink
         records = []
 
@@ -5662,7 +5662,7 @@ def steps(win):
             check(isinstance(dialog, Adw.AlertDialog) and dialog.get_heading() == heading
                   and dialog.get_body() == body, "trash removal reports the actual outcome")
             check(not good.exists() and set(folder.iterdir()) == set(before)
-                  and {p: (p.read_bytes(), config.file_seen(p)) for p in before} == before,
+                  and {p: (p.read_bytes(), safe_files.file_seen(p)) for p in before} == before,
                   "only the removable entry is gone")
             check([i["id"] for i in shown.items] == ["kept"] and shown.empty_button.get_sensitive(),
                   "the remaining entry is still shown")
@@ -13336,7 +13336,7 @@ def steps(win):
                           config.SLOT_NAMES_FILE, slot_counts)}
         old_page = win.games_page
         try:
-            data = config.load_json(config.APP_SETTINGS_FILE, {})
+            data = safe_files.load_json(config.APP_SETTINGS_FILE, {})
             data.update({"theme": ["carbon"], "accent": {"a": 1}, "color_scheme": 5,
                          "steamgriddb_key": 123, "last_version": 7, "layout": [],
                          "language": {"de": 1}})
@@ -13483,17 +13483,17 @@ def steps(win):
             page._add("j3c:5", "J3C Five")
             five = [g for g in page.games if g["game"] == "j3c:5"][0]
             saved = config.GAMES_FILE.read_bytes()
-            real_write = config.write_file
+            real_write = safe_files.write_file
 
             def disk_full(path, data):
                 if pathlib.Path(path) == config.GAMES_FILE:
                     raise OSError(28, "No space left on device")
                 return real_write(path, data)
-            config.write_file = disk_full
+            safe_files.write_file = disk_full
             try:
                 page._set_auto(five, False)
             finally:
-                config.write_file = real_write
+                safe_files.write_file = real_write
             check(config.GAMES_FILE.read_bytes() == saved
                   and [g["auto"] for g in page.games if g["game"] == "j3c:5"] == [True]
                   and j3c_toast() == "Not saved: games.json couldn't be written.",
@@ -13501,11 +13501,11 @@ def steps(win):
 
             def on_full_disk(action):
                 """action() while games.json can't be written."""
-                config.write_file = disk_full
+                safe_files.write_file = disk_full
                 try:
                     return action()
                 finally:
-                    config.write_file = real_write
+                    safe_files.write_file = real_write
 
             def new_bin_files(before):
                 return {name: pair for name, pair in j3c_bin_files().items()
@@ -13589,11 +13589,11 @@ def steps(win):
                 return real_write(path, data)
 
             bin_before = j3c_bin_files()
-            config.write_file = save_other_data
+            safe_files.write_file = save_other_data
             try:
                 page._remove_games([five, five_b])
             finally:
-                config.write_file = real_write
+                safe_files.write_file = real_write
             copies = new_bin_files(bin_before)
             original_games = [json.loads(pair[0])["game"] for n, pair in copies.items()
                               if n.endswith(".json")]
@@ -13621,11 +13621,11 @@ def steps(win):
                     return disk_full(path, data)
                 return real_write(path, data)
 
-            config.write_file = change_then_fail
+            safe_files.write_file = change_then_fail
             try:
                 page._remove_games([five, five_b])
             finally:
-                config.write_file = real_write
+                safe_files.write_file = real_write
             copies = new_bin_files(bin_before)
             check(config.GAMES_FILE.read_bytes() == broken and page.loaded == config.UNUSABLE
                   and page.games == before_unreadable and len(copies) == 3
@@ -13695,11 +13695,11 @@ def steps(win):
                     return disk_full(path, data)
                 return real_write(path, data)
 
-            config.write_file = save_with_another_cover_reference
+            safe_files.write_file = save_with_another_cover_reference
             try:
                 done = page.restore(item)
             finally:
-                config.write_file = real_write
+                safe_files.write_file = real_write
             file = redirected["file"]
             check(done is False and j3c_bin_files() == bin_before
                   and file.read_bytes() == five_bytes and config.import_target(file) == redirected["identity"]
@@ -13873,15 +13873,15 @@ def steps(win):
             undo_entry = config.CONFIG_DIR / "trash" / f"{undo_id}.json"
 
             row = next(i for i in trash.items("game") if i["id"] == undo_id)
-            config.write_file(undo_entry, undo_entry.read_bytes())    # another file
-            held_entry = undo_entry.read_bytes(), config.file_seen(undo_entry)
+            safe_files.write_file(undo_entry, undo_entry.read_bytes())    # another file
+            held_entry = undo_entry.read_bytes(), safe_files.file_seen(undo_entry)
             saved, covers_before = config.GAMES_FILE.read_bytes(), j3c_covers()
             changed_selection = "Could not restore game: the observed trash entry or its picture changed"
             expect_error(changed_selection)
             told[0][2]()
             check(all(g["game"] != "j3c:undo" for g in page.games)
                   and config.GAMES_FILE.read_bytes() == saved
-                  and (undo_entry.read_bytes(), config.file_seen(undo_entry)) == held_entry
+                  and (undo_entry.read_bytes(), safe_files.file_seen(undo_entry)) == held_entry
                   and j3c_covers() == covers_before
                   and j3c_heading() == "Could not restore game",
                   f"j3c: Undo of another entry: refused, nothing changed {j3c_heading()}")
@@ -13907,7 +13907,7 @@ def steps(win):
                 cover = config.CONFIG_DIR / "trash" / cover_name
                 prior = cover.stat()
                 if change == "replaced":
-                    config.write_file(cover, cover.read_bytes())
+                    safe_files.write_file(cover, cover.read_bytes())
                     assert cover.stat().st_ino != prior.st_ino
                 elif change == "removed":
                     cover.unlink()
@@ -17203,7 +17203,7 @@ def steps(win):
         close_dialogs(win)
         config.GAMES_FILE.write_text(json.dumps(E2_GAMES_HERE))
         config.AXES_FILE.write_text(json.dumps(E2_AXES_HERE))
-        data = config.load_json(config.APP_SETTINGS_FILE, {})
+        data = safe_files.load_json(config.APP_SETTINGS_FILE, {})
         data = data if isinstance(data, dict) else {}
         for name in ("background", "download_covers"):
             data.pop(name, None)
@@ -17262,10 +17262,10 @@ def steps(win):
         """The picture, the preset, axes.json and games.json of the export
         as written by the import, app.json not (as stored before: no mark
         of the export, running in the background and cover downloads on)."""
-        app = config.load_json(config.APP_SETTINGS_FILE, {})
+        app = safe_files.load_json(config.APP_SETTINGS_FILE, {})
         picture = config.CUSTOM_COVER_DIR / "e2-b.png"
-        return (config.load_json(config.GAMES_FILE) == E2_GAMES
-                and config.load_json(config.AXES_FILE) == E2_AXES
+        return (safe_files.load_json(config.GAMES_FILE) == E2_GAMES
+                and safe_files.load_json(config.AXES_FILE) == E2_AXES
                 and isinstance(app, dict) and E2_MARK not in app
                 and app.get("background") is True and app.get("download_covers") is True
                 and E2_PRESET.is_file() and E2_PRESET.read_bytes() == E2_PRESET_BYTES
@@ -17274,7 +17274,7 @@ def steps(win):
     class E2Spies:
         """Writes, downloads and the bin, noted and not made: each spy
         raises (or says not done) after noting its call."""
-        NAMES = (("config", "write_file"), ("config", "write_new_file"),
+        NAMES = (("safe_files", "write_file"), ("safe_files", "write_new_file"),
                  ("config", "save_games"), ("config", "set_setting"),
                  ("config", "copy_game_cover"), ("config", "delete_game_cover"),
                  ("trash", "read_game"), ("trash", "drop"),
@@ -17287,7 +17287,8 @@ def steps(win):
 
         def __init__(self, skip=()):
             from understeer.ui import tasks
-            self.modules = {"config": config, "trash": trash, "tasks": tasks,
+            self.modules = {"config": config, "safe_files": safe_files,
+                            "trash": trash, "tasks": tasks,
                             "cover_search": cover_search, "window": window_module,
                             "display": window_module.display}
             self.skip = set(skip)               # "module.name" made for real
@@ -17339,24 +17340,25 @@ def steps(win):
                 GLib.idle_add(lambda: ran.append(1) and False)
                 # 10.5e.2b1: a key typed and waiting is saved once, before the
                 # plan (only that write made), nothing more as the page retires
-                spied = {n: getattr(config, n) for n in ("set_setting", "write_file")}
+                spied = {(m, n): getattr(spies.modules[m], n) for m, n in
+                         (("config", "set_setting"), ("safe_files", "write_file"))}
                 key_writes = []
 
-                def key_written(name):
+                def key_written(module, name):
                     def noted(*args, **kwargs):
                         key_writes.append((name, args[0] if name == "set_setting"
                                            else pathlib.Path(args[0]).name,
                                            kwargs.get("automatic")))
-                        return spies.real[("config", name)](*args, **kwargs)
+                        return spies.real[(module, name)](*args, **kwargs)
                     return noted
-                for name in spied:
-                    setattr(config, name, key_written(name))
+                for module, name in spied:
+                    setattr(spies.modules[module], name, key_written(module, name))
                 try:
                     old.key_entry.row.set_text("smoke-e2-stopped")
                     win._import(found)
                 finally:
-                    for name, spy in spied.items():
-                        setattr(config, name, spy)
+                    for (module, name), spy in spied.items():
+                        setattr(spies.modules[module], name, spy)
                 config.write_import_file = real_write
                 check(ran == [], "10.5e: the main loop didn't run during the import")
                 check(key_writes == [("set_setting", E2_KEY, True),
@@ -17588,7 +17590,7 @@ def steps(win):
             order.append(("plan", config.get_setting(E2_KEY) == "smoke-e2-key"))
             raise backup.Refused("smoke: planned no further")
         try:
-            with E2Spies(skip={"config.write_file", "config.set_setting"}) as spies:
+            with E2Spies(skip={"safe_files.write_file", "config.set_setting"}) as spies:
                 config.set_setting = set_noted      # noted, made
                 backup.plan_import = plan_stopped
                 win._notify = lambda *a, **k: notes.append(a)
@@ -17696,7 +17698,7 @@ def steps(win):
         is no saved empty key; before an import (K2) a key typed and
         waiting is saved once, silently. set_setting made and noted;
         SteamGridDB, downloads and other writes only noted (E2Spies)."""
-        with E2Spies(skip={"config.write_file", "config.set_setting"}) as spies, \
+        with E2Spies(skip={"safe_files.write_file", "config.set_setting"}) as spies, \
                 KeyRows() as k:
             def nothing_else():
                 return k.notes == [] and k.accepted == [] and spies.made() == []
@@ -17830,7 +17832,7 @@ def steps(win):
         saves, checks and tells nothing, a late answer neither, and no
         cover is downloaded."""
         held = win._covers_held
-        with E2Spies(skip={"config.write_file", "config.set_setting",
+        with E2Spies(skip={"safe_files.write_file", "config.set_setting",
                            "cover_search.CoverSearch"}) as spies, KeyRows() as k:
             try:
                 def nothing_else():

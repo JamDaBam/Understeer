@@ -8,7 +8,7 @@ from types import MappingProxyType
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from .. import config, preset_search, sharing, trash
+from .. import config, preset_search, safe_files, sharing, trash
 from ..apply_result import (APPLIED, CHECKING, EMPTY, FAILED, MISMATCH, NO_DEVICE,
                             NONE_APPLICABLE, NOT_KNOWN, NOT_TAKEN, PARTLY, PENDING,
                             UNCONFIRMED, UNREAD, UNVERIFIED, WRITE_FAILED,
@@ -2915,7 +2915,7 @@ class PresetsMixin:
             return
         def undo():
             try:
-                config.write_file(path, expected)
+                safe_files.write_file(path, expected)
             except OSError as e:
                 self._error(_("Could not save preset"), str(e))
                 return
@@ -2971,7 +2971,7 @@ class PresetsMixin:
             if dest is None:
                 return                          # cancelled
             try:
-                config.write_file(pathlib.Path(dest),
+                safe_files.write_file(pathlib.Path(dest),
                                   sharing.preset_json(name, values, folder))
             except OSError as e:
                 self._error(_("Could not save preset"), str(e))
