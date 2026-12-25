@@ -19249,6 +19249,50 @@ def steps(win):
             page.refresh()
     yield "tiles of the games kept", games_tiles_kept
 
+    def presets_tiles_kept():
+        """Another preset active: the tiles of the presets stay, only the two
+        concerned change; built anew once a file shows something else."""
+        paths = [config.preset_path(f"Smoke Stay {n}") for n in "AB"]
+        for path in paths:
+            if os.path.lexists(path):
+                raise AssertionError(f"test preset there already: {path}")
+        before = (win.active_preset, win.active_values, win.preset_state,
+                  win.preset_adjusted)
+
+        def shown(path):
+            tile, sub = win._preset_tiles[path]
+            return tile.has_css_class("active"), sub.get_label()
+
+        def tiles():
+            return [win._preset_tiles[p][0] for p in paths]
+
+        try:
+            for path in paths:
+                config.write_preset(path, path.stem, {"FF": 50})
+            win._set_active_preset(paths[0], {"FF": 50})
+            held = tiles()
+            check(shown(paths[0])[0] and shown(paths[0])[1].startswith(i18n._("Active preset"))
+                  and shown(paths[1]) == (False, paths[1].name),
+                  f"first active: {[shown(p) for p in paths]}")
+            win._set_active_preset(paths[1], {"FF": 50})
+            check(all(a is b for a, b in zip(tiles(), held)), "tiles of the presets kept")
+            check(shown(paths[0]) == (False, paths[0].name) and shown(paths[1])[0]
+                  and shown(paths[1])[1].startswith(i18n._("Active preset")),
+                  f"second active: {[shown(p) for p in paths]}")
+            win._set_active_preset(None, {})
+            check(all(a is b for a, b in zip(tiles(), held))
+                  and [shown(p) for p in paths] == [(False, p.name) for p in paths],
+                  f"none active: {[shown(p) for p in paths]}")
+            config.set_preset_note(paths[0], "Smoke note")
+            win._presets_changed()
+            check(tiles()[0] is not held[0] and win._preset_notes.get(paths[0]) == "Smoke note",
+                  "tiles built anew for a new note")
+        finally:
+            for path in paths:
+                path.unlink(missing_ok=True)
+            win._set_active_preset(before[0], before[1], before[2], before[3])
+    yield "tiles of the presets kept", presets_tiles_kept
+
     asked_names = []
 
     def cover_search_once():
