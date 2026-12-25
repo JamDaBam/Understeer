@@ -51,8 +51,8 @@
     <releases>
         <release version="2.5.0-beta.3" date="2026-12-25" type="development">
             <description>
-                <p>The third test version (beta) of 2.5.0. It tells you when your wheelbase doesn't take a value. The other changes since 2.4.0 are in the notes of 2.5.0-beta.1 and 2.5.0-beta.2.</p>
-                <p xml:lang="de">Die dritte Testversion (Beta) von 2.5.0. Sie sagt dir, wenn deine Wheelbase einen Wert nicht übernimmt. Die übrigen Änderungen seit 2.4.0 stehen in den Hinweisen zu 2.5.0-beta.1 und 2.5.0-beta.2.</p>
+                <p>The third test version (beta) of 2.5.0. It tells you when your wheelbase doesn't take a value, and it has less to do when you work with presets. The other changes since 2.4.0 are in the notes of 2.5.0-beta.1 and 2.5.0-beta.2.</p>
+                <p xml:lang="de">Die dritte Testversion (Beta) von 2.5.0. Sie sagt dir, wenn deine Wheelbase einen Wert nicht übernimmt, und hat beim Arbeiten mit Presets weniger zu tun. Die übrigen Änderungen seit 2.4.0 stehen in den Hinweisen zu 2.5.0-beta.1 und 2.5.0-beta.2.</p>
 
                 <p>New Features</p>
                 <p xml:lang="de">Neue Funktionen</p>
@@ -70,6 +70,19 @@
                     <li xml:lang="de">Schieberegler schreiben ihren Wert, sobald du sie loslässt, und nicht mehr schon beim Ziehen. So flackern sie nicht mehr</li>
                     <li>Report a Problem… and the log now name the values your wheelbase didn't take</li>
                     <li xml:lang="de">„Problem melden …“ und das Protokoll nennen jetzt die Werte, die deine Wheelbase nicht übernommen hat</li>
+                    <li>When you switch presets, the tiles on the Presets and Games pages stay in place. Understeer only builds them again if they have to show something else. The more presets you have, the more this helps</li>
+                    <li xml:lang="de">Wechselst du das Preset, bleiben die Kacheln auf den Seiten „Presets“ und „Spiele“ stehen. Understeer baut sie nur noch neu auf, wenn sie etwas anderes zeigen müssen. Das hilft umso mehr, je mehr Presets du hast</li>
+                    <li>In a maximized Full HD window, the pages now use almost the whole width. Before, a wide margin stayed empty on both sides</li>
+                    <li xml:lang="de">In einem maximierten Full-HD-Fenster nutzen die Seiten jetzt fast die ganze Breite. Bisher blieb auf beiden Seiten ein breiter Rand frei</li>
+                    <li>As long as you haven't added any games, Understeer no longer looks for running games every two seconds</li>
+                    <li xml:lang="de">Solange du keine Spiele hinzugefügt hast, sucht Understeer nicht mehr alle zwei Sekunden nach laufenden Spielen</li>
+                </ul>
+
+                <p>Bug Fixes</p>
+                <p xml:lang="de">Fehlerbehebungen</p>
+                <ul>
+                    <li>A power failure while you rename a preset can no longer cost you the preset. The old file is only deleted once the new one is safely stored</li>
+                    <li xml:lang="de">Ein Stromausfall beim Umbenennen eines Presets kann dich das Preset nicht mehr kosten. Die alte Datei wird erst gelöscht, wenn die neue sicher gespeichert ist</li>
                 </ul>
 
                 <p>Good to know for testing</p>
@@ -77,6 +90,8 @@
                 <ul>
                     <li>I could only try this with a CSL DD. If a control goes back with another wheelbase although the value was taken, or a value that wasn't taken stays without a message, please send it with Report a Problem… in the main menu</li>
                     <li xml:lang="de">Ausprobieren konnte ich das nur mit einer CSL DD. Springt bei einer anderen Wheelbase ein Regler zurück, obwohl der Wert übernommen wurde, oder bleibt ein nicht übernommener Wert ohne Meldung stehen, schick mir das bitte über „Problem melden …“ im Hauptmenü</li>
+                    <li>If the Presets or Games page still shows something old after a change, for example the wrong active preset, please report that too</li>
+                    <li xml:lang="de">Zeigen die Seiten „Presets“ oder „Spiele“ nach einer Änderung noch etwas Altes an, zum Beispiel das falsche aktive Preset, melde das bitte auch</li>
                     <li>A beta must be downloaded by hand from the release page on GitHub. Keep your previous AppImage and back up your settings and presets first</li>
                     <li xml:lang="de">Eine Beta musst du von Hand über die Release-Seite auf GitHub herunterladen. Behalte dein bisheriges AppImage und sichere vorher deine Einstellungen und Presets</li>
                     <li>You can go back to 2.5.0-beta.2: settings and presets are stored the same way. For going back further, see the notes of 2.5.0-beta.2</li>

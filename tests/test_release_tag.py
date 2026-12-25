@@ -343,10 +343,10 @@ def test_the_shipped_beta_4_is_dated_and_ready(metainfo):
     below it stay as they are."""
     entries = shipped_releases()
     versions = [e.get("version") for e in entries]
-    assert versions[4:9] == ["2.4.0-beta.4", "2.4.0-beta.3", "2.4.0-beta.2",
+    assert versions[5:10] == ["2.4.0-beta.4", "2.4.0-beta.3", "2.4.0-beta.2",
                              "2.4.0-beta.1", "2.3.3"]
     assert len(versions) == len(set(versions))          # each exactly once
-    beta4 = entries[4]
+    beta4 = entries[5]
     assert beta4.get("type") == "development"
     assert beta4.get("date") == "2026-11-28"
     description = beta4.find("description")
@@ -380,9 +380,9 @@ def test_the_shipped_beta_3_is_dated_and_ready():
     version with notes in English and German and the day it was released."""
     entries = shipped_releases()
     versions = [e.get("version") for e in entries]
-    assert versions[5:9] == ["2.4.0-beta.3", "2.4.0-beta.2", "2.4.0-beta.1", "2.3.3"]
+    assert versions[6:10] == ["2.4.0-beta.3", "2.4.0-beta.2", "2.4.0-beta.1", "2.3.3"]
     assert len(versions) == len(set(versions))          # each exactly once
-    beta3 = entries[5]
+    beta3 = entries[6]
     assert beta3.get("type") == "development"
     assert beta3.get("date") == "2026-11-22"
     description = beta3.find("description")
