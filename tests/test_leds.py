@@ -204,6 +204,12 @@ def test_no_folder_made_for_gone_led(sysfs):
     assert not os.path.exists(led.folder)
 
 
+def test_a_value_taken_in_part_is_a_failure(sysfs, monkeypatch):
+    led = formula(sysfs)[0]
+    monkeypatch.setattr(os, "write", lambda fd, data: len(data) - 1)
+    assert leds.write_state(led, leds.lit(led)) == leds.FAILED
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may write anyway")
 def test_read_only_leds(sysfs):
     sysfs.wheelbase()

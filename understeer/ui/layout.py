@@ -5,6 +5,8 @@ import weakref
 
 from gi.repository import Adw, Gdk, GLib, GObject, Gtk
 
+from ..i18n import _
+
 SIDES = ("top", "bottom", "start", "end")
 # How wide the content of a page gets in a large window: more than a
 # Full HD screen leaves free, so a maximized window there uses its width,
@@ -24,6 +26,20 @@ def content_clamp(child=None):
     of the width up to there, not less and less of it on the way."""
     return Adw.Clamp(maximum_size=CONTENT_WIDTH,
                      tightening_threshold=CONTENT_WIDTH, child=child)
+
+
+def dialog_header(dialog, action):
+    """The header bar of a dialog that asks for something: Cancel, which
+    closes it, and the button for action; returns (header bar, button)."""
+    header = Adw.HeaderBar(show_start_title_buttons=False,
+                           show_end_title_buttons=False)
+    cancel = Gtk.Button(label=_("Cancel"))
+    cancel.connect("clicked", lambda b: dialog.close())
+    button = Gtk.Button(label=action)
+    button.add_css_class("suggested-action")
+    header.pack_start(cancel)
+    header.pack_end(button)
+    return header, button
 
 
 def scroll_page():

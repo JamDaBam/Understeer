@@ -33,6 +33,7 @@ Run the app from a checkout with `python3 -m understeer` (needs PyGObject with G
 | `apply_result.py` | What became of applying a preset: written, read back, not taken or failed |
 | `display.py` | Which text the steering wheel display can show, and writing or clearing it |
 | `leds.py` | The LEDs of the steering wheel, for the diagnostics |
+| `sysfs.py` | Writing to a file of the driver, for the display and the LEDs |
 | `capabilities.py` | Which hardware functions the wheelbase, wheel and pedals offer (`python3 -m understeer.capabilities` shows them) |
 | `device_info.py` | What can be told about the connected wheelbase and driver, for *Device Details* and GitHub issues |
 | `inputs.py` | Live steering angle and pedal travel from `/dev/input/event*` |

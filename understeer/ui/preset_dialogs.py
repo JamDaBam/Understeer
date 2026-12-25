@@ -10,6 +10,7 @@ from gi.repository import Adw, GLib, Gtk, Pango
 from .. import config
 from ..i18n import _
 from ..settings import SETTINGS_BY_ID, TABS, compare, format_value
+from . import layout
 from .dates import moment_text
 from .names import full_name_tip, label_factory, short
 
@@ -25,14 +26,7 @@ class PresetDialogsMixin:
         path = pathlib.Path(path)
         dialog = Adw.Dialog(title=_("Note on “{name}”").format(
             name=short(self._preset_name(path))), content_width=480)
-        header = Adw.HeaderBar(show_start_title_buttons=False,
-                               show_end_title_buttons=False)
-        cancel = Gtk.Button(label=_("Cancel"))
-        cancel.connect("clicked", lambda b: dialog.close())
-        save = Gtk.Button(label=_("Save"))
-        save.add_css_class("suggested-action")
-        header.pack_start(cancel)
-        header.pack_end(save)
+        header, save = layout.dialog_header(dialog, _("Save"))
         about = Gtk.Label(
             label=_("For example the car, the track or what you changed. Sharing "
                     "the preset leaves the note out. An export under Preferences "
@@ -105,11 +99,10 @@ class PresetDialogsMixin:
         """The settings in which a preset differs from another saved one,
         chosen at the top: first the active one, else one of its folder."""
         path = pathlib.Path(path)
-        try:
-            name, values = self._read_preset(path)
-        except (OSError, ValueError) as e:
-            self._error(_("Could not load preset"), str(e))
+        loaded = self._load_preset(self._read_preset, path)
+        if loaded is None:
             return
+        name, values = loaded
         own_folder = config.preset_folder(path)
         others = [(folder, other, p)
                   for folder, group in config.list_presets_by_folder()
@@ -176,11 +169,10 @@ class PresetDialogsMixin:
         saved now (not from the settings shown), and give it those values
         back, which applies it too if it is the active one."""
         path = pathlib.Path(path)
-        try:
-            raw, data = config.read_preset_file(path)
-        except (OSError, ValueError) as e:
-            self._error(_("Could not load preset"), str(e))
+        loaded = self._load_preset(config.read_preset_file, path)
+        if loaded is None:
             return
+        raw, data = loaded
         versions = config.preset_versions(data)
         if not versions:                    # changed since the menu was made
             self._presets_changed()
@@ -197,14 +189,8 @@ class PresetDialogsMixin:
         top = Adw.PreferencesGroup()
         top.add(choose)
         page.add(top)
-        header = Adw.HeaderBar(show_start_title_buttons=False,
-                               show_end_title_buttons=False)
-        cancel = Gtk.Button(label=_("Cancel"))
-        cancel.connect("clicked", lambda b: dialog.close())
-        restore = Gtk.Button(label=_("Restore"))
-        restore.add_css_class("suggested-action")
-        header.pack_start(cancel)
-        header.pack_end(restore)
+        dialog = self.fit_dialog(Adw.Dialog(title=_("Previous Versions")))
+        header, restore = layout.dialog_header(dialog, _("Restore"))
         shown = []
 
         def fill(*_args):
@@ -233,7 +219,6 @@ class PresetDialogsMixin:
         choose.connect("notify::selected", fill)
         restore.connect("clicked", on_restore)
         fill()
-        dialog = self.fit_dialog(Adw.Dialog(title=_("Previous Versions")))
         toolbar = Adw.ToolbarView(content=page)
         toolbar.add_top_bar(header)
         dialog.set_child(toolbar)
