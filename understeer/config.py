@@ -53,6 +53,16 @@ def write_file(path, data):
         out.write(data.encode("utf-8") if isinstance(data, str) else data)
 
 
+def sync_folder(path):
+    """Make the entries of the folder path durable: what was made, renamed
+    or removed in it before. Raises OSError."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def load_json(path, default=None):
     """What the JSON file at path holds (read as UTF-8, as written), or
     default if it is missing or damaged."""
@@ -2168,7 +2178,9 @@ def forget_empty_preset_folder(folder):
 # the next step; a change seen stops it there, with the files as they are.
 # Not atomic: between a check and the step after it another program can
 # still change a file (no compare-and-swap), and one put back with the
-# same bytes counts as unchanged. No fsync, no journal.
+# same bytes counts as unchanged. The new file, then games.json are made
+# durable (fsync) before the old file is removed: after a power failure at
+# least one of the two is there whole. No journal: it can leave both.
 _UNKNOWN = object()     # a file that is there, but can't be read as a file
 
 
@@ -2426,6 +2438,11 @@ class _Rename:
         if error is not None:   # E3: no other step, at most taken back
             self._compensate()
             raise self._incomplete(error)
+        try:
+            sync_folder(self.new_path.parent)
+        except OSError as e:
+            self._compensate()
+            raise self._incomplete(str(e)) from e
         if self.games_text is not None:
             problem = self._changed(self.games_raw)                         # V2
             if problem:
@@ -2439,6 +2456,10 @@ class _Rename:
                 self._compensate()
                 raise self._incomplete(str(e)) from e
             self.games_written = True
+            try:
+                sync_folder(GAMES_FILE.parent)
+            except OSError as e:    # the old file stays: games may still use it
+                raise self._incomplete(str(e)) from e
         problem = self._changed(self.games_after)                           # V3
         if problem:
             raise self._incomplete(problem)
@@ -2452,9 +2473,9 @@ class _Rename:
 
     def _publish(self):
         """Make the new file: all of it written to a temporary file of its
-        own in the same folder, then linked to the new name, which never
-        replaces a file there. Raises OSError with nothing left, or
-        PresetRenameIncomplete if the temporary file is left."""
+        own in the same folder, fsync()ed, then linked to the new name,
+        which never replaces a file there. Raises OSError with nothing left,
+        or PresetRenameIncomplete if the temporary file is left."""
         fd, temp = tempfile.mkstemp(dir=self.new_path.parent,
                                     prefix=".understeer-rename-", suffix=".tmp")
         self.temp = pathlib.Path(temp)
@@ -2469,6 +2490,7 @@ class _Rename:
                     raise OSError(errno.EIO, "writing made no progress",
                                   str(self.temp))
                 view = view[written:]
+            os.fsync(fd)
         except OSError as e:
             error = e
         try:

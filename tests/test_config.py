@@ -1788,6 +1788,106 @@ def test_rename_stops_if_the_temporary_file_stays(games, monkeypatch):
     assert after.pop(temp.name) == _stage_bytes() and after == before
 
 
+def _watch_rename_steps(m, fails=None):
+    """The steps of renaming that change or sync files, in order: ("sync",
+    what), ("link", new name), ("replace", name), ("unlink", name), what
+    being "temp" (the new file), "presets", "settings" or "games" (the
+    temporary file of games.json). fails: the sync that fails."""
+    steps = []
+    real_fsync, real_link = os.fsync, os.link
+    real_replace, real_unlink = os.replace, pathlib.Path.unlink
+
+    def fsync(fd):
+        path = pathlib.Path(os.readlink(f"/proc/self/fd/{fd}"))
+        what = ("temp" if path.name.startswith(".understeer-rename-") else
+                "games" if path.name.startswith(".understeer-write-") else
+                {config.CONFIG_DIR.resolve(): "presets",
+                 config.GAMES_FILE.parent.resolve(): "settings"}[path])
+        steps.append(("sync", what))
+        if what == fails:
+            raise OSError(5, "Input/output error")
+        return real_fsync(fd)
+
+    def link(src, dst, **kwargs):
+        steps.append(("link", pathlib.Path(dst).name))
+        return real_link(src, dst, **kwargs)
+
+    def replace(src, dst, **kwargs):
+        steps.append(("replace", pathlib.Path(dst).name))
+        return real_replace(src, dst, **kwargs)
+
+    def unlink(self, *args, **kwargs):
+        steps.append(("unlink", "temp" if self.name.startswith(".understeer-rename-")
+                      else self.name))
+        return real_unlink(self, *args, **kwargs)
+    m.setattr(config.os, "fsync", fsync)
+    m.setattr(config.os, "link", link)
+    m.setattr(config.os, "replace", replace)
+    m.setattr(config.pathlib.Path, "unlink", unlink)
+    return steps
+
+
+@pytest.mark.parametrize("entries", [GAMES, None])
+def test_rename_removes_the_old_file_only_once_all_else_is_durable(
+        games, monkeypatch, entries):
+    """The new file is synced before it gets its name, its folder after
+    that, games.json and its folder next; the old file is removed last, so
+    a power failure never leaves the preset without a whole file."""
+    old, raw, new, before = _setup(games, entries)
+    with monkeypatch.context() as m:
+        steps = _watch_rename_steps(m)
+        assert config.rename_preset(old, "Stage") == new
+    assert steps == [
+        ("sync", "temp"), ("link", "Stage.json"), ("unlink", "temp"),
+        ("sync", "presets"),
+        *([("sync", "games"), ("replace", "games.json"), ("sync", "settings")]
+          if entries else []),
+        ("unlink", "Rally.json")]
+    assert new.read_bytes() == _stage_bytes() and not old.exists() and not _temps()
+
+
+def test_rename_changes_nothing_if_the_new_file_cant_be_synced(games, monkeypatch):
+    """Syncing the temporary file fails: the error, nothing linked, the
+    temporary file gone, all as before."""
+    old, raw, new, before = _setup(games)
+    with monkeypatch.context() as m:
+        steps = _watch_rename_steps(m, "temp")
+        with pytest.raises(OSError) as e:
+            config.rename_preset(old, "Stage")
+    assert e.value.errno == 5 and not isinstance(e.value, config.PresetRenameIncomplete)
+    assert steps == [("sync", "temp"), ("unlink", "temp")]
+    assert _files() == before and not _temps()
+
+
+def test_rename_takes_back_the_new_file_if_its_folder_cant_be_synced(games, monkeypatch):
+    """The new file is there, but may not be durable: it is taken away
+    again, games.json isn't written, the old file never removed (undone)."""
+    old, raw, new, before = _setup(games)
+    with monkeypatch.context() as m:
+        steps = _watch_rename_steps(m, "presets")
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
+    assert _incomplete(e, "removed", "unchanged", "kept") and e.value.undone
+    assert "Input/output error" in e.value.reason
+    assert ("unlink", "Rally.json") not in steps
+    assert _files() == before and not _temps()
+
+
+def test_rename_keeps_the_old_file_if_the_games_folder_cant_be_synced(games, monkeypatch):
+    """games.json is written, but may not be durable: after a power failure
+    games could use the old name again, so the old file stays, too."""
+    old, raw, new, before = _setup(games)
+    with monkeypatch.context() as m:
+        steps = _watch_rename_steps(m, "settings")
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "updated", "kept", seen="as_written")
+    assert "Input/output error" in e.value.reason
+    assert ("unlink", "Rally.json") not in steps
+    assert old.read_bytes() == raw and new.read_bytes() == _stage_bytes()
+    assert games.read_bytes() == json.dumps(_moved(GAMES), indent=2).encode()
+
+
 def test_rename_takes_back_the_new_file_if_games_cant_be_written(games, monkeypatch):
     """P10, P35: games.json can't be written: the new file is taken away
     again, all is as before (undone)."""
