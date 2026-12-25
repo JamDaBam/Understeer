@@ -10,7 +10,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from .. import config, preset_search, sharing, trash
 from ..apply_result import (APPLIED, CHECKING, EMPTY, FAILED, MISMATCH, NO_DEVICE,
-                            NONE_APPLICABLE, NOT_KNOWN, PARTLY, PENDING,
+                            NONE_APPLICABLE, NOT_KNOWN, NOT_TAKEN, PARTLY, PENDING,
                             UNCONFIRMED, UNREAD, UNVERIFIED, WRITE_FAILED,
                             PresetApply, classify)
 from ..device import (VALUE_MISSING, VALUE_READY, REFUSED_AUTO_READ_ONLY,
@@ -227,6 +227,17 @@ def _told(ids, asked, read, always=False):
                  for a in ids)
 
 
+def not_taken_names(not_taken):
+    """The settings in not_taken {id: (value written, value kept)} as told:
+    "Wheel Vibration (50 %, stays at 100 %)"."""
+    return ", ".join(
+        _("{name} ({value}, stays at {kept})").format(
+            name=_(SETTINGS_BY_ID[a]["label"]),
+            value=format_value(SETTINGS_BY_ID[a], wanted),
+            kept=format_value(SETTINGS_BY_ID[a], kept))
+        for a, (wanted, kept) in not_taken.items())
+
+
 def _details(result, foreign, skip_failed=False, uncertain=(), unshown=(),
              otherwise=(), other_unshown=(), other_unread=()):
     """What else became of the settings of a preset (PresetApply), beyond
@@ -258,6 +269,11 @@ def _details(result, foreign, skip_failed=False, uncertain=(), unshown=(),
             n=len(result.ignored)))
     if result.device and not result.deferred and not result.checking:
         readings = result.readback or result.cache_readback
+        ignored = {a: (result.queued[a], readings[a])
+                   for a in result.not_taken if readings.get(a) is not None}
+        if ignored:
+            parts.append(_("not taken by the wheelbase: {names}").format(
+                names=not_taken_names(ignored)))
         for status, text in (
                 (WRITE_FAILED, _("could not write: {ids}")),
                 (MISMATCH, _("read back otherwise: {ids}")),
@@ -268,7 +284,8 @@ def _details(result, foreign, skip_failed=False, uncertain=(), unshown=(),
                 found = tuple(a for a in found if readings.get(a) is None)
             if status == MISMATCH:      # those not shown: named with them below
                 if not result.readback:
-                    found = tuple(a for a in result.written if readings.get(a) is not None
+                    found = tuple(a for a in result.written if a not in result.not_taken
+                                  and readings.get(a) is not None
                                   and readings[a] != result.queued[a])
                 found = tuple(a for a in found if a not in unshown)
             if found and not (skip_failed and status == WRITE_FAILED):
@@ -1188,13 +1205,15 @@ class PresetsMixin:
         mode = self.tuning_mode
         slot = self.device_values.get("SLOT")
         applied = frozenset(result.applicable)
+        # What the wheelbase didn't take stays as it is, too
+        settled = frozenset((*result.confirmed, *result.with_status(NOT_TAKEN)))
         read = {a: shown[a] for a in result.applicable
-                if a in shown and a in result.confirmed}
+                if a in shown and a in settled}
         if (not applied or not result.batch_reliable or self.device_path is None
                 or mode.current is None or self._mode_needs_read
                 or self._slot_unsure or slot is None or self._switch_held()
                 or self._preset_slot != (mode.current, slot)
-                or set(result.confirmed) != applied or set(read) != applied
+                or settled != applied or set(read) != applied
                 or result.unobserved or self._unobserved_of(values)
                 or any(self.device_values.get(a) != v for a, v in read.items())):
             log.info("Preset %s: not kept as confirmed for this slot",
@@ -1582,6 +1601,7 @@ class PresetsMixin:
                 requested=values, ignored=ignored, skipped=tuple(placed.skipped),
                 unobserved=unobserved,
                 adjusted=placed.adjusted, queued=own, written=ok, failed=failed,
+                not_taken=tuple(a for a in ok if a in written.not_taken),
                 cache_readback=readback, device=device, deferred=deferred,
                 checking=bool(ok and not failed and not unobserved
                               and not written.unmatched),
@@ -1863,6 +1883,7 @@ class PresetsMixin:
                 or self._verification_context() != verification.context
                 or not self._preset_file_matches(verification, stamp)):
             return result, {}, stamp
+        self.answers.look(self.device_path)
         reads = {a: self._read_state(a) for a in result.applicable}
         limitations_hold = all(a not in self.rows
                                or self._read_state(a)[0] == VALUE_MISSING
@@ -1874,8 +1895,11 @@ class PresetsMixin:
                     if state == VALUE_READY}
         unchanged = tuple(a for a in result.assumed if observed.get(a)
                           == result.adjusted.get(a, result.requested[a]))
+        not_taken = self._not_taken()
         result = dataclasses.replace(
             result, checking=False, unchanged=unchanged,
+            not_taken=tuple(a for a in result.written
+                            if not_taken.get(a, (None,))[0] == result.queued[a]),
             assumed=tuple(a for a in result.assumed if a not in unchanged),
             readback={a: observed.get(a) for a in result.written})
         return result, observed, stamp
@@ -1888,8 +1912,10 @@ class PresetsMixin:
     def _record_check(self, path, result):
         """Log whether the values written of a preset (its result, as read
         a moment later) are still there, and keep it for a problem report:
-        whether a driver or wheelbase loses some can't be told from here."""
-        read = {a: (result.readback or {}).get(a) for a in result.written}
+        whether a driver or wheelbase loses some can't be told from here.
+        Those the wheelbase didn't take are told apart (answers.Answers)."""
+        read = {a: (result.readback or {}).get(a) for a in result.written
+                if a not in result.not_taken}
         if not read or None in read.values():
             return                          # not all of them read
         self._presets_checked += 1
@@ -2668,7 +2694,28 @@ class PresetsMixin:
         if (pathlib.Path(path) == self.active_preset
                 and dict(values) == self.active_values):
             return self.preset_state, dict(self.preset_adjusted)
-        return (SAVED_STATE if self.device_path else OFFLINE_STATE), {}
+        # What it keeps though the wheelbase didn't take it is no change
+        kept = ({a: v for a, v in self.preset_adjusted.items()
+                 if values.get(a) == v[0] and self._kept_by_preset(a)}
+                if pathlib.Path(path) == self.active_preset else {})
+        return (SAVED_STATE if self.device_path else OFFLINE_STATE), kept
+
+    def _without_not_taken(self, path, values):
+        """values to save into the preset path, without those it keeps: of
+        the active preset, a value the wheelbase didn't take, while the tile
+        shows what it had then. It may be taken with other hardware."""
+        if pathlib.Path(path) != self.active_preset:
+            return values
+        return {a: v for a, v in values.items()
+                if not self._kept_by_preset(a) or v != self.preset_adjusted[a][1]}
+
+    def _kept_by_preset(self, attr_id):
+        """Whether the active preset holds a value for attr_id that the
+        wheelbase didn't take when it was applied."""
+        asked, _shown = self.preset_adjusted.get(attr_id, (None, None))
+        return (asked is not None and asked == self.active_values.get(attr_id)
+                and any(a == attr_id and self._auto_as_0(a, v) == asked
+                        for a, v in self.answers.refused))
 
     def _confirm_overwrite(self, path, new_name=None, folder=config.KEEP):
         """Ask before saving the current settings into a preset file,
@@ -2692,7 +2739,7 @@ class PresetsMixin:
         if snapshot is None:
             self._unsaved_now()
             return
-        values, token = snapshot
+        values, token = self._without_not_taken(path, snapshot[0]), snapshot[1]
         diff = changes(self._applicable(stored), values)
         body = (_("Settings that change:") if diff else
                 _("The preset already matches the current settings."))
@@ -2804,7 +2851,7 @@ class PresetsMixin:
         if snapshot is None or now is None:
             self._unsaved_now()
             return False
-        values = snapshot[0]
+        values = self._without_not_taken(path, snapshot[0])
         if (self.active_preset != path or self.active_values != basis
                 or now != snapshot):
             self._save_conflict("the active preset or its settings changed")
@@ -2836,7 +2883,8 @@ class PresetsMixin:
         are still values and the file still holds expected; offer undo,
         which puts back exactly expected."""
         snapshot = self._save_snapshot()
-        if snapshot is None or snapshot[1] != token or snapshot[0] != values:
+        if (snapshot is None or snapshot[1] != token
+                or self._without_not_taken(path, snapshot[0]) != values):
             self._save_conflict("the settings or the state of the wheelbase "
                                 "changed while asking")
             return

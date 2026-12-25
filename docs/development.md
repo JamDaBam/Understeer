@@ -29,6 +29,7 @@ Run the app from a checkout with `python3 -m understeer` (needs PyGObject with G
 |---|---|
 | `settings.py` | The settings shown in the app (sysfs attribute, range, tab, description) |
 | `device.py` | Finding the wheelbase, reading and writing sysfs, the mode of the tuning menu, permission hints and joining the `games` group |
+| `answers.py` | Whether the wheelbase took a value: the events its reports cause in the kernel |
 | `display.py` | Which text the steering wheel display can show, and writing or clearing it |
 | `capabilities.py` | Which hardware functions the wheelbase, wheel and pedals offer (`python3 -m understeer.capabilities` shows them) |
 | `inputs.py` | Live steering angle and pedal travel from `/dev/input/event*` |

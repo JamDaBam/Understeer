@@ -1428,7 +1428,7 @@ def _write_in(permit, folder, name, data):
 WRITE_PAUSE_S = 0.02
 
 
-def write_tuning(permit, values):
+def write_tuning(permit, values, answers=None):
     """Write values {attribute: value} under permit, in order, each once,
     and return the TuningWriteResult. Only the permit's attributes, all of
     them; values whole numbers, the slot and menu the permit's target. A
@@ -1439,7 +1439,8 @@ def write_tuning(permit, values):
     refusal or failure ends the batch; what was written stays written,
     nothing is tried again. A value write that failed from write() on
     holds value writes back (REFUSED_LOCKED). Waits WRITE_PAUSE_S between
-    two values, about a third of a second for a whole preset."""
+    two values, about a third of a second for a whole preset. answers
+    (answers.Answers) hears which of them the wheelbase took."""
     names = list(values) if isinstance(values, dict) else []
 
     def refuse(reason):
@@ -1465,6 +1466,8 @@ def write_tuning(permit, values):
         return refuse(REFUSED_VALUE)
     guard._use(permit)
     written, attempted = [], []
+    if answers is not None:
+        answers.begin()
     for i, (name, text) in enumerate(zip(names, texts)):
         rest = tuple(names[i + 1:])
         if i:
@@ -1474,6 +1477,8 @@ def write_tuning(permit, values):
         if reason is None and _is_center(os.path.join(expected.folder, name)):
             reason = REFUSED_NOT_PLAIN
         if reason is None:
+            if answers is not None:
+                answers.look(expected.folder)
             reason, error, tried = _write_attr(permit, name, text)
             if tried:
                 attempted.append(name)
@@ -1486,6 +1491,8 @@ def write_tuning(permit, values):
             return TuningWriteResult(tuple(written), ((name, error),), (),
                                      rest, tuple(attempted))
         written.append(name)
+        if answers is not None:
+            answers.wrote(name)
     log.debug("Wrote %s", ", ".join(f"{n}={t}" for n, t in zip(names, texts)))
     return TuningWriteResult(tuple(written), attempted=tuple(attempted))
 

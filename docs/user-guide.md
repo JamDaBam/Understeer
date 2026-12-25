@@ -38,9 +38,11 @@ In a maximized window, the pages use the whole width, with wider tiles and more 
 
 ## Tuning
 
-Changes reach the wheelbase while you move a control, so you feel them immediately. Changes made on the wheelbase itself show up in the app right away.
+Changes reach the wheelbase as soon as you let go of a control. Changes made on the wheelbase itself show up in the app right away.
 
 You can undo a single setting on its tile, or everything since the values were loaded or a preset was applied with the undo button in the header bar.
+
+Some wheelbases take only certain values of a setting. A CSL DD, for example, may know only 0 % and 100 % for the wheel vibration. If yours doesn't take a value, the control goes back, and the tile tells which value was not taken. A preset with such a value is applied *with limits*, and keeps the value when you save it, unless you change that setting yourself.
 
 The settings are in three tabs:
 
@@ -386,6 +388,6 @@ Ideas are welcome too: choose *Suggest an idea* under [New issue](https://github
 
 ### The log file
 
-Understeer writes a log for every session to `~/.local/state/Understeer/understeer.log` and keeps the previous one as `understeer.previous.log`. It records the wheelbase, the driver version, the access rights of the tuning settings and every value written, including the reason when the driver rejects one. If a value of a preset is read back otherwise after it was written, that is recorded too.
+Understeer writes a log for every session to `~/.local/state/Understeer/understeer.log` and keeps the previous one as `understeer.previous.log`. It records the wheelbase, the driver version, the access rights of the tuning settings and every value written, including the reason when the driver rejects one. If a value of a preset is read back otherwise after it was written, that is recorded too. Next to the log, `answers.json` holds the values your wheelbase last reported, so Understeer still knows after a restart which value it didn't take.
 
 If you are asked for the whole file, open its folder with *Preferences → Data → Log File → Show Folder* and drag it into the issue.

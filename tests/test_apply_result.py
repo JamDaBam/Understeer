@@ -129,6 +129,28 @@ def test_pending():
     assert result.status("SHO") == r.UNCHANGED
 
 
+def test_a_value_the_wheelbase_ignores_limits_the_preset():
+    """Applied all the same, as with a setting not provided, however it is
+    read back; it doesn't count as confirmed."""
+    result = flushed(readback={"SHO": 100}, not_taken=("SHO",))
+    assert classify(result) == Classification(r.APPLIED, True)
+    assert result.status("SHO") == r.NOT_TAKEN
+    assert result.confirmed == ("FF", "SEN")
+    assert outcome(flushed(readback={"SHO": 100, "FF": 1},
+                           not_taken=("SHO",))) == r.PARTLY
+    assert outcome(flushed(failed=("FF",), not_taken=("SHO",))) == r.PARTLY
+
+
+def test_nothing_taken_is_not_applied():
+    assert classify(flushed({"SHO": 40}, readback={"SHO": 100},
+                            not_taken=("SHO",))) == Classification(r.PARTLY, True)
+
+
+def test_only_a_written_value_can_be_ignored():
+    with pytest.raises(ValueError, match="not_taken"):
+        flushed(failed=("SHO",), not_taken=("SHO",))
+
+
 def test_pending_and_limited():
     result = PresetApply(requested=VALUES, skipped=["SHO"],
                          queued={"FF": 70, "SEN": 900}, deferred=True)

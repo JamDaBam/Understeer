@@ -52,7 +52,7 @@ Understeer never installs or updates the driver. To update it yourself:
 
 ## Hardware permissions
 
-Understeer writes changes to the wheelbase live while you move a control, which needs write access to the device. Understeer uses only the permissions of the `hid-fanatecff` driver: it installs no udev rule of its own, changes no permissions and never asks for a password to write to the wheelbase. Without write access, changes are not written, and the app says so.
+Understeer writes changes to the wheelbase as soon as you let go of a control, which needs write access to the device. Understeer uses only the permissions of the `hid-fanatecff` driver: it installs no udev rule of its own, changes no permissions and never asks for a password to write to the wheelbase. Without write access, changes are not written, and the app says so.
 
 ### Join the `games` group
 

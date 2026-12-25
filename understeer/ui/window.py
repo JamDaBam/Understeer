@@ -18,6 +18,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from .. import (APP_ICON, APP_ID, capabilities, config, device_info, display,
                 games, releases, report)
 from .. import log as session_log
+from ..answers import FILE as ANSWERS_FILE, Answers
 from ..device import (AUTO, CHANGE_CONFIRMED, CHANGE_ELSEWHERE, CHANGE_NOT_WRITTEN,
                       CHANGE_TIMED_OUT, CHANGE_WAITING, GAMES_GROUP, INTERFACE_OK,
                       INTERFACE_OUTDATED, MAX_SLOTS,
@@ -48,7 +49,8 @@ from .live_input import LiveInputMixin
 from .preferences import LAYOUTS, PRESET_ON_DISPLAY, PreferencesMixin
 from .presets import (APPLIED_STATE, CHECKING_STATE, LIMITED_STATE, NO_EXPECTATION,
                       NO_GUARD, OTHER_BATCH, UNCONFIRMED_STATE, PresetsMixin,
-                      failed_write_attempted, failed_write_note, refusal_text)
+                      failed_write_attempted, failed_write_note, not_taken_names,
+                      refusal_text)
 from .update_check import UpdateCheckMixin
 from .diagnostics_page import DiagnosticsPage
 from .report_dialog import ReportDialog
@@ -156,9 +158,12 @@ class Placed(namedtuple("Placed", "requested skipped shown queued left_out "
 # why), not tried: the permit didn't hold, see device.REFUSED_* and
 # presets.refusal_text()) and not_tried (ids after a failure or refusal).
 # attempted: the ids whose write() was called (device.TuningWriteResult).
+# not_taken: {id: (value written, value kept)} of those of ok the wheelbase
+# ignored, as far as known by then (answers.Answers).
 Written = namedtuple("Written", "paths writes failed failed_ids unmatched ok "
-                                "readback errors refused not_tried attempted",
-                     defaults=((),))
+                                "readback errors refused not_tried attempted "
+                                "not_taken",
+                     defaults=((), MappingProxyType({})))
 
 
 class SwitchFollow:
@@ -253,6 +258,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         # ids whose tile shows a stand-in for the value read (one it can't
         # show as it is): no baseline, not saved, not in sync
         self._shown_otherwise = set()
+        # Hears which values the wheelbase takes
+        self.answers = Answers((s["id"] for s in SETTINGS), path=ANSWERS_FILE)
         self._read_context = None   # what the last full read is bound to
         self._d1_status_context = None
         self._last_value_refusal = None
@@ -550,6 +557,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.games_page.key_entry.flush()   # an API key still being typed
         GLib.source_remove(self._watch)
         GLib.source_remove(self._games_watch)
+        self.answers.close()
         self.inputs.stop()
 
     # -----------------------------------------------------------------------
@@ -1219,16 +1227,34 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         as the app shows it (Auto of the steering angle as 0, the value
         the app writes for it), only for a number the driver takes for it
         (settings.plausible(), looked at before Auto becomes 0); one it
-        doesn't take is VALUE_INVALID, never cut or replaced. Reads only."""
+        doesn't take is VALUE_INVALID, never cut or replaced. While the
+        driver shows a value the wheelbase didn't take, the one it has
+        instead (answers.Answers). Reads only."""
         state, value, error = read_value_strict(self._attr_file(attr_id))
         if state != VALUE_READY:
             return state, None, error
+        value = self.answers.value(attr_id, value)
         if not plausible(attr_id, value, self.angle_max, self.angle_auto):
             log.info("Not a value the driver takes for %s: %s", attr_id, value)
             return VALUE_INVALID, None, None
         if attr_id == "SEN" and value == self.angle_auto:
             return VALUE_READY, 0, None
         return VALUE_READY, value, None
+
+    def _not_taken(self):
+        """{id: (value written, value kept)} of the settings the wheelbase
+        didn't take, as the app shows values (_read_state())."""
+        return {a: tuple(self._auto_as_0(a, v) for v in values)
+                for a, values in self.answers.not_taken.items()}
+
+    def _auto_as_0(self, attr_id, value):
+        return 0 if attr_id == "SEN" and value == self.angle_auto else value
+
+    def _show_not_taken(self):
+        """Tell on each tile whether the wheelbase didn't take its value."""
+        not_taken = self._not_taken() if self.device_path else {}
+        for attr_id, row in self.rows.items():
+            row.set_note(*not_taken.get(attr_id, ()))
 
     def _read_value(self, attr_id):
         """A setting from the wheelbase as the app shows it (_read_state()),
@@ -1716,6 +1742,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             self.device_values = {}
             self.value_states = {}
             self._shown_otherwise.clear()
+            self._show_not_taken()
             for row in self.rows.values():
                 row.set_supported(True)
                 row.set_baseline(row.get())
@@ -1735,6 +1762,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if held and change is None:
             self._update_mode_switch()
             return
+        self.answers.look(self.device_path)
         before = sample_tuning(self.device_path, mode_optional=read_only)
         if guard is not None:
             guard.record_sample(self.device_path, before)
@@ -1835,6 +1863,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                                 if state == UNOBSERVED)
         if valid:
             self._follow_reconnect()
+        self._show_not_taken()
         self._update_preset_indicator()
         self._update_mode_switch()
 
@@ -1965,10 +1994,11 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             return
         self._queue(attr_id, row.get())
         if self.writable:
-            self._set_status(_("Writing…"))
+            if not row.held:
+                self._set_status(_("Writing…"))
             if self._live_timer:
                 GLib.source_remove(self._live_timer)
-            self._live_timer = GLib.timeout_add(LIVE_DELAY_MS, self._flush_live)
+            self._live_timer = GLib.timeout_add(LIVE_DELAY_MS, self._live_due)
         else:
             self._update_pending_bar()
 
@@ -1984,6 +2014,14 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         else:
             self.pending.pop(attr_id, None)
         self._update_undo()
+
+    def _live_due(self):
+        """The short delay of a live change is over: written now, but not
+        while its slider is still held. Until then it counts as waiting, so
+        nothing read from the wheelbase moves the slider meanwhile."""
+        if any(row.held for a, row in self.rows.items() if a in self.pending):
+            return GLib.SOURCE_CONTINUE
+        return self._flush_live()
 
     def _flush_live(self):
         self._live_timer = 0
@@ -2013,7 +2051,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         if why:
             log.warning("Not written (%s): %s", why, ", ".join(values))
             return TuningWriteResult(refused=tuple((a, why) for a in values))
-        return write_tuning(permit, values)
+        return write_tuning(permit, values, self.answers)
 
     def _write_pending(self):
         """Write the pending changes in one go, under the expectation they
@@ -2046,6 +2084,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                     and (attr_id not in result.written or readback[attr_id] != info.read[attr_id])):
                 self._slot_touched(attr_id)
         self._preset_unobserved(unobserved)
+        self._show_not_taken()
         self._update_undo()
         self._update_tuning_status()    # e.g. writes held back after a failure
         ok = tuple(a for a in written if a in result.written)
@@ -2057,7 +2096,10 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             readback=MappingProxyType(readback),
             errors=tuple(result.failed), refused=tuple(result.refused),
             not_tried=tuple(result.not_tried),
-            attempted=tuple(result.attempted))
+            attempted=tuple(result.attempted),
+            not_taken=MappingProxyType({
+                a: taken for a, taken in self._not_taken().items()
+                if a in ok and taken[0] == values[a]}))
 
     def _read_back(self, attr_id, written):
         """Read attr_id again after its write (written: the driver took it,
@@ -2131,8 +2173,11 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         """Report differences and missing readings for accepted writes."""
         unread = [a for a in result.ok if result.readback.get(a) is None]
         otherwise = [a for a in result.ok if a not in unread
-                     and result.readback.get(a) != result.writes.get(result.paths[a])]
+                     and a not in result.not_taken and result.readback.get(a) != result.writes.get(result.paths[a])]
         parts = []
+        if result.not_taken:
+            parts.append(_("Not taken by the wheelbase: {names}").format(
+                names=not_taken_names(result.not_taken)))
         if otherwise:
             parts.append(_("Written, read back otherwise: {names}").format(
                 names=", ".join(otherwise)))
@@ -2476,6 +2521,9 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             return GLib.SOURCE_CONTINUE
         if not self.device_path:
             return GLib.SOURCE_CONTINUE
+        self.answers.look(self.device_path)
+        self.answers.save()
+        self._show_not_taken()
         self._check_wheel()
         if self._check_tuning_mode():
             return GLib.SOURCE_CONTINUE     # the values were read again
@@ -3475,7 +3523,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         caps = self.capabilities or capabilities.detect()
         details += [("Hardware functions", capabilities.summary(caps)),
                     ("Driver generation", capabilities.driver_text(caps)),
-                    ("Presets applied", self.check_details())]
+                    ("Presets applied", self.check_details()),
+                    ("Values not taken", self.answers.details())]
         details.append(("Language / layout", "{} / {}".format(
             config.get_text("language") or "system", self.layout)))
         return details

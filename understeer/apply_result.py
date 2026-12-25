@@ -34,6 +34,7 @@ QUEUED = "queued"           # waits for Apply
 WRITE_FAILED = "write failed"   # failed, not run or unknown whether written
 CONFIRMED = "confirmed"     # written and read back as written (what may
                             # count as confirmed: PresetApply.confirmed)
+NOT_TAKEN = "not taken"     # written, but the wheelbase kept its value
 UNREAD = "unread"           # written, but nothing could be read back
 MISMATCH = "mismatch"       # written, but read back as another value
 UNVERIFIED = "unverified"   # not written: taken to be there already, but
@@ -122,6 +123,8 @@ class PresetApply:
     written: queued settings whose write reported success.
     failed: queued settings whose write failed, was refused or not tried
         (device.write_tuning() names each of them).
+    not_taken: those of written the wheelbase ignored: it keeps the value
+        it had (answers.Answers). Limits the preset, as one skipped does.
     cache_readback: the immediate readings after writing; diagnostic only.
     readback: the later context-bound readings, {id: value or None};
         None or a missing id: nothing could be read.
@@ -157,6 +160,7 @@ class PresetApply:
     unobserved: Tuple[str, ...] = ()
     cache_readback: Mapping[str, Optional[int]] = field(default_factory=dict)
     checking: bool = False
+    not_taken: Tuple[str, ...] = ()
 
     def __post_init__(self):
         put = object.__setattr__        # frozen: only while it is made
@@ -165,7 +169,7 @@ class PresetApply:
         put(self, "queued", _values("queued", self.queued))
         put(self, "readback", _values("readback", self.readback, none=True))
         for name in ("ignored", "skipped", "unchanged", "written", "failed",
-                     "assumed", "unobserved"):
+                     "assumed", "unobserved", "not_taken"):
             put(self, name, _ids(name, getattr(self, name)))
         put(self, "device", _flag("device", self.device))
         put(self, "deferred", _flag("deferred", self.deferred))
@@ -199,6 +203,8 @@ class PresetApply:
         results = set(self.written) | set(self.failed)
         if set(self.written) & set(self.failed):
             raise ValueError("written and failed at once")
+        if set(self.not_taken) - set(self.written):
+            raise ValueError("not_taken: not among the written settings")
         _flag("checking", self.checking)
         object.__setattr__(self, "cache_readback",
                            _values("cache_readback", self.cache_readback, none=True))
@@ -248,13 +254,13 @@ class PresetApply:
         if not self.device:
             return bool(self.ignored)
         unobserved = set(self.unobserved)
-        return bool(self.ignored or self.adjusted
+        return bool(self.ignored or self.adjusted or self.not_taken
                     or any(a not in unobserved for a in self.skipped))
 
     def status(self, attr_id):
         """What became of an applicable setting, with a wheelbase: one of
-        UNCHANGED, UNVERIFIED, QUEUED, WRITE_FAILED, CONFIRMED, UNREAD,
-        MISMATCH. A failed write stays WRITE_FAILED, also if the value
+        UNCHANGED, UNVERIFIED, QUEUED, WRITE_FAILED, NOT_TAKEN, CONFIRMED,
+        UNREAD, MISMATCH. A failed write stays WRITE_FAILED, also if the value
         read back matches. The facts of the setting alone, whether or not
         the batch was reliable: what counts as confirmed, confirmed tells."""
         if not self.device or attr_id not in self.applicable:
@@ -267,6 +273,8 @@ class PresetApply:
             return QUEUED
         if attr_id in self.failed:
             return WRITE_FAILED
+        if attr_id in self.not_taken:
+            return NOT_TAKEN
         value = self.readback.get(attr_id)
         if value is None:
             return UNREAD
@@ -283,7 +291,7 @@ class PresetApply:
         batch_reliable False none, whatever their status(): what was read
         back or found there stays in status() and with_status(), but a
         write result that can't be matched for certain confirms nothing
-        of the result. UNVERIFIED ones never; without a wheelbase none."""
+        of the result. UNVERIFIED and NOT_TAKEN ones never; without a wheelbase none."""
         if not self.device or not self.batch_reliable:
             return ()
         return tuple(a for a in self.applicable
@@ -306,7 +314,7 @@ def classify(result):
     PARTLY: not every write failed, but some failed or were read back as
     another value. It does not say that any setting is as asked for: all
     may differ when read back, or the writes that didn't fail may all be
-    unread. Which ones are, status() tells. Settings not written count as
+    unread. Also if the wheelbase took none of them (all NOT_TAKEN). Which ones are, status() tells. Settings not written count as
     not failed: with every write failed and some UNCHANGED or UNVERIFIED
     ones, PARTLY, with none confirmed in the second case.
     UNCONFIRMED: none failed or differs, but some could not be read back
@@ -316,8 +324,8 @@ def classify(result):
     the batch couldn't be matched for certain (not batch_reliable): then
     also if every setting was read back as written or found there
     already, and also if the batch held settings of no preset only.
-    APPLIED: every applicable setting was read back as written or the
-    wheelbase had it already, in a reliable batch, and none was left out
+    APPLIED: every applicable setting was read back as written, the
+    wheelbase had it already or doesn't take it (not all of them), in a reliable batch, and none was left out
     as unobserved. Never with batch_reliable False.
 
     limited is told along with every outcome, so that a failure doesn't
@@ -342,7 +350,7 @@ def classify(result):
     if WRITE_FAILED in states:
         everything = all(s == WRITE_FAILED for s in states)
         return Classification(FAILED if everything else PARTLY, limited)
-    if MISMATCH in states:
+    if MISMATCH in states or all(s == NOT_TAKEN for s in states):
         return Classification(PARTLY, limited)
     if (UNREAD in states or UNVERIFIED in states or result.unobserved
             or not result.batch_reliable):

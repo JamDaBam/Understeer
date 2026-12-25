@@ -2717,6 +2717,31 @@ def test_pauses_only_between_values(sysfs, tmp_path, monkeypatch, driver):
     assert 0.01 <= device.WRITE_PAUSE_S <= 0.05
 
 
+def test_the_answers_are_heard_around_each_write(sysfs, tmp_path, driver):
+    """Looked for before each write, then told of it if the driver took it;
+    also after a failure nothing else."""
+    d, _hid = _base(sysfs, tmp_path)
+    calls = []
+
+    class Heard:
+        def begin(self):
+            calls.append("begin")
+
+        def look(self, folder):
+            assert folder == os.path.realpath(d)
+            calls.append(("look", len(driver.writes)))
+
+        def wrote(self, name):
+            calls.append((name, len(driver.writes)))
+    guard = device.TuningGuard()
+    driver.fail["DPR"] = errno.EIO
+    result = device.write_tuning(_permit(guard, _expect(guard, d)),
+                                 dict(zip(VALUES, (1, 2, 3, 4))), Heard())
+    assert result.written == ("FF", "SEN")
+    assert calls == ["begin", ("look", 0), ("FF", 1), ("look", 1), ("SEN", 2),
+                     ("look", 2)]
+
+
 def test_another_slot_during_the_pause_ends_the_batch(sysfs, tmp_path,
                                                       monkeypatch, driver):
     d, _hid = _base(sysfs, tmp_path, slot="2")
