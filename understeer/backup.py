@@ -751,14 +751,6 @@ def _readme(manifest):
     return "\n".join(lines)
 
 
-def _fsync_folder(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _make_log_folder(top):
     """Make the log folder top (0700) and the folders above it that are
     missing (as pathlib's mkdir(parents=True) does), the entry of each
@@ -773,7 +765,7 @@ def _make_log_folder(top):
             os.mkdir(folder, 0o700 if folder == top else 0o777)
         except FileExistsError:
             pass
-        _fsync_folder(folder.parent)
+        config.sync_folder(folder.parent)
 
 
 def _check_folder(st, path, private):
