@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the screenshots in docs/ for the README.
+"""Make the screenshots in docs/ for the README and the user guide.
 
     python3 tools/screenshots.py [work folder]
 
