@@ -17,8 +17,8 @@
             und Pedalen unter Linux über den Kerneltreiber hid-fanatecff ein.
         </p>
         <ul>
-            <li>Live tuning: changes reach the wheelbase while you move a control</li>
-            <li xml:lang="de">Live-Tuning: Änderungen erreichen die Wheelbase, während du einen Regler bewegst</li>
+            <li>Live tuning: changes reach the wheelbase as soon as you let go of a control</li>
+            <li xml:lang="de">Live-Tuning: Änderungen erreichen die Wheelbase, sobald du einen Regler loslässt</li>
             <li>Live display of the steering angle and pedal travel</li>
             <li xml:lang="de">Live-Anzeige von Lenkwinkel und Pedalweg</li>
             <li>Tuning slots and named presets</li>

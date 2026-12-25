@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 import unittest.mock
 import zipfile
 import zlib
@@ -458,6 +459,25 @@ _updates.download = _refused("updates.download", _updates.Error)
 _updates.restart = _refused("updates.restart", RuntimeError)
 games.download_cover = _refused("games.download_cover", OSError)
 
+from understeer import answers  # noqa: E402
+
+
+class _Answers:
+    """In place of answers.Listener, so no events of the kernel are heard:
+    the wheelbase never answers, but while a step says how (hear)."""
+    hear = staticmethod(lambda: False)
+
+    def heard(self, _name, timeout=0):
+        return type(self).hear()
+
+    def close(self):
+        pass
+
+
+answers.Listener = _Answers
+answers.BOOT_ID = str(scratch / "boot_id")      # not the one of this computer
+(scratch / "boot_id").write_text("00000000-0000-4000-8000-000000000000\n")
+
 from understeer import app, background, backup, config, inputs, releases, sharing, trash, updates, log as session_log  # noqa: E402
 from understeer import i18n  # noqa: E402
 from understeer.names import short  # noqa: E402
@@ -475,7 +495,7 @@ window_module.old_udev_rule = lambda path=str(OLD_RULE): _real_old_udev_rule(pat
 from understeer.ui.report_dialog import ReportDialog  # noqa: E402
 from understeer import report as report_module  # noqa: E402
 from understeer.ui import tasks as _tasks  # noqa: E402
-from gi.repository import Adw, Gio, GLib, Graphene, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk  # noqa: E402
 
 
 def x11_window_with_title(x11, connection, root, title):
@@ -956,6 +976,141 @@ def steps(win):
         win.capabilities.can_write(capabilities.DISPLAY)
         and win.capabilities.has(capabilities.ADVANCED_MODE),
         "display and advanced_mode found in the fake wheelbase")
+
+    def values_not_taken():
+        """A wheelbase that takes only 0 and 100 for SHO and doesn't answer
+        the rest: the tile goes back and says so, a preset is applied with
+        limits, and saving it keeps the value it has."""
+        kept = {n: (dev / n).read_text() for n in ("FF", "SHO")}
+        (dev / "SHO").write_text("100\n")
+        win._load_from_device()
+        has = {n: (dev / n).read_text() for n in kept}
+        path = config.preset_path("Not Taken")
+        sho, ff = win.rows["SHO"], win.rows["FF"]
+
+        def hear():
+            now = {n: (dev / n).read_text() for n in has}
+            taken = {n: v for n, v in now.items() if v != has[n]
+                     and (n != "SHO" or int(v) in (0, 100))}
+            has.update(taken)
+            if taken:
+                for n, v in has.items():
+                    (dev / n).write_text(v)
+            return bool(taken)
+
+        def user(row, value):
+            row.set(value, silent=False)
+            win.flush_live()
+
+        def note():
+            return sho.id_label.get_label(), sho.id_label.get_tooltip_text()
+        _Answers.hear = staticmethod(hear)
+        try:
+            user(ff, 60)
+            user(sho, 50)
+            told = ("50 % not taken  ·  SHO", "Your wheelbase did not take "
+                    "50 %. 100 % still applies.")
+            check((dev / "SHO").read_text().strip() == "50" and sho.get() == 100
+                  and note() == told and win.device_values["SHO"] == 100,
+                  f"not taken: {sho.get()} {note()}")
+            check(win.status_label.get_label() == "Not taken by the wheelbase: "
+                  "Wheel Vibration (50 %, stays at 100 %)",
+                  f"status: {win.status_label.get_label()}")
+            win._check_device()
+            check(sho.get() == 100 and note() == told, f"still so: {note()}")
+            sho.set_compact(True)
+            check(sho.value_line.get_visible(), "told on a compact tile too")
+            sho.set_compact(win.layout == "compact")
+
+            # Started again: the driver still shows 50, the tile 100
+            win.answers.save()
+            old, win.answers = win.answers, answers.Answers(
+                win.answers.names, path=window_module.ANSWERS_FILE)
+            check(scratch in window_module.ANSWERS_FILE.parents
+                  and old.not_taken and not win.answers.not_taken, "a new start")
+            sho.set(50)
+            win._load_from_device()
+            check((dev / "SHO").read_text().strip() == "50" and sho.get() == 100
+                  and note() == told, f"after a restart: {sho.get()} {note()}")
+
+            # Held with the pointer: nothing is written or moved by what is
+            # read until it is let go, then only the last value
+            def pointer(kind, buttons=Gdk.ModifierType.BUTTON1_MASK):
+                event = types.SimpleNamespace(
+                    get_event_type=lambda: kind, get_modifier_state=lambda: buttons)
+                # As GTK calls it here: the event itself comes as None
+                sho._pointer(types.SimpleNamespace(
+                    get_current_event=lambda: event), None)
+            released = ((Gdk.EventType.BUTTON_RELEASE,),
+                        (Gdk.EventType.MOTION_NOTIFY, Gdk.ModifierType(0)))
+            for how in released:
+                mark = drv.mark()
+                pointer(Gdk.EventType.BUTTON_PRESS)
+                for value in (70, 0, 30):
+                    sho.set(value, silent=False)
+                    pointer(Gdk.EventType.MOTION_NOTIFY)
+                    check(win._live_due() == GLib.SOURCE_CONTINUE, "held: waits")
+                    win._check_device()
+                    check(sho.get() == value and not drv.writes[mark:],
+                          f"held: {sho.get()} {drv.writes[mark:]}")
+                pointer(*how)
+                GLib.source_remove(win._live_timer)     # as if it ran out
+                check(win._live_due() == GLib.SOURCE_REMOVE
+                      and [t.strip() for _f, _a, t in drv.writes[mark:]] == ["30"]
+                      and sho.get() == 100 and note()[0].startswith("30 % not"),
+                      f"let go: {drv.writes[mark:]} {sho.get()} {note()}")
+            user(sho, 0)
+            check(sho.get() == 0 and note()[0] == "SHO", f"taken: {note()}")
+            user(sho, 100)
+
+            config.write_preset(path, "Not Taken", {
+                **win._collect_values(), "FF": 40, "SHO": 50})
+            win._apply_preset(path, bound=win._capture_values())
+            result = complete_preset_readback()
+            check(result.not_taken == ("SHO",) and win.preset_state == "limited"
+                  and win.preset_adjusted == {"SHO": (50, 100)}
+                  and win._confirmed_here is not None
+                  and not win._unsaved_preset_changes(),
+                  f"preset: {result} {win.preset_state} {win.preset_adjusted}")
+            text = win._toast_text.get_label()
+            check("with limits" in text and "not taken by the wheelbase: Wheel "
+                  "Vibration (50 %, stays at 100 %)" in text
+                  and "read back otherwise" not in text, f"told: {text}")
+            details = dict(win.report_details())
+            check(details["Values not taken"] == "SHO 50, SHO 30"
+                  and "all as written" in details["Presets applied"],
+                  f"reported: {details['Values not taken']} "
+                  f"{details['Presets applied']}")
+
+            user(ff, 45)
+            check([a for a, _o, _n in win._unsaved_preset_changes()] == ["FF"],
+                  f"changes: {win._unsaved_preset_changes()}")
+            win._ask_save_changes(lambda: None, "test", "")
+            win._save_dialog.emit("response", "save")
+            saved = json.loads(path.read_text())["values"]
+            check({k: int(saved[k]) for k in ("FF", "SHO")} == {"FF": 45, "SHO": 50}
+                  and not win._unsaved_preset_changes(), f"saved: {saved}")
+            # Changed by the user since: that is saved
+            user(sho, 0)
+            win._ask_save_changes(lambda: None, "test", "")
+            win._save_dialog.emit("response", "save")
+            saved = json.loads(path.read_text())["values"]
+            check(int(saved["SHO"]) == 0, f"saved as chosen: {saved}")
+        finally:
+            _Answers.hear = staticmethod(lambda: False)
+            path.unlink(missing_ok=True)
+            win._set_active_preset(None, {})
+            win._slot_presets, win._preset_slot = {}, None
+            win._presets_checked = 0
+            for n, v in kept.items():
+                (dev / n).write_text(v)
+            # Nothing of it is left for the other steps
+            win.answers = answers.Answers(win.answers.names)
+            window_module.ANSWERS_FILE.unlink(missing_ok=True)
+            win._load_from_device()
+            win._presets_changed()
+        check(note()[0] == "SHO", f"nothing left of it: {note()}")
+    yield "values not taken", values_not_taken
 
     def permission_hints():
         """DRV-3e.2: banner and the row in the preferences say what the hint
@@ -1897,12 +2052,12 @@ def steps(win):
         permits = []
         real_write = window_module.write_tuning
 
-        def recording(permit, values):
+        def recording(permit, values, answers=None):
             guard = win.tuning_guard
             permits.append((permit.guard is guard and permit.op == device.OP_VALUES,
                             permit.expectation.observed == guard.observed,
                             permit.expectation.slot, dict(values)))
-            return real_write(permit, values)
+            return real_write(permit, values, answers)
         window_module.write_tuning = recording
         try:
             mark = drv.mark()
@@ -4311,12 +4466,12 @@ def steps(win):
         display_path = win._display_path()
         hw, shown = [], []
 
-        def j3_write(permit, values):
+        def j3_write(permit, values, answers=None):
             folder = getattr(getattr(permit, "expectation", None), "folder", None)
             hw.append({os.path.join(str(dev), a): v for a, v in values.items()})
             if folder != os.path.realpath(dev):     # never handed on
                 raise AssertionError(f"write outside the fake wheelbase: {folder}")
-            return real_write(permit, values)
+            return real_write(permit, values, answers)
 
         def j3_display_write(path, text):
             if display_path is None or path != display_path:
@@ -5761,7 +5916,7 @@ def steps(win):
         # between the app's check and the write (the guard refuses then)
         failing, unread, moved = {}, set(), []
 
-        def write(permit, values):
+        def write(permit, values, answers=None):
             events.append(("write", [(path(a), v) for a, v in values.items()]))
             folder = getattr(getattr(permit, "expectation", None), "folder", None)
             outside = [a for a in values
@@ -5778,7 +5933,7 @@ def steps(win):
                 wb_report(SLOT=moved[0])
             drv.fail.update(failing)
             try:
-                return real_write(permit, values)
+                return real_write(permit, values, answers)
             finally:
                 drv.fail.clear()
 
@@ -6361,7 +6516,7 @@ def steps(win):
         grey = set()
         display_results = []    # what the next display writes return
 
-        def write(permit, values):
+        def write(permit, values, answers=None):
             events.append(("write", [(path(a), v) for a, v in values.items()]))
             folder = getattr(getattr(permit, "expectation", None), "folder", None)
             outside = [a for a in values if not fake_file(path(a))]
@@ -6375,7 +6530,7 @@ def steps(win):
                                      f"{permit!r}")
             drv.fail.update(dict.fromkeys(failing, errno.EINVAL))
             try:
-                result = real_write(permit, values)
+                result = real_write(permit, values, answers)
             finally:
                 drv.fail.clear()
             if result.failed:
@@ -8721,7 +8876,7 @@ def steps(win):
             reads.append(attr_id)
             return real_read(attr_id)
 
-        def write(permit, values):
+        def write(permit, values, answers=None):
             """write_tuning(), noted as {path: value} in the folder the
             window has: only under a value permit of the app's guard for
             that very folder, a fake one."""
@@ -8738,7 +8893,7 @@ def steps(win):
                 raise AssertionError(f"not a value permit of the app's guard: "
                                      f"{permit!r}")
             writes.append(paths)
-            return real_write(permit, values)
+            return real_write(permit, values, answers)
 
         def display_write(path, text):
             shows.append(text)          # never written
@@ -9569,7 +9724,7 @@ def steps(win):
             events.append((read_stage, attr_id))
             return got
 
-        def write(permit, values):
+        def write(permit, values, answers=None):
             paths = {os.path.join(win.device_path or "", a): v
                      for a, v in values.items()}
             outside = [p for p in paths if not fake_file(p)]
@@ -9585,7 +9740,7 @@ def steps(win):
             events.append(("write", paths))
             drv.fail.update(dict.fromkeys(failing, errno.EINVAL))
             try:
-                result = real_write(permit, values)
+                result = real_write(permit, values, answers)
             finally:
                 drv.fail.clear()
             if result.failed:
@@ -10575,7 +10730,7 @@ def steps(win):
             events.append((read_stage, attr_id))
             return got
 
-        def write(permit, values):
+        def write(permit, values, answers=None):
             paths = {os.path.join(win.device_path or "", a): v
                      for a, v in values.items()}
             outside = [p for p in paths if not fake_file(p)]
@@ -10591,7 +10746,7 @@ def steps(win):
             events.append(("write", paths))
             drv.fail.update(dict.fromkeys(failing, errno.EINVAL))
             try:
-                result = real_write(permit, values)
+                result = real_write(permit, values, answers)
             finally:
                 drv.fail.clear()
             if result.failed:
@@ -12361,7 +12516,7 @@ def steps(win):
             reads.append(attr_id)
             return inject[attr_id] if attr_id in inject else real_read(attr_id)
 
-        def write(permit, values):
+        def write(permit, values, answers=None):
             folder = win.device_path or ""
             paths = {os.path.join(folder, a): v for a, v in values.items()}
             outside = [p for p in paths if not fake_file(p)]
@@ -12375,7 +12530,7 @@ def steps(win):
                 raise AssertionError(f"not a value permit of the app's guard: "
                                      f"{permit!r}")
             writes.append(paths)
-            return real_write(permit, values)
+            return real_write(permit, values, answers)
 
         def display_write(path, text):
             shows.append(text)          # never written
@@ -18280,7 +18435,7 @@ def steps(win):
                    cache=community.CACHE_FILE.read_bytes(),
                    active=win.active_preset, values=win._collect_values())
         imp["write"], window_module.write_tuning = window_module.write_tuning, \
-            lambda permit, values: imp.setdefault("hw", []).append(values) \
+            lambda permit, values, answers=None: imp.setdefault("hw", []).append(values) \
             or device.TuningWriteResult(refused=tuple((a, "test") for a in values))
         library["dialog"] = win._show_library()
     yield "library import open offline", import_open
@@ -18516,7 +18671,7 @@ def steps(win):
         share_module.open_uri = fake_open
         win.get_clipboard().set("private before")
         share["write"], window_module.write_tuning = window_module.write_tuning, \
-            lambda permit, values: share.setdefault("hw", []).append(values) \
+            lambda permit, values, answers=None: share.setdefault("hw", []).append(values) \
             or device.TuningWriteResult(refused=tuple((a, "test") for a in values))
         win.prepared_submission = None
         menu = win._share_menu(path)

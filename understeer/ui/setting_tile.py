@@ -1,5 +1,5 @@
 """One tile per setting: icon, name, large value and the control below."""
-from gi.repository import Gtk, Pango
+from gi.repository import Gdk, Gtk, Pango
 
 from ..i18n import _
 from ..settings import format_value, slider_position
@@ -17,6 +17,10 @@ READ_ERROR = "read error"
 INVALID_VALUE = "invalid value"
 DRIVER_NOT_READY = "driver not ready"   # its slot not reported yet (E4)
 NOT_READ_BACK = "not read back"     # written, then not read back (D1)
+
+
+BUTTONS = (Gdk.ModifierType.BUTTON1_MASK | Gdk.ModifierType.BUTTON2_MASK
+           | Gdk.ModifierType.BUTTON3_MASK)
 
 
 def usable(state, cause=None):
@@ -44,6 +48,8 @@ class SettingTile:
         self.baseline = None
         self.state, self.cause = OBSERVED, None     # see set_state()
         self._tuning_editable = True
+        self.note = None            # (text, tip), see set_note()
+        self.held = False           # the slider is held with the pointer
         self._silent = False
         self.on_state = None
         # Auto (value 0 of a setting with "auto") is no place on the
@@ -141,6 +147,11 @@ class SettingTile:
             control = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL,
                                 adjustment=self.adj, hexpand=True)
             control.set_draw_value(False)
+            pointer = Gtk.EventControllerLegacy()
+            pointer.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            pointer.connect("event", self._pointer)
+            control.add_controller(pointer)
+            control.connect("unmap", lambda c: setattr(self, "held", False))
             if step > 1:
                 control.connect("change-value", self._snap)
             if lo < 0 < hi:
@@ -188,8 +199,10 @@ class SettingTile:
                                        else Pango.EllipsizeMode.NONE)
 
     def _update_id_line(self):
-        # In compact tiles only a value that can't be used is told there.
-        self.value_line.set_visible(not self.compact or not self.row.get_sensitive())
+        # In compact tiles only a value that can't be used or wasn't taken
+        # is told there.
+        self.value_line.set_visible(not self.compact or self.note is not None
+                                    or not self.row.get_sensitive())
 
     def add_extra(self, widget):
         """Add a widget below the control, e.g. quick select buttons."""
@@ -295,15 +308,45 @@ class SettingTile:
                                    "yet"),
                INVALID_VALUE: _("The driver reported an invalid tuning "
                                 "value.")}.get(cause) if state == UNOBSERVED else None
+        if text is None and self.note is not None:
+            text, tip = self.note
         self.id_label.set_label(self.setting["id"] if text is None
                                 else f"{text}  ·  {self.setting['id']}")
         self.id_label.set_tooltip_text(tip)
+
+    def set_note(self, wanted=None, kept=None):
+        """Tell that the wheelbase didn't take the value wanted and still
+        has kept; without them, nothing (any more)."""
+        note = None if wanted is None else (
+            _("{value} not taken").format(value=self.format(wanted)),
+            _("Your wheelbase did not take {value}. {kept} still applies.").format(
+                value=self.format(wanted), kept=self.format(kept)))
+        if note != self.note:
+            self.note = note
+            self.set_state(self.state, self.cause)
 
     def set_supported(self, supported):
         """Kept for callers of before: OBSERVED or NOT_PROVIDED."""
         self.set_state(OBSERVED if supported else NOT_PROVIDED)
 
     # -- internals ---------------------------------------------------------
+    def _pointer(self, controller, _event):
+        """Note whether the slider is held; the event goes on to it.
+        PyGObject hands None on as the event of this signal."""
+        event = controller.get_current_event()
+        if event is None:
+            return False
+        kind = event.get_event_type()
+        if kind in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.TOUCH_BEGIN):
+            self.held = True
+        elif kind in (Gdk.EventType.BUTTON_RELEASE, Gdk.EventType.TOUCH_END,
+                      Gdk.EventType.TOUCH_CANCEL, Gdk.EventType.GRAB_BROKEN):
+            self.held = False
+        elif kind == Gdk.EventType.MOTION_NOTIFY and not (
+                event.get_modifier_state() & BUTTONS):
+            self.held = False           # let go without it being told
+        return False
+
     def _snap(self, _scale, _scroll, value):
         """Moved by the user: only to the steps the wheelbase takes, so
         the value shown is the one it keeps."""

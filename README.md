@@ -6,7 +6,7 @@ A modern GTK4/Libadwaita app for tuning Fanatec wheelbases on Linux. It uses the
 
 ## Features
 
-- **Live tuning:** Changes reach the wheelbase while you move a control, with undo for single settings or everything.
+- **Live tuning:** Changes reach the wheelbase as soon as you let go of a control, with undo for single settings or everything.
 - **Live input display:** See the steering angle and how far each pedal is pressed.
 - **Presets:** Keep named presets in folders, add notes, compare them with each other or with your current settings, go back to earlier versions of a preset, and share them as a file or text.
 - **Community Library (experimental):** Browse and import presets others shared, or offer one of yours.
