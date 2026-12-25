@@ -953,6 +953,14 @@ def steps(win):
             read_stage = "read"
         return result[0] if result else None
 
+    def follow_access():
+        """Steps fake missing write access with win.writable alone, while
+        the files stay writable for the fake driver: kept as they set it.
+        "write access given late" looks at the real one."""
+        if win.writable:
+            type(win)._follow_access(win)
+    win._follow_access = follow_access
+
     """Each step runs on its own main loop turn, so the UI can settle."""
     yield "start", lambda: check(win.device_path is not None, "fake wheelbase found")
 
@@ -16397,6 +16405,103 @@ def steps(win):
         check(win.active_preset == bg_preset and win.preset_state == "offline"
               and win.device_values["FF"] == 64, "as the next steps expect")
     yield "apply once connected", apply_once_connected
+
+    def late_write_access():
+        """udev gives write access a moment after the driver made the files:
+        a wheelbase plugged in counts once it is there, so a preset chosen
+        meanwhile is offered; without it, it counts after ACCESS_LOOKS looks.
+        Access given or taken away later is followed, but not while a change
+        waits for Apply. Nothing is written by any of that."""
+        late = config.preset_path("Late Access Test")
+        config.write_preset(late, "Late Access Test", {"FF": 35})
+        path, looks = win.device_path, window_module.ACCESS_LOOKS
+        real_access, real_hint = window_module.can_write, window_module.permission_hint
+        given = [False]
+        window_module.can_write = lambda folder: given[0]
+        window_module.permission_hint = lambda folder: ("driver", None)
+        stand_in = win.__dict__.pop("_follow_access")
+
+        def plugged_in():
+            given[0] = False
+            win.device_path = None
+            win._plug_tick = -1                             # look right now
+
+        def ff():
+            return (dev / "FF").read_text().strip()
+        try:
+            (dev / "FF").write_text("20\n")                 # its own value
+            plugged_in()
+            mark = drv.mark()
+            check(not win._check_plugged() and win.device_path is None,
+                  "no write access yet: not connected yet")
+            win._apply_preset(late, bound=win._capture_values())
+            check(win.preset_state == "offline", f"chosen meanwhile: {win.preset_state}")
+            check(not win._check_plugged() and win.device_path is None,
+                  "looked at again the next time, still none")
+            given[0] = True
+            check(win._check_plugged() and win.device_path == path and win.writable
+                  and not win.banner.get_revealed(), "connected with write access")
+            check(since(mark) == [] and ff() == "20" and toast()
+                  == "Wheelbase connected. Preset “Late Access Test” has not been "
+                  "written yet." and win._toast.get_button_label() == "Apply Now",
+                  f"the preset is offered, nothing written: {since(mark)} {toast()!r}")
+            win._on_toast_button(win._toast)
+            complete_preset_readback()
+            check(ff() == "35" and win.preset_state == "applied",
+                  f"applied from the message: {ff()} {win.preset_state}")
+
+            plugged_in()
+            mark = drv.mark()
+            found = [win._check_plugged() for _ in range(looks + 1)]
+            check(found == [False] * looks + [True] and win.device_path == path
+                  and not win.writable and win.banner.get_revealed(),
+                  f"without write access connected all the same: {found}")
+            win.rows["FF"].set(50, silent=False)
+            given[0] = True
+            win._check_device()
+            check(win.pending == {"FF": 50} and not win.writable
+                  and win.pending_bar.get_revealed(),
+                  f"a change keeps waiting for Apply: {win.pending}")
+            win._cancel_pending()
+            win._load_from_device()
+            win._check_device()
+            check(win.writable and not win.banner.get_revealed()
+                  and since(mark) == [] and ff() == "35",
+                  f"access given later is followed, nothing written: {since(mark)}")
+            wb_report(FF=20)
+            win._check_device()
+            win._apply_preset(late, bound=win._capture_values())
+            complete_preset_readback()
+            check(ff() == "35" and win.preset_state == "applied",
+                  f"a preset is written from then on: {ff()} {win.preset_state}")
+            mark = drv.mark()
+            given[0] = False
+            win._check_device()
+            check(not win.writable and win.banner.get_revealed(),
+                  "access taken away is followed")
+            given[0] = True
+            win._check_device()
+            check(win.writable and not win.banner.get_revealed() and since(mark) == [],
+                  f"and given again: {since(mark)}")
+        finally:
+            window_module.can_write = real_access
+            window_module.permission_hint = real_hint
+            win._cancel_pending()
+            win.writable = True
+            win._follow_access = stand_in
+            # As the step before left it
+            win.device_path = None
+            win._apply_preset(bg_preset, game="BeamNG", bound=win._capture_values())
+            win.device_path = path
+            wb_report(FF=64)
+            win._load_from_device()
+            win._update_banner()
+            late.unlink()
+            win._presets_changed()
+            notes.clear()
+        check(win.active_preset == bg_preset and win.preset_state == "offline"
+              and win.device_values["FF"] == 64, "as the next steps expect")
+    yield "write access given late", late_write_access
 
     def applied_from_notification():
         """In the background, a wheelbase connected offers the preset not
