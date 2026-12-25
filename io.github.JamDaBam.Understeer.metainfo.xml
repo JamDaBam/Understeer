@@ -49,6 +49,41 @@
          update, and the release build takes the GitHub notes from here.
          Translations: the same element again with xml:lang. -->
     <releases>
+        <release version="2.5.0-beta.3" date="2026-12-25" type="development">
+            <description>
+                <p>The third test version (beta) of 2.5.0. It tells you when your wheelbase doesn't take a value. The other changes since 2.4.0 are in the notes of 2.5.0-beta.1 and 2.5.0-beta.2.</p>
+                <p xml:lang="de">Die dritte Testversion (Beta) von 2.5.0. Sie sagt dir, wenn deine Wheelbase einen Wert nicht übernimmt. Die übrigen Änderungen seit 2.4.0 stehen in den Hinweisen zu 2.5.0-beta.1 und 2.5.0-beta.2.</p>
+
+                <p>New Features</p>
+                <p xml:lang="de">Neue Funktionen</p>
+                <ul>
+                    <li>Some wheelbases take only certain values of a setting. My CSL DD, for example, only knows 0 % and 100 % for the wheel vibration. If yours doesn't take a value, the control now goes back and the tile tells you, for example “50 % not taken”. Before, Understeer went on showing the value you had set</li>
+                    <li xml:lang="de">Manche Wheelbases übernehmen bei einer Einstellung nur bestimmte Werte. Meine CSL DD kennt zum Beispiel bei der Lenkrad-Vibration nur 0 % und 100 %. Übernimmt deine einen Wert nicht, springt der Regler jetzt zurück, und die Kachel sagt es dir, zum Beispiel „50 % nicht übernommen“. Bisher zeigte Understeer weiter den eingestellten Wert an</li>
+                    <li>If a preset contains such a value, Understeer names it when the preset is applied. The preset keeps the value when you save it, unless you change that setting yourself</li>
+                    <li xml:lang="de">Enthält ein Preset so einen Wert, nennt Understeer ihn beim Anwenden. Beim Speichern behält das Preset den Wert, außer du änderst diese Einstellung selbst</li>
+                </ul>
+
+                <p>Improvements</p>
+                <p xml:lang="de">Verbesserungen</p>
+                <ul>
+                    <li>Sliders write their value once you let go of them, no longer while you move them. This way they don't flicker anymore</li>
+                    <li xml:lang="de">Schieberegler schreiben ihren Wert, sobald du sie loslässt, und nicht mehr schon beim Ziehen. So flackern sie nicht mehr</li>
+                    <li>Report a Problem… and the log now name the values your wheelbase didn't take</li>
+                    <li xml:lang="de">„Problem melden …“ und das Protokoll nennen jetzt die Werte, die deine Wheelbase nicht übernommen hat</li>
+                </ul>
+
+                <p>Good to know for testing</p>
+                <p xml:lang="de">Gut zu wissen beim Testen</p>
+                <ul>
+                    <li>I could only try this with a CSL DD. If a control goes back with another wheelbase although the value was taken, or a value that wasn't taken stays without a message, please send it with Report a Problem… in the main menu</li>
+                    <li xml:lang="de">Ausprobieren konnte ich das nur mit einer CSL DD. Springt bei einer anderen Wheelbase ein Regler zurück, obwohl der Wert übernommen wurde, oder bleibt ein nicht übernommener Wert ohne Meldung stehen, schick mir das bitte über „Problem melden …“ im Hauptmenü</li>
+                    <li>A beta must be downloaded by hand from the release page on GitHub. Keep your previous AppImage and back up your settings and presets first</li>
+                    <li xml:lang="de">Eine Beta musst du von Hand über die Release-Seite auf GitHub herunterladen. Behalte dein bisheriges AppImage und sichere vorher deine Einstellungen und Presets</li>
+                    <li>You can go back to 2.5.0-beta.2: settings and presets are stored the same way. For going back further, see the notes of 2.5.0-beta.2</li>
+                    <li xml:lang="de">Du kannst zu 2.5.0-beta.2 zurückkehren: Einstellungen und Presets werden gleich gespeichert. Was beim Zurückgehen auf ältere Versionen gilt, steht in den Hinweisen zu 2.5.0-beta.2</li>
+                </ul>
+            </description>
+        </release>
         <release version="2.5.0-beta.2" date="2026-12-25" type="development">
             <description>
                 <p>The second test version (beta) of 2.5.0. It keeps previous versions of your presets and no longer loses values when a preset is applied. The changes since 2.4.0 are in the notes of 2.5.0-beta.1.</p>
