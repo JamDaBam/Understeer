@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from game_files import set_game_cover
 from understeer import config
 
 
@@ -20,7 +21,6 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "OLD_CONFIG_DIR", tmp_path / ".config" / "SimPower")
     monkeypatch.setattr(config, "AXES_FILE", cfg / "settings" / "axes.json")
     monkeypatch.setattr(config, "SLOT_NAMES_FILE", cfg / "settings" / "slot_names.json")
-    monkeypatch.setattr(config, "SLOT_COUNTS_FILE", cfg / "settings" / "slot_counts.json")
     monkeypatch.setattr(config, "APP_SETTINGS_FILE", cfg / "settings" / "app.json")
     return tmp_path
 
@@ -69,27 +69,27 @@ def test_files_without_a_preset(home, content):
 
 def test_role_before_hidden_is_kept(home):
     config.save_axis_roles({"Pedals:1": "hidden"}, {"Pedals:1": "handbrake"})
-    assert config.load_axis_roles() == {"Pedals:1": "hidden"}
-    assert config.load_roles_before_hidden() == {"Pedals:1": "handbrake"}
+    assert config.read_axis_roles()[0] == {"Pedals:1": "hidden"}
+    assert config.read_axis_roles()[1] == {"Pedals:1": "handbrake"}
     config.save_axis_roles({"Pedals:1": "handbrake"}, {})
-    assert config.load_roles_before_hidden() == {}
+    assert config.read_axis_roles()[1] == {}
     assert "before_hidden" not in config.AXES_FILE.read_text()
 
 
 def test_broken_roles_before_hidden_are_ignored(home):
     config.AXES_FILE.parent.mkdir(parents=True, exist_ok=True)
     config.AXES_FILE.write_text('{"Pedals:1": "hidden", "before_hidden": ["x"]}')
-    assert config.load_roles_before_hidden() == {}
+    assert config.read_axis_roles()[1] == {}
     config.AXES_FILE.write_text(
         '{"before_hidden": {"Pedals:1": 3, "Pedals:2": "brake", "Pedals:3": ""}}')
-    assert config.load_roles_before_hidden() == {"Pedals:2": "brake"}
-    assert config.load_axis_roles() == {}
+    assert config.read_axis_roles()[1] == {"Pedals:2": "brake"}
+    assert config.read_axis_roles()[0] == {}
 
 
 def test_axis_roles_are_no_preset(home):
-    assert config.load_axis_roles() == {}
+    assert config.read_axis_roles()[0] == {}
     config.save_axis_roles({"Pedals:1": "brake"})
-    assert config.load_axis_roles() == {"Pedals:1": "brake"}
+    assert config.read_axis_roles()[0] == {"Pedals:1": "brake"}
     assert config.list_presets() == []
 
 
@@ -135,7 +135,7 @@ def test_settings_changed_by_hand(home):
     config.SLOT_NAMES_FILE.write_text('{"0EB7:0020": {"\u00b2": "x", "1": "A", "2": 5}}')
     assert config.load_slot_names("0EB7:0020") == {1: "A"}
     config.AXES_FILE.write_text('{"Pedals:1": ["x"], "Pedals:2": "brake"}')
-    assert config.load_axis_roles() == {"Pedals:2": "brake"}
+    assert config.read_axis_roles()[0] == {"Pedals:2": "brake"}
 
 
 def test_app_settings(home):
@@ -2764,9 +2764,7 @@ SETTINGS_FILES = {
                    and config.read_games()[0] == []),
     "axes.json": (lambda: config.AXES_FILE, dict,
                   lambda: config.save_axis_roles({"Pedals:1": "brake"}),
-                  lambda: config.read_axis_roles()[:2] == ({}, {})
-                  and config.load_axis_roles() == {}
-                  and config.load_roles_before_hidden() == {}),
+                  lambda: config.read_axis_roles()[:2] == ({}, {})),
     "slot_names.json": (lambda: config.SLOT_NAMES_FILE, dict,
                         lambda: config.save_slot_name("0EB7:0020", 1, "A"),
                         lambda: config.load_slot_names("0EB7:0020") == {}),
@@ -3112,7 +3110,7 @@ def test_what_was_read_from_an_unusable_file_never_replaces_a_repaired_one(
     # Other readers see it as it is now; the state held stays what it was
     assert config.read_games()[1] == config.OK or held != "games"
     assert config.read_axis_roles()[2] == config.OK or held != "axes"
-    config.load_games(), config.load_axis_roles(), config.load_roles_before_hidden()
+    config.load_games()
     real = config.write_file
     _no_writes(monkeypatch)
     assert save(change, loaded) is False
@@ -3702,7 +3700,7 @@ CHECKS = {
     "app.json": lambda loaded=None: config.settings_writable(),
     "games.json": lambda loaded=None: config.games_writable(loaded),
     "axes.json": lambda loaded=None: config.axis_roles_writable(loaded),
-    "slot_names.json": lambda loaded=None: config.slot_names_writable(),
+    "slot_names.json": lambda loaded=None: config._writable(config.SLOT_NAMES_FILE),
 }
 
 
@@ -3836,7 +3834,7 @@ def _game_with_cover(tmp_path):
     game = {"game": "steam:1", "name": "A", "preset": None, "auto": True}
     old = tmp_path / "old.png"
     old.write_bytes(b"old picture")
-    config.set_game_cover(game, old)
+    set_game_cover(game, old)
     return game
 
 

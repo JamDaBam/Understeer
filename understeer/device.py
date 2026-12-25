@@ -349,18 +349,6 @@ def read_slot(path):
         return None
 
 
-def read_advanced_mode(path):
-    """Whether the tuning menu is in Advanced mode: True, False for
-    Standard, None if path (the advanced_mode file) can't be read or holds
-    something else.
-
-    hid-fanatecff writes "1" or "0" there (hid-ftecff-tuning.c); before the
-    wheelbase has reported its settings it says 0.
-    """
-    value = read_int(path)
-    return bool(value) if value in (0, 1) else None
-
-
 # -- Telling whether tuning settings may be written --------------------------
 # Building blocks only: they look, they never write. hid-fanatecff 0.3.0
 # numbers the slots as the wheelbase does and added CENTER (the center

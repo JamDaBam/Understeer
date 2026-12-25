@@ -1603,14 +1603,10 @@ class PresetsMixin:
                 adjusted=placed.adjusted, queued=own, written=ok, failed=failed,
                 not_taken=tuple(a for a in ok if a in written.not_taken),
                 cache_readback=readback, device=device, deferred=deferred,
-                checking=bool(ok and not failed and not unobserved
-                              and not written.unmatched),
+                checking=bool(ok and not failed and not unobserved),
                 # The value known for the wheelbase matched, but it isn't
                 # known to be the wheelbase's now: not written, not confirmed
-                assumed=placed.left_out,
-                # A failed path that is none written: no result of this
-                # batch can be told for certain, whatever was read back
-                batch_reliable=written is None or not written.unmatched)
+                assumed=placed.left_out)
         except ValueError:
             # Facts that don't fit together: a bug. What was written stays
             # written; _finish_preset() tells that nothing is confirmed.
@@ -1644,13 +1640,11 @@ class PresetsMixin:
         own = set(placed.queued)
         foreign = (tuple(a for a in written.failed_ids if a not in own)
                    if written is not None else ())
-        unreliable = written is not None and bool(written.unmatched)
         uncertain = ()
         path = pathlib.Path(path)
-        log.info("Preset %s: %s%s, confirmed: %s%s", path.name, outcome,
+        log.info("Preset %s: %s%s, confirmed: %s", path.name, outcome,
                  " (limited)" if cls.limited else "",
-                 " ".join(result.confirmed) or "none",
-                 "; write results not certain" if unreliable else "")
+                 " ".join(result.confirmed) or "none")
         # The tiles of what was written show what was read back, where they
         # can as it is: the wheelbase's values, of the preset or not. That
         # confirms nothing and changes nothing of the result told above.
@@ -1694,13 +1688,11 @@ class PresetsMixin:
         else:
             # Nothing of it applied: the preset active before stays. It
             # isn't known to be applied any more where a setting of it was
-            # written with this and not read back as written, or where the
-            # results of the batch can't be told apart; a write of other
-            # settings, or one read back as written, changes nothing of it
-            # ("•" tells a value that differs from it).
+            # written with this and not read back as written; a write of
+            # other settings, or one read back as written, changes nothing
+            # of it ("•" tells a value that differs from it).
             uncertain = self._unconfirmed_of_active(written)
-            if ((uncertain or unreliable)
-                    and self.preset_state in (APPLIED_STATE, LIMITED_STATE)):
+            if uncertain and self.preset_state in (APPLIED_STATE, LIMITED_STATE):
                 self.preset_state = UNCONFIRMED_STATE
             self._presets_changed()
             uncertain = tuple(a for a in uncertain
@@ -1753,7 +1745,7 @@ class PresetsMixin:
             # While checking, only the status tells it: the result follows
             # in a message of its own (_check_preset())
             if (outcome == PARTLY or outcome == UNCONFIRMED and result.applicable
-                    or uncertain or otherwise or deviates or unreliable):
+                    or uncertain or otherwise or deviates):
                 self._set_status(_("Not confirmed by the driver's readback"))
             elif other_unread:
                 self._set_status(_("Written, not read back: {names}").format(

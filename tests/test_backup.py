@@ -11,6 +11,7 @@ import zlib
 
 import pytest
 
+from game_files import set_game_cover
 from understeer import backup, config
 from understeer import log as session_log
 
@@ -55,7 +56,7 @@ def test_round_trip(home, monkeypatch, tmp_path):
             "preset": "Drift.json", "auto": True}
     pic = tmp_path / "pic.png"
     pic.write_bytes(b"png")
-    config.set_game_cover(game, pic)
+    set_game_cover(game, pic)
     config.save_games([game])
     config.set_setting("language", "de")
     config.save_slot_name("0EB7:0020", 1, "A")

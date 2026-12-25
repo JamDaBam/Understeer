@@ -5887,8 +5887,8 @@ def steps(win):
                  getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
                  for n in names)),
         ) if not ok]
-        # Only then read them, through the window's own _read_value()
-        if not problems and not all(win.device_values.get(a) == win._read_value(a)
+        # Only then read them, through the window's own _read_state()
+        if not problems and not all(win.device_values.get(a) == win._read_state(a)[1]
                                     for a in touched):
             problems.append("device_values as on the fake wheelbase")
         check(not problems, f"write core: not run, not as expected: {problems}")
@@ -6025,7 +6025,7 @@ def steps(win):
             check(dict(written.paths) == {"FF": path("FF"), "SHO": path("SHO")}
                   and dict(written.writes) == {path("FF"): ff1, path("SHO"): sho1}
                   and written.failed == () and written.failed_ids == ()
-                  and written.unmatched == () and written.ok == ("FF", "SHO")
+                  and written.ok == ("FF", "SHO")
                   and dict(written.readback) == {"FF": ff1, "SHO": sho1}
                   and written.errors == written.refused == written.not_tried == (),
                   f"1: written {written}")
@@ -6176,7 +6176,7 @@ def steps(win):
                  i18n._("Report…"))], f"13: told: {result} {events}")
             written = facts[1]
             check(written.failed == (path("SHO"),) and written.failed_ids == ("SHO",)
-                  and written.ok == ("FF",) and written.unmatched == ()
+                  and written.ok == ("FF",)
                   and written.errors == (("SHO", os.strerror(errno.EINVAL)),)
                   and written.refused == () and written.not_tried == ()
                   and dict(written.readback) == {"FF": ff3, "SHO": sho1}
@@ -6442,7 +6442,7 @@ def steps(win):
                  getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
                  for n in names)),
         ) if not ok]
-        if not problems and not all(win.device_values.get(a) == win._read_value(a)
+        if not problems and not all(win.device_values.get(a) == win._read_state(a)[1]
                                     for a in touched):
             problems.append("device_values as on the fake wheelbase")
         check(not problems, f"preset results: not run, not as expected: {problems}")
@@ -6971,8 +6971,7 @@ def steps(win):
                   f"16: partly, nothing confirmed: {toast()}")
 
             # (17./18., a failed path that is none written: gone with
-            # write_tuning(), whose results name each id; Written.unmatched
-            # is always empty)
+            # write_tuning(), whose results name each id)
 
             # 19. A change pending before is written with it, as before; it
             # is no setting of the preset
@@ -13331,9 +13330,10 @@ def steps(win):
     def damaged_settings():
         """Settings changed by hand or from a damaged export: the window
         is still built, with what can be used of them."""
+        slot_counts = config.SLOT_NAMES_FILE.with_name("slot_counts.json")
         kept = {f: f.read_bytes() if f.exists() else None
                 for f in (config.APP_SETTINGS_FILE, config.AXES_FILE,
-                          config.SLOT_NAMES_FILE, config.SLOT_COUNTS_FILE)}
+                          config.SLOT_NAMES_FILE, slot_counts)}
         old_page = win.games_page
         try:
             data = config.load_json(config.APP_SETTINGS_FILE, {})
@@ -13344,7 +13344,7 @@ def steps(win):
             config.AXES_FILE.write_text('{"FANATEC Pedals:1": ["x"]}')
             config.SLOT_NAMES_FILE.write_text(
                 '{"0EB7:0020": {"\u00b2": "x", "1": "Race"}}')
-            config.SLOT_COUNTS_FILE.write_text('{"0EB7:0020": 6}')   # older versions
+            slot_counts.write_text('{"0EB7:0020": 6}')   # older versions
             theme.apply()
             # The roles with the state they were read in, as the window holds them
             win.axis_roles, _hidden, win.axes_loaded = config.read_axis_roles()
@@ -14699,7 +14699,8 @@ def steps(win):
             files.file_dialog = lambda *a, **k: ChosenFile(picture)
             page._choose_cover(game)
             check(config.game_cover_path(game) is not None, "picture chosen for a game")
-            config.remove_game_cover(game)
+            config.game_cover_path(game).unlink()
+            del game["cover"]
         finally:
             files.file_dialog = real
             close_dialogs(win)
@@ -14941,8 +14942,8 @@ def steps(win):
     yield "axis diagnostics unhidden", lambda: (
         check(win.axis_roles.get("FANATEC Pedals:1") == "throttle",
               f"role back: {win.axis_roles.get('FANATEC Pedals:1')}"),
-        check(config.load_axis_roles().get("FANATEC Pedals:1") == "throttle"
-              and not config.load_roles_before_hidden(), "role saved"),
+        check(config.read_axis_roles()[0].get("FANATEC Pedals:1") == "throttle"
+              and not config.read_axis_roles()[1], "role saved"),
         win._set_axis_role("FANATEC Pedals:1", ""))
 
     def diagnostics_unplugged():
@@ -17273,7 +17274,7 @@ def steps(win):
         NAMES = (("config", "write_file"), ("config", "write_new_file"),
                  ("config", "save_games"), ("config", "set_setting"),
                  ("config", "copy_game_cover"), ("config", "delete_game_cover"),
-                 ("trash", "put_game"), ("trash", "read_game"), ("trash", "drop"),
+                 ("trash", "read_game"), ("trash", "drop"),
                  ("trash", "bin_game"), ("trash", "drop_item"),
                  ("trash", "prepare_game"), ("trash", "publish_game"),
                  ("config", "save_prepared_games"), ("config", "publish_game_bytes"),

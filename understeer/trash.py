@@ -304,14 +304,6 @@ class GameCopy(NamedTuple):
             raise OSError(errno.EINVAL, "no confirmed copy in the bin")
         self.reference.verify()
 
-    def original_unchanged(self):
-        try:
-            if self.original is not None:
-                self.original.verify()
-        except OSError:
-            return False
-        return True
-
 
 def check_game(game):
     """Check the fields a games list or its trash envelope must preserve."""
@@ -421,25 +413,6 @@ def bin_game(game):
             RecursionError, MemoryError) as e:
         return GameCopy(GameState.FAILED, error=e)
     return publish_game(plan)
-
-
-def put_game(game, keep_cover=False, made=None):
-    """Return the published entry ID. Always keep the original cover.
-
-    The legacy caller supplies no verified games-list change, even when
-    keep_cover is False. made, if given, receives the published stat tuples.
-    """
-    copy = bin_game(game)
-    if copy.state is not GameState.COPIED:
-        error = copy.error
-        if copy.left:
-            paths = ", ".join(str(path) for path in copy.left)
-            raise OSError(errno.EIO, f"{error}. Copies may remain at {paths}")
-        raise error if isinstance(error, OSError) else OSError(
-            errno.EINVAL, str(error or "the game could not be put in the bin"))
-    if made is not None:
-        made.update(copy.made)
-    return copy.item_id
 
 
 def _entries(kind):
@@ -833,22 +806,6 @@ def _restorable_game(game):
             raise Error("the stored SteamGridDB id is invalid")
         stored["steamgriddb"] = sgdb
     return stored
-
-
-def restore_game(item_id, games):
-    """Return the game and, when available, publish a new confirmed cover.
-
-    The caller owns persistence. The trash stays because this interface
-    cannot confirm the caller's saved games list.
-    """
-    found = read_game(item_id, games)
-    if found.cover_missing:
-        log.warning("Game %s put back without its picture: it was missing "
-                    "in the bin", found.game["game"])
-    if found.cover is not None:
-        back = copy_cover_back(found)
-        found.game["cover"] = back.path.name
-    return found.game
 
 
 class GameItem(NamedTuple):

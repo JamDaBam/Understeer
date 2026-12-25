@@ -33,7 +33,6 @@ OLD_CONFIG_DIR = pathlib.Path.home() / ".config" / "SimPower"
 # Kept in a subfolder: every *.json directly in CONFIG_DIR is a preset.
 AXES_FILE   = CONFIG_DIR / "settings" / "axes.json"
 SLOT_NAMES_FILE = CONFIG_DIR / "settings" / "slot_names.json"
-SLOT_COUNTS_FILE = CONFIG_DIR / "settings" / "slot_counts.json"  # older versions only
 APP_SETTINGS_FILE = CONFIG_DIR / "settings" / "app.json"
 GAMES_FILE = CONFIG_DIR / "settings" / "games.json"
 # Downloaded game covers can be fetched again, so they go to the cache.
@@ -269,12 +268,6 @@ def settings_writable(automatic=False):
     """Whether set_setting() would write app.json as it is now
     (_writable()), e.g. before presets go to the bin with their folder."""
     return _writable(APP_SETTINGS_FILE, dict, None, automatic)
-
-
-def slot_names_writable():
-    """Whether save_slot_name() would write slot_names.json as it is now
-    (_writable())."""
-    return _writable(SLOT_NAMES_FILE, dict)
 
 
 def _write_settings(path, data, kind=dict, sort_keys=False, loaded=None,
@@ -882,16 +875,6 @@ def read_axis_roles():
     return roles, before, state
 
 
-def load_axis_roles():
-    """{axis key: role} as the user assigned them."""
-    return read_axis_roles()[0]
-
-
-def load_roles_before_hidden():
-    """{axis key: role} of the hidden axes that had a role before."""
-    return read_axis_roles()[1]
-
-
 def save_axis_roles(roles, before_hidden=None, loaded=None):
     """Store the roles; whether they were written. loaded: the state
     read_axis_roles() gave with the roles changed here, so roles of a file
@@ -1058,34 +1041,6 @@ def game_cover_path(game):
     name = game.get("cover")
     path = CUSTOM_COVER_DIR / name if name else None
     return path if path is not None and path.is_file() else None
-
-
-def set_game_cover(game, source):
-    """Copy the picture at source for game; returns its path. Raises OSError."""
-    suffix = pathlib.Path(source).suffix.lower() or ".img"
-    name = hashlib.sha1(game["game"].encode()).hexdigest()[:16] + suffix
-    path = CUSTOM_COVER_DIR / name
-    old = game_cover_path(game)
-    # The old picture goes only once the new one is there
-    write_file(path, pathlib.Path(source).read_bytes())
-    game["cover"] = name
-    if old is not None and old != path:
-        try:
-            old.unlink()
-        except OSError:
-            pass
-    return path
-
-
-def remove_game_cover(game):
-    """Forget the picture the user chose for a game and delete its copy."""
-    path = game_cover_path(game)
-    game.pop("cover", None)
-    if path is not None:
-        try:
-            path.unlink()
-        except OSError:
-            pass
 
 
 def file_seen(path):
