@@ -20,9 +20,10 @@ def margins(widget, size, sides=SIDES):
 
 
 def content_clamp(child=None):
-    """Centres child, at most CONTENT_WIDTH wide, the same on every page."""
-    return Adw.Clamp(maximum_size=CONTENT_WIDTH, tightening_threshold=900,
-                     child=child)
+    """Centres child, at most CONTENT_WIDTH wide, the same on every page: all
+    of the width up to there, not less and less of it on the way."""
+    return Adw.Clamp(maximum_size=CONTENT_WIDTH,
+                     tightening_threshold=CONTENT_WIDTH, child=child)
 
 
 def scroll_page():
