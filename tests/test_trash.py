@@ -8,6 +8,7 @@ import stat
 
 import pytest
 
+from game_files import put_game, restore_game, set_game_cover
 from understeer import config, trash
 
 
@@ -57,14 +58,14 @@ def test_game_out_and_back_with_its_picture(home, tmp_path):
     picture.write_bytes(b"png")
     game = {"game": "steam:1", "name": "BeamNG.drive", "preset": "Drift.json",
             "auto": False}
-    config.set_game_cover(game, picture)
+    set_game_cover(game, picture)
     cover = config.game_cover_path(game)
-    item = trash.put_game(game)
+    item = put_game(game)
     original = cover.read_bytes(), config.import_target(cover)
     assert original[0] == b"png"
     assert [(i["kind"], i["name"]) for i in trash.items()] == [("game", "BeamNG.drive")]
     held = _files(home / "trash")
-    back = trash.restore_game(item, [])
+    back = restore_game(item, [])
     restored = config.game_cover_path(back)
     assert back == dict(game, cover=restored.name)
     assert restored != cover and restored.read_bytes() == original[0]
@@ -75,9 +76,9 @@ def test_game_out_and_back_with_its_picture(home, tmp_path):
 
 def test_game_there_already(home):
     game = {"game": "steam:1", "name": "BeamNG.drive", "preset": None, "auto": True}
-    item = trash.put_game(game)
+    item = put_game(game)
     with pytest.raises(trash.Error):
-        trash.restore_game(item, [dict(game)])
+        restore_game(item, [dict(game)])
     assert len(trash.items()) == 1                   # still in the bin
 
 
@@ -131,16 +132,16 @@ def _game_with_picture(tmp_path, game_id="steam:1"):
     picture = tmp_path / f"{game_id.replace(':', '-')}.png"
     picture.write_bytes(b"png of " + game_id.encode())
     game = {"game": game_id, "name": "BeamNG.drive", "preset": None, "auto": True}
-    config.set_game_cover(game, picture)
+    set_game_cover(game, picture)
     return game, config.game_cover_path(game)
 
 
 def test_a_game_keeping_its_picture_goes_to_the_bin_with_a_copy(home, tmp_path):
-    """keep_cover: the picture stays where it is; the bin holds a copy of
+    """The picture stays where it is; the bin holds a copy of
     the same bytes."""
     game, cover = _game_with_picture(tmp_path)
     covers = _files(home / "covers")
-    item = trash.put_game(game, keep_cover=True)
+    item = put_game(game)
     assert _files(home / "covers") == covers
     assert [b for n, b in _files(home / "trash") if n.startswith(f"{item}.cover")] \
         == [cover.read_bytes()]
@@ -163,7 +164,7 @@ def test_a_game_the_bin_cant_take_keeps_the_published_picture(home, tmp_path, mo
         m.setattr(config, "publish_game_bytes", full)
         m.setattr(trash, "_new_id", lambda: "orphan")
         with pytest.raises(OSError, match="orphan.cover.png"):
-            trash.put_game(game, made=made)
+            put_game(game, made=made)
     assert made == {}
     assert (cover.read_bytes(), config.import_target(cover)) == original
     assert _files(home / "trash") == [("orphan.cover.png", original[0])]
@@ -183,7 +184,7 @@ def test_a_picture_changing_while_copied_stops_putting_a_game_away(
         return result
     monkeypatch.setattr(config, "read_bound_file", read_then_change)
     with pytest.raises(OSError):
-        trash.put_game(game)
+        put_game(game)
     assert cover.read_bytes() == b"changed meanwhile"
     assert _files(home / "trash") == []
 
@@ -193,7 +194,7 @@ def test_reading_a_game_in_the_bin_changes_nothing(home, tmp_path):
     changes; a game there already is refused."""
     game, cover = _game_with_picture(tmp_path)
     picture = cover.read_bytes()
-    item = trash.put_game(game)
+    item = put_game(game)
     in_bin, covers = _files(home / "trash"), _files(home / "covers")
     found = trash.read_game(item, [])
     assert found.item_id == item and found.game == game
@@ -205,7 +206,7 @@ def test_reading_a_game_in_the_bin_changes_nothing(home, tmp_path):
 
 def test_a_game_whose_picture_left_the_bin_is_read_without_one(home, tmp_path):
     game, _cover = _game_with_picture(tmp_path)
-    item = trash.put_game(game)
+    item = put_game(game)
     next((home / "trash").glob(f"{item}.cover*")).unlink()
     found = trash.read_game(item, [])
     assert found.cover is None and "cover" not in found.game
@@ -216,7 +217,7 @@ def test_a_game_back_with_a_copy_of_its_picture_leaves_the_bin_last(home, tmp_pa
     drop(), which takes the item and its picture out."""
     game, cover = _game_with_picture(tmp_path)
     picture = cover.read_bytes()
-    item = trash.put_game(game)
+    item = put_game(game)
     in_bin = _files(home / "trash")
     found = trash.read_game(item, [])
     path, _seen = config.copy_game_cover(found.game, found.cover)
@@ -228,7 +229,7 @@ def test_a_game_back_with_a_copy_of_its_picture_leaves_the_bin_last(home, tmp_pa
 
 def test_an_item_changed_since_it_was_read_isnt_dropped(home, tmp_path):
     game, _cover = _game_with_picture(tmp_path)
-    item = trash.put_game(game)
+    item = put_game(game)
     found = trash.read_game(item, [])
     entry = home / "trash" / f"{item}.json"
     entry.write_text(entry.read_text() + "\n\n")
@@ -245,16 +246,16 @@ def test_a_game_put_in_the_bin_is_known_as_made(home, tmp_path):
     the item. Without made: the same id, nothing told."""
     game, _cover = _game_with_picture(tmp_path)
     made = {}
-    item = trash.put_game(game, keep_cover=True, made=made)
+    item = put_game(game, made=made)
     [kept] = (home / "trash").glob(f"{item}.cover*")
     assert set(made) == {home / "trash" / f"{item}.json", kept}
     assert trash.read_game(item, []).seen == made
     plain, plain_made = {"game": "steam:2", "name": "Plain", "preset": None,
                          "auto": True}, {}
-    other = trash.put_game(plain, made=plain_made)
+    other = put_game(plain, made=plain_made)
     assert list(plain_made) == [home / "trash" / f"{other}.json"]
     assert trash.read_game(other, []).seen == plain_made
-    assert isinstance(trash.put_game(dict(plain, game="steam:3")), str)
+    assert isinstance(put_game(dict(plain, game="steam:3")), str)
 
 
 def test_an_item_changed_since_it_was_made_isnt_the_one_made(home, tmp_path):
@@ -262,12 +263,12 @@ def test_an_item_changed_since_it_was_made_isnt_the_one_made(home, tmp_path):
     read_game() reads it as it is now, which isn't what was made."""
     game, _cover = _game_with_picture(tmp_path)
     made = {}
-    item = trash.put_game(game, keep_cover=True, made=made)
+    item = put_game(game, made=made)
     entry = home / "trash" / f"{item}.json"
     entry.write_text(entry.read_text() + "\n\n")
     assert trash.read_game(item, []).seen != made
     other_made = {}
-    other = trash.put_game(dict(game, game="steam:2"), keep_cover=True,
+    other = put_game(dict(game, game="steam:2"),
                            made=other_made)
     entry = home / "trash" / f"{other}.json"
     config.write_file(entry, entry.read_text())
@@ -277,7 +278,7 @@ def test_an_item_changed_since_it_was_made_isnt_the_one_made(home, tmp_path):
 def test_a_picture_copy_changed_since_it_was_made_isnt_the_one_made(home, tmp_path):
     game, _cover = _game_with_picture(tmp_path)
     made = {}
-    item = trash.put_game(game, keep_cover=True, made=made)
+    item = put_game(game, made=made)
     [kept] = (home / "trash").glob(f"{item}.cover*")
     kept.write_bytes(b"changed meanwhile")
     found = trash.read_game(item, [])
@@ -286,7 +287,7 @@ def test_a_picture_copy_changed_since_it_was_made_isnt_the_one_made(home, tmp_pa
 
 def test_an_item_that_cant_be_deleted_stays(home, tmp_path, monkeypatch):
     game, _cover = _game_with_picture(tmp_path)
-    item = trash.put_game(game)
+    item = put_game(game)
     found = trash.read_game(item, [])
 
     def fails(name, *, dir_fd=None):
@@ -301,7 +302,7 @@ def test_an_item_that_cant_be_deleted_stays(home, tmp_path, monkeypatch):
 
 def test_putting_a_game_back_replaces_no_picture(home, tmp_path, monkeypatch):
     game, cover = _game_with_picture(tmp_path)
-    item = trash.put_game(game)
+    item = put_game(game)
     target = config.game_cover_destination(game, ".png")
     target.write_bytes(b"someone else's")
     foreign = target.read_bytes(), config.import_target(target)
@@ -309,7 +310,7 @@ def test_putting_a_game_back_replaces_no_picture(home, tmp_path, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(config, "game_cover_destination", lambda *_args: target)
         with pytest.raises(FileExistsError):
-            trash.restore_game(item, [])
+            restore_game(item, [])
     assert (target.read_bytes(), config.import_target(target)) == foreign
     assert cover.read_bytes() == b"png of steam:1"
     assert _files(home / "trash") == in_bin and _files(home / "covers") == covers
@@ -537,7 +538,7 @@ def test_replaced_entry_is_never_unlinked(home, monkeypatch, operation):
 
 def test_only_the_referenced_cover_can_be_removed(home, tmp_path):
     game, _cover = _game_with_picture(tmp_path)
-    item_id = trash.put_game(game)
+    item_id = put_game(game)
     [item] = trash.items()
     cover = next(path for path in item["files"] if path.suffix != ".json")
     other = cover.with_name(f"{item_id}.cover.other.png")
@@ -550,7 +551,7 @@ def test_only_the_referenced_cover_can_be_removed(home, tmp_path):
 
 def test_inconsistent_cover_reference_cannot_authorize_removal(home, tmp_path):
     game, _cover = _game_with_picture(tmp_path)
-    item_id = trash.put_game(game)
+    item_id = put_game(game)
     entry = home / "trash" / f"{item_id}.json"
     other = entry.with_name(f"{item_id}.cover.other")
     other.write_bytes(b"not the picture recorded for the game")
@@ -581,7 +582,7 @@ def test_incomplete_game_is_excluded_from_permanent_cleanup(home):
 @pytest.mark.parametrize("change", ["replacement", "symlink"])
 def test_changed_cover_keeps_the_entry_and_the_new_file(home, tmp_path, change):
     game, _cover = _game_with_picture(tmp_path)
-    item_id = trash.put_game(game)
+    item_id = put_game(game)
     [item] = trash.items()
     entry = home / "trash" / f"{item_id}.json"
     [cover] = [path for path in item["files"] if path != entry]
@@ -605,7 +606,7 @@ def test_changed_cover_keeps_the_entry_and_the_new_file(home, tmp_path, change):
 
 def test_empty_counts_only_completed_removals(home, tmp_path, monkeypatch):
     game, _cover = _game_with_picture(tmp_path)
-    item_id = trash.put_game(game)
+    item_id = put_game(game)
     partial = home / "trash" / f"{item_id}.json"
     [cover] = list(partial.parent.glob(f"{item_id}.cover*"))
     kept = _preset_entry(home, "kept")
@@ -631,7 +632,7 @@ def test_empty_counts_only_completed_removals(home, tmp_path, monkeypatch):
 
 def test_drop_checks_entry_again_after_unlinking_the_cover(home, tmp_path, monkeypatch):
     game, _cover = _game_with_picture(tmp_path)
-    item_id = trash.put_game(game)
+    item_id = put_game(game)
     found = trash.read_game(item_id, [])
     entry = home / "trash" / f"{item_id}.json"
     replacement = entry.with_name("replacement")
@@ -1054,7 +1055,7 @@ def test_preset_id_collision_preserves_game_cover_association(home, tmp_path, mo
     config.write_preset(source, "A", {})
     with monkeypatch.context() as m:
         m.setattr(trash, "_new_id", lambda: "shared")
-        game_id = trash.put_game(game)
+        game_id = put_game(game)
         deleted = trash.put_preset(source)
     assert game_id == deleted.entry.path.stem == "shared"
     found = trash.read_game(game_id, [])
@@ -1079,7 +1080,7 @@ def test_game_data_that_cant_be_stored_is_refused_before_anything_is_made(
     assert copy.item_id is None and copy.left == ()
     assert not (home / "trash").exists() and _files(home / "covers") == covers
     with pytest.raises(OSError):
-        trash.put_game(bad)
+        put_game(bad)
     assert not (home / "trash").exists() and cover.is_file()
 
 
@@ -1119,7 +1120,7 @@ def test_a_picture_that_is_no_regular_file_is_never_read_or_removed(home, tmp_pa
         assert cover.is_dir()
     assert target.read_bytes() == b"elsewhere"
     with pytest.raises(OSError):
-        trash.put_game(game)
+        put_game(game)
     assert not (home / "trash").exists()
 
 
@@ -1226,14 +1227,16 @@ def test_verify_notices_a_copy_changed_after_publication(home, tmp_path, what):
 def test_the_original_picture_is_told_from_one_changed_meanwhile(home, tmp_path):
     game, cover = _game_with_picture(tmp_path)
     copy = trash.bin_game(game)
-    assert copy.cover == cover and copy.original_unchanged()
+    assert copy.cover == cover
     assert cover.read_bytes() == b"png of steam:1"      # bin_game() leaves it
+    copy.original.verify()
     cover.write_bytes(b"other")
-    assert not copy.original_unchanged()
+    with pytest.raises(OSError):
+        copy.original.verify()
     plain = trash.bin_game({"game": "steam:2", "name": "Plain", "preset": None,
                             "auto": True})
     assert plain.state is trash.GameState.COPIED and plain.cover is None
-    assert plain.original_unchanged() and list(plain.made) == [
+    assert plain.original is None and list(plain.made) == [
         home / "trash" / f"{plain.item_id}.json"]
 
 
@@ -1252,7 +1255,7 @@ def test_a_stored_game_that_is_incomplete_isnt_put_back(home, stored):
     with pytest.raises(trash.Error):
         trash.read_game("broken", [])
     with pytest.raises(trash.Error):
-        trash.restore_game("broken", [])
+        restore_game("broken", [])
     assert (entry.read_bytes(), config.file_seen(entry)) == before
     assert not (home / "covers").exists()
 
@@ -1260,7 +1263,7 @@ def test_a_stored_game_that_is_incomplete_isnt_put_back(home, stored):
 @pytest.mark.parametrize("kind", ["symlink", "fifo", "directory"])
 def test_a_picture_in_the_bin_that_is_no_regular_file_stops_the_restore(home, tmp_path, kind):
     game, _cover = _game_with_picture(tmp_path)
-    item = trash.put_game(game)
+    item = put_game(game)
     [kept] = (home / "trash").glob(f"{item}.cover*")
     target = tmp_path / "target.png"
     target.write_bytes(b"target")
@@ -1273,7 +1276,7 @@ def test_a_picture_in_the_bin_that_is_no_regular_file_stops_the_restore(home, tm
         kept.mkdir()
     entry = home / "trash" / f"{item}.json"
     before = entry.read_bytes(), config.file_seen(entry)
-    for call in (trash.read_game, trash.restore_game):
+    for call in (trash.read_game, restore_game):
         with pytest.raises(trash.Error):
             call(item, [])
     assert (entry.read_bytes(), config.file_seen(entry)) == before
@@ -1283,14 +1286,14 @@ def test_a_picture_in_the_bin_that_is_no_regular_file_stops_the_restore(home, tm
 
 def test_a_picture_already_gone_from_the_bin_is_told_and_restores_without_one(home, tmp_path):
     game, _cover = _game_with_picture(tmp_path)
-    item = trash.put_game(game)
+    item = put_game(game)
     next((home / "trash").glob(f"{item}.cover*")).unlink()
     found = trash.read_game(item, [])
     assert found.cover is None and found.cover_missing and "cover" not in found.game
-    plain = trash.put_game({"game": "steam:2", "name": "Plain", "preset": None, "auto": True})
+    plain = put_game({"game": "steam:2", "name": "Plain", "preset": None, "auto": True})
     assert trash.read_game(plain, []).cover_missing is False
     held = _files(home / "trash")
-    back = trash.restore_game(item, [])
+    back = restore_game(item, [])
     assert back == {k: v for k, v in game.items() if k != "cover"}
     assert {i["id"] for i in trash.items()} == {plain, item}
     assert _files(home / "trash") == held
@@ -1315,7 +1318,7 @@ def test_cover_missing_before_binning_is_distinct_from_never_having_one(home, tm
 def test_the_picture_is_copied_back_as_a_new_verified_file(home, tmp_path):
     game, cover = _game_with_picture(tmp_path)
     picture = cover.read_bytes()
-    item = trash.put_game(game)
+    item = put_game(game)
     in_bin = _files(home / "trash")
     found = trash.read_game(item, [])
     back = trash.copy_cover_back(found)
@@ -1330,7 +1333,7 @@ def test_the_picture_is_copied_back_as_a_new_verified_file(home, tmp_path):
 
 def test_a_picture_changed_since_it_was_read_isnt_copied_back(home, tmp_path):
     game, _cover = _game_with_picture(tmp_path)
-    item = trash.put_game(game)
+    item = put_game(game)
     found = trash.read_game(item, [])
     found.cover.write_bytes(b"changed in the bin")
     with pytest.raises(trash.Error):
@@ -1342,7 +1345,7 @@ def test_a_picture_changed_since_it_was_read_isnt_copied_back(home, tmp_path):
 def test_cover_digest_refuses_changed_bytes_even_with_the_observed_metadata(
         home, tmp_path, monkeypatch):
     game, _cover = _game_with_picture(tmp_path)
-    found = trash.read_game(trash.put_game(game), [])
+    found = trash.read_game(put_game(game), [])
     cover = found.reference.cover
     original = found.cover_bytes
     altered = original[:-1] + bytes([original[-1] ^ 1])
@@ -1365,7 +1368,7 @@ def test_cover_digest_refuses_changed_bytes_even_with_the_observed_metadata(
 
 def test_drop_item_keeps_everything_when_the_item_changed(home, tmp_path):
     game, _cover = _game_with_picture(tmp_path)
-    item = trash.put_game(game)
+    item = put_game(game)
     found = trash.read_game(item, [])
     entry = home / "trash" / f"{item}.json"
     entry.write_text(entry.read_text() + "\n\n")
@@ -1376,7 +1379,7 @@ def test_drop_item_keeps_everything_when_the_item_changed(home, tmp_path):
 
 def test_drop_item_reports_a_partial_removal(home, tmp_path, monkeypatch):
     game, _cover = _game_with_picture(tmp_path)
-    item = trash.put_game(game)
+    item = put_game(game)
     found = trash.read_game(item, [])
     real_unlink = os.unlink
 

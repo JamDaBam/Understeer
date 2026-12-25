@@ -117,6 +117,11 @@ def no_writing(monkeypatch):
 
 
 # -- nothing there ----------------------------------------------------------
+def readable(caps, name):
+    """Whether caps has the function name and this user may read it."""
+    return caps.has(name) and caps.get(name).readable
+
+
 def test_nothing_connected(sysfs, no_writing):
     caps = detect()
     assert caps.wheelbase is None and caps.tuning is None
@@ -124,7 +129,7 @@ def test_nothing_connected(sysfs, no_writing):
     for name in FEATURES:
         assert not caps.has(name)
         assert caps.get(name) is None
-        assert not caps.can_read(name) and not caps.can_write(name)
+        assert not readable(caps, name) and not caps.can_write(name)
 
 
 def test_sysfs_folders_missing(tmp_path, monkeypatch):
@@ -144,7 +149,7 @@ def test_wheelbase_functions(sysfs, no_writing):
     assert caps.tuning == str(tuning)
     assert caps.wheelbase == os.path.realpath(hid)
     assert caps.get(ADVANCED_MODE).paths == (str(tuning / "advanced_mode"),)
-    assert caps.can_read(ADVANCED_MODE) and caps.can_write(ADVANCED_MODE)
+    assert readable(caps, ADVANCED_MODE) and caps.can_write(ADVANCED_MODE)
     leds = caps.get(BASE_REV_LEDS).paths
     assert len(leds) == 9
     assert leds[0].endswith(f"{BASE}::RPM1/brightness")
@@ -158,14 +163,14 @@ def test_write_only_file(sysfs):
     sysfs.wheelbase()
     caps = detect()
     assert caps.has(DISPLAY)
-    assert caps.can_write(DISPLAY) and not caps.can_read(DISPLAY)
+    assert caps.can_write(DISPLAY) and not readable(caps, DISPLAY)
 
 
 def test_read_only_file(sysfs):
     _hid, tuning = sysfs.wheelbase()
     os.chmod(tuning / "advanced_mode", 0o444)
     caps = detect()
-    assert caps.can_read(ADVANCED_MODE) and not caps.can_write(ADVANCED_MODE)
+    assert readable(caps, ADVANCED_MODE) and not caps.can_write(ADVANCED_MODE)
 
 
 def test_no_permission(sysfs):
@@ -175,7 +180,7 @@ def test_no_permission(sysfs):
     os.chmod(tuning / "advanced_mode", 0o000)
     caps = detect()
     assert caps.has(ADVANCED_MODE)      # there, but this user may do nothing
-    assert not caps.can_read(ADVANCED_MODE) and not caps.can_write(ADVANCED_MODE)
+    assert not readable(caps, ADVANCED_MODE) and not caps.can_write(ADVANCED_MODE)
     assert "advanced_mode no access" in summary(caps)
 
 
@@ -303,8 +308,8 @@ def test_usb_pedals(sysfs):
     sysfs.file(pedals / "rumble", mode=0o220)
     caps = detect()
     assert caps.pedals == (os.path.realpath(pedals),)
-    assert caps.can_read(PEDAL_LOAD) and caps.can_write(PEDAL_LOAD)
-    assert caps.can_write(PEDAL_RUMBLE) and not caps.can_read(PEDAL_RUMBLE)
+    assert readable(caps, PEDAL_LOAD) and caps.can_write(PEDAL_LOAD)
+    assert caps.can_write(PEDAL_RUMBLE) and not readable(caps, PEDAL_RUMBLE)
 
 
 def test_rumble_through_wheelbase(sysfs):

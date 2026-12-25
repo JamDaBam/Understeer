@@ -93,10 +93,6 @@ class Capabilities:
     def has(self, name):
         return name in self.features
 
-    def can_read(self, name):
-        f = self.features.get(name)
-        return bool(f and f.readable)
-
     def can_write(self, name):
         f = self.features.get(name)
         return bool(f and f.writable)

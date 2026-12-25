@@ -5887,8 +5887,8 @@ def steps(win):
                  getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
                  for n in names)),
         ) if not ok]
-        # Only then read them, through the window's own _read_value()
-        if not problems and not all(win.device_values.get(a) == win._read_value(a)
+        # Only then read them, through the window's own _read_state()
+        if not problems and not all(win.device_values.get(a) == win._read_state(a)[1]
                                     for a in touched):
             problems.append("device_values as on the fake wheelbase")
         check(not problems, f"write core: not run, not as expected: {problems}")
@@ -6025,7 +6025,7 @@ def steps(win):
             check(dict(written.paths) == {"FF": path("FF"), "SHO": path("SHO")}
                   and dict(written.writes) == {path("FF"): ff1, path("SHO"): sho1}
                   and written.failed == () and written.failed_ids == ()
-                  and written.unmatched == () and written.ok == ("FF", "SHO")
+                  and written.ok == ("FF", "SHO")
                   and dict(written.readback) == {"FF": ff1, "SHO": sho1}
                   and written.errors == written.refused == written.not_tried == (),
                   f"1: written {written}")
@@ -6176,7 +6176,7 @@ def steps(win):
                  i18n._("Report…"))], f"13: told: {result} {events}")
             written = facts[1]
             check(written.failed == (path("SHO"),) and written.failed_ids == ("SHO",)
-                  and written.ok == ("FF",) and written.unmatched == ()
+                  and written.ok == ("FF",)
                   and written.errors == (("SHO", os.strerror(errno.EINVAL)),)
                   and written.refused == () and written.not_tried == ()
                   and dict(written.readback) == {"FF": ff3, "SHO": sho1}
@@ -6442,7 +6442,7 @@ def steps(win):
                  getattr(getattr(win, n), "__func__", None) is getattr(TunerWindow, n)
                  for n in names)),
         ) if not ok]
-        if not problems and not all(win.device_values.get(a) == win._read_value(a)
+        if not problems and not all(win.device_values.get(a) == win._read_state(a)[1]
                                     for a in touched):
             problems.append("device_values as on the fake wheelbase")
         check(not problems, f"preset results: not run, not as expected: {problems}")
@@ -6971,8 +6971,7 @@ def steps(win):
                   f"16: partly, nothing confirmed: {toast()}")
 
             # (17./18., a failed path that is none written: gone with
-            # write_tuning(), whose results name each id; Written.unmatched
-            # is always empty)
+            # write_tuning(), whose results name each id)
 
             # 19. A change pending before is written with it, as before; it
             # is no setting of the preset
@@ -13331,9 +13330,10 @@ def steps(win):
     def damaged_settings():
         """Settings changed by hand or from a damaged export: the window
         is still built, with what can be used of them."""
+        slot_counts = config.SLOT_NAMES_FILE.with_name("slot_counts.json")
         kept = {f: f.read_bytes() if f.exists() else None
                 for f in (config.APP_SETTINGS_FILE, config.AXES_FILE,
-                          config.SLOT_NAMES_FILE, config.SLOT_COUNTS_FILE)}
+                          config.SLOT_NAMES_FILE, slot_counts)}
         old_page = win.games_page
         try:
             data = config.load_json(config.APP_SETTINGS_FILE, {})
@@ -13344,7 +13344,7 @@ def steps(win):
             config.AXES_FILE.write_text('{"FANATEC Pedals:1": ["x"]}')
             config.SLOT_NAMES_FILE.write_text(
                 '{"0EB7:0020": {"\u00b2": "x", "1": "Race"}}')
-            config.SLOT_COUNTS_FILE.write_text('{"0EB7:0020": 6}')   # older versions
+            slot_counts.write_text('{"0EB7:0020": 6}')   # older versions
             theme.apply()
             # The roles with the state they were read in, as the window holds them
             win.axis_roles, _hidden, win.axes_loaded = config.read_axis_roles()
@@ -14408,7 +14408,8 @@ def steps(win):
         game = dict(game="smoke:trash-source", name="Trash Test Game", auto=False, preset=first.name)
         cfg_games = config.GAMES_FILE
         disk_games = cfg_games.read_bytes() if cfg_games.exists() else None
-        real_unlink, real_id, real_refresh = os.unlink, trash._new_id, win.games_page.refresh
+        real_unlink, real_id = os.unlink, trash._new_id
+        real_changed = win.games_page.presets_changed
         id_ = "smoke-source-kept"
         entry = config.CONFIG_DIR / "trash" / f"{id_}.preset-trash"
         detail = "Synthetic source unlink refusal"
@@ -14422,9 +14423,9 @@ def steps(win):
                 raise PermissionError(detail)
             return real_unlink(name, dir_fd=dir_fd)
 
-        def refresh():
-            refreshed.append(True)
-            return real_refresh()
+        def changed(presets):       # builds its tiles anew only if need be
+            refreshed.append([p.path for p in presets])
+            return real_changed(presets)
 
         try:
             close_dialogs(win)
@@ -14433,7 +14434,7 @@ def steps(win):
             win._slot_presets = {**old_slots, key: first}
             win._drop_message_actions()
             shown = win._show_trash("preset")
-            win.games_page.refresh = refresh
+            win.games_page.presets_changed = changed
             trash._new_id, os.unlink = lambda: id_, unlink
             expect_error(f"Could not delete preset: {body}")
             try:
@@ -14446,7 +14447,9 @@ def steps(win):
             check({path: (path.read_bytes(), config.import_target(path)) for path in files} == files
                   and entry.is_file() and any(i["id"] == id_ for i in shown.items),
                   "both originals and the new visible trash copy are present")
-            check(first in win._preset_names and second in win._preset_names and refreshed
+            check(first in win._preset_names and second in win._preset_names
+                  and refreshed and set(refreshed[-1]) == set(win._preset_names)
+                  and {p for _f, _n, p in win.games_page._shown[0]} == set(win._preset_names)
                   and win.active_preset == first and win._slot_presets.get(key) == first
                   and win._toast_action is None, "lists refreshed without clearing or offering Undo")
             check(win.games_page.games == old_games + [game]
@@ -14455,7 +14458,7 @@ def steps(win):
                   "game assignment stays file-based and unchanged")
         finally:
             trash._new_id, os.unlink = real_id, real_unlink
-            win.games_page.refresh = real_refresh
+            win.games_page.presets_changed = real_changed
             close_dialogs(win)
             entry.unlink(missing_ok=True)
             for path in files:
@@ -14699,7 +14702,8 @@ def steps(win):
             files.file_dialog = lambda *a, **k: ChosenFile(picture)
             page._choose_cover(game)
             check(config.game_cover_path(game) is not None, "picture chosen for a game")
-            config.remove_game_cover(game)
+            config.game_cover_path(game).unlink()
+            del game["cover"]
         finally:
             files.file_dialog = real
             close_dialogs(win)
@@ -14941,8 +14945,8 @@ def steps(win):
     yield "axis diagnostics unhidden", lambda: (
         check(win.axis_roles.get("FANATEC Pedals:1") == "throttle",
               f"role back: {win.axis_roles.get('FANATEC Pedals:1')}"),
-        check(config.load_axis_roles().get("FANATEC Pedals:1") == "throttle"
-              and not config.load_roles_before_hidden(), "role saved"),
+        check(config.read_axis_roles()[0].get("FANATEC Pedals:1") == "throttle"
+              and not config.read_axis_roles()[1], "role saved"),
         win._set_axis_role("FANATEC Pedals:1", ""))
 
     def diagnostics_unplugged():
@@ -17273,7 +17277,7 @@ def steps(win):
         NAMES = (("config", "write_file"), ("config", "write_new_file"),
                  ("config", "save_games"), ("config", "set_setting"),
                  ("config", "copy_game_cover"), ("config", "delete_game_cover"),
-                 ("trash", "put_game"), ("trash", "read_game"), ("trash", "drop"),
+                 ("trash", "read_game"), ("trash", "drop"),
                  ("trash", "bin_game"), ("trash", "drop_item"),
                  ("trash", "prepare_game"), ("trash", "publish_game"),
                  ("config", "save_prepared_games"), ("config", "publish_game_bytes"),
@@ -19040,7 +19044,7 @@ def steps(win):
         """RT-08: the button on a picture is dark, its menu has the colours
         of the theme: below a widget with "osd" it was see-through."""
         button = win.games_page._game_menu(
-            {"game": "dummy:menu", "name": "Menu", "preset": None, "auto": False})
+            {"game": "dummy:menu", "name": "Menu", "preset": None, "auto": False}, None)
         above, found = button.get_popover(), []
         while above is not None:
             found += [c for c in above.get_css_classes() if c == "osd"]
@@ -19150,8 +19154,8 @@ def steps(win):
             axes.rebuild()          # the axes as they were
         # No preset without a folder: no grid made for them
         real_groups = config.list_presets_by_folder
-        config.list_presets_by_folder = lambda empty=False: [
-            g for g in real_groups(empty) if g[0] is not None]
+        config.list_presets_by_folder = lambda empty=False, presets=None: [
+            g for g in real_groups(empty, presets) if g[0] is not None]
         try:
             held, shown = built_anew(win._rebuild_presets_list, win.preset_columns,
                                      win.presets_box, times=2)
@@ -19189,6 +19193,80 @@ def steps(win):
             config.delete_folder("Grid F")
             win._presets_changed()
     yield "grids of a rebuilt list measured", rebuilt_grids_measured
+
+    def games_tiles_kept():
+        """Shown anew, the presets are read once, and the tiles of the games
+        stay unless they would show something else."""
+        page, held = win.games_page, win._covers_held
+        before = page.games
+        extra = config.preset_path("Smoke Kept Tiles")
+        if os.path.lexists(extra):
+            raise AssertionError(f"test preset there already: {extra}")
+        real_listed, real_cover = config._listed, games.find_cover
+        read, looked = [], []
+
+        def tiles():
+            return [page.flow.get_child_at_index(i) for i in range(len(page.games) + 1)]
+
+        def same(a, b):
+            return len(a) == len(b) and all(x is y for x, y in zip(a, b))
+
+        try:
+            win._covers_held = True             # no download
+            config._listed = lambda p: read.append(p) or real_listed(p)
+            games.find_cover = lambda *a: looked.append(a)
+            page.games = [dict(game="steam:999999901", name="Kept", preset=None, auto=False)]
+            page.refresh()
+            check(len(looked) == 1, f"one look for the cover of a tile: {looked}")
+            first = tiles()
+            read.clear()
+            win._presets_changed()
+            files = sorted(config.CONFIG_DIR.glob("*.json"))
+            check(same(tiles(), first) and len(looked) == 1, "tiles of the games kept")
+            check(read == files, f"each preset read once: {read} {files}")
+            config.write_preset(extra, "Smoke Kept Tiles", {"FF": 50})
+            win._presets_changed()
+            second = tiles()
+            check(not same(second, first), "tiles built anew with a new preset")
+            page.games[0]["auto"] = True
+            win._presets_changed()
+            check(not same(tiles(), second), "tiles built anew for a changed game")
+            page.games = []
+            real_running = games.running_games
+            asked = []
+            games.running_games = lambda: asked.append(True) or set()
+            try:
+                check(win._check_games() is True and asked == [],
+                      "no games: the programs aren't looked through")
+            finally:
+                games.running_games = real_running
+        finally:
+            config._listed, games.find_cover = real_listed, real_cover
+            win._covers_held = held
+            page.games = before
+            extra.unlink(missing_ok=True)
+            win._presets_changed()
+            page.refresh()
+    yield "tiles of the games kept", games_tiles_kept
+
+    asked_names = []
+
+    def cover_search_once():
+        stored = config.get_setting("steamgriddb_key")
+        real_search = steamgriddb.search
+        steamgriddb.search = lambda term, key: asked_names.append(term) or []
+        try:
+            config.set_setting("steamgriddb_key", "good-once")
+            search = cover_search.CoverSearch(win.games_page, {"name": "Smoke Once"})
+            started = time.monotonic()
+            # Longer than the delay of the search entry (500 ms)
+            settle(lambda: time.monotonic() - started > 0.9)
+            search.dialog.force_close()
+        finally:
+            steamgriddb.search = real_search
+            config.set_setting("steamgriddb_key", stored)
+        check(asked_names == ["Smoke Once"], f"asked once for the name: {asked_names}")
+    yield "cover search asks once", cover_search_once
 
 
 def trace_timing(event, since=None, **fields):

@@ -138,7 +138,7 @@ class PresetApply:
     batch_reliable: the write results of the whole batch written could be
         matched to what was handed on; True or False only. Since
         device.write_tuning() names the result of each setting, the app
-        always gives True; False is kept for the type and its rules. The
+        always leaves it True; False is kept for the type and its rules. The
         batch may hold settings pending before, of no preset: then False
         may come with nothing queued. It changes no fact and no status(),
         but with False nothing counts as confirmed (confirmed) and the

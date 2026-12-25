@@ -475,43 +475,6 @@ def test_running_programs_newest_first(tmp_path):
 
 
 # -- own pictures -------------------------------------------------------------
-def test_custom_cover(home, tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CUSTOM_COVER_DIR", home / "covers")
-    picture = tmp_path / "Diablo.PNG"
-    picture.write_bytes(png(600, 900))
-    game = {"game": "process:game", "name": "Diablo II", "preset": None,
-            "auto": True}
-    path = config.set_game_cover(game, picture)
-    assert path.suffix == ".png" and path.parent == home / "covers"
-    assert config.game_cover_path(game) == path
-    config.save_games([game])
-    assert config.load_games()[0]["cover"] == path.name
-    # a new picture replaces the old copy
-    other = tmp_path / "other.jpg"
-    other.write_bytes(jpeg(600, 900))
-    new_path = config.set_game_cover(game, other)
-    assert not path.exists() and new_path.exists()
-    config.remove_game_cover(game)
-    assert "cover" not in game and not new_path.exists()
-
-
-def test_old_cover_stays_if_the_new_one_cannot_be_saved(home, tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CUSTOM_COVER_DIR", home / "covers")
-    game = {"game": "process:game", "name": "Diablo II", "preset": None, "auto": True}
-    first = tmp_path / "first.png"
-    first.write_bytes(png(600, 900))
-    path = config.set_game_cover(game, first)
-    other = tmp_path / "other.jpg"
-    other.write_bytes(jpeg(600, 900))
-
-    def disk_full(_path, _data):
-        raise OSError("disk full")
-    monkeypatch.setattr(config, "write_file", disk_full)
-    with pytest.raises(OSError):
-        config.set_game_cover(game, other)
-    assert config.game_cover_path(game) == path     # still the old picture
-
-
 # -- starts and stops -----------------------------------------------------------
 class Clock:
     def __init__(self):

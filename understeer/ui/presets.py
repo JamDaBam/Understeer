@@ -475,19 +475,23 @@ class PresetsMixin:
         else:
             self.preset_selection.stop()
 
-    def _rebuild_presets_list(self):
+    def _rebuild_presets_list(self, presets=None):
+        """The tiles of the presets. presets: config.read_presets(), if just
+        read; else the files are read here."""
+        if presets is None:
+            presets = config.read_presets()
         self.preset_scroll.stop()       # the tile dragged is built again too
         self._drop_targets = []
         self._active_preset_note = None
         while (child := self.presets_box.get_first_child()) is not None:
             self.presets_box.remove(child)
         self.preset_columns.clear()     # all of its grids are made again here
-        groups = config.list_presets_by_folder(empty=True)
+        groups = config.list_presets_by_folder(empty=True, presets=presets)
         text = self.preset_search_entry.get_text()
         searching = bool(text.strip())
         self.preset_search_entry.set_visible(bool(groups) or searching)
-        self._preset_notes = config.preset_notes()
-        self._versioned_presets = config.presets_with_versions()
+        self._preset_notes = {p.path: p.note for p in presets if p.note is not None}
+        self._versioned_presets = {p.path for p in presets if p.versions}
         self._several_presets = sum(len(group) for _f, group in groups) > 1
         found = preset_search.matching(groups, text, self._preset_notes)
         loose = found[0][1] if found and found[0][0] is None else []
@@ -785,10 +789,11 @@ class PresetsMixin:
             tile.append(w)
         return tile
 
-    def _rebuild_preset_menu(self):
+    def _rebuild_preset_menu(self, presets=None):
         """The Presets menu; also remembers the preset names for
-        _active_name(), which runs on every change of a setting."""
-        groups = config.list_presets_by_folder()
+        _active_name(), which runs on every change of a setting. presets:
+        as in _rebuild_presets_list()."""
+        groups = config.list_presets_by_folder(presets=presets)
         self._preset_names = {path: name for _f, group in groups
                               for name, path in group}
         menu = Gio.Menu()
@@ -832,9 +837,12 @@ class PresetsMixin:
         self.preset_button.set_menu_model(menu)
 
     def _presets_changed(self):
-        self._rebuild_presets_list()
-        self.games_page.refresh()
-        self._rebuild_preset_menu()
+        """Show the presets anew: their files, or which one is active or
+        what is known of it, changed. The files are read once for all."""
+        presets = config.read_presets()
+        self._rebuild_presets_list(presets)
+        self.games_page.presets_changed(presets)
+        self._rebuild_preset_menu(presets)
         self._update_preset_indicator()
         self._check_apply_offer()
 
@@ -1603,14 +1611,10 @@ class PresetsMixin:
                 adjusted=placed.adjusted, queued=own, written=ok, failed=failed,
                 not_taken=tuple(a for a in ok if a in written.not_taken),
                 cache_readback=readback, device=device, deferred=deferred,
-                checking=bool(ok and not failed and not unobserved
-                              and not written.unmatched),
+                checking=bool(ok and not failed and not unobserved),
                 # The value known for the wheelbase matched, but it isn't
                 # known to be the wheelbase's now: not written, not confirmed
-                assumed=placed.left_out,
-                # A failed path that is none written: no result of this
-                # batch can be told for certain, whatever was read back
-                batch_reliable=written is None or not written.unmatched)
+                assumed=placed.left_out)
         except ValueError:
             # Facts that don't fit together: a bug. What was written stays
             # written; _finish_preset() tells that nothing is confirmed.
@@ -1644,13 +1648,11 @@ class PresetsMixin:
         own = set(placed.queued)
         foreign = (tuple(a for a in written.failed_ids if a not in own)
                    if written is not None else ())
-        unreliable = written is not None and bool(written.unmatched)
         uncertain = ()
         path = pathlib.Path(path)
-        log.info("Preset %s: %s%s, confirmed: %s%s", path.name, outcome,
+        log.info("Preset %s: %s%s, confirmed: %s", path.name, outcome,
                  " (limited)" if cls.limited else "",
-                 " ".join(result.confirmed) or "none",
-                 "; write results not certain" if unreliable else "")
+                 " ".join(result.confirmed) or "none")
         # The tiles of what was written show what was read back, where they
         # can as it is: the wheelbase's values, of the preset or not. That
         # confirms nothing and changes nothing of the result told above.
@@ -1694,13 +1696,11 @@ class PresetsMixin:
         else:
             # Nothing of it applied: the preset active before stays. It
             # isn't known to be applied any more where a setting of it was
-            # written with this and not read back as written, or where the
-            # results of the batch can't be told apart; a write of other
-            # settings, or one read back as written, changes nothing of it
-            # ("•" tells a value that differs from it).
+            # written with this and not read back as written; a write of
+            # other settings, or one read back as written, changes nothing
+            # of it ("•" tells a value that differs from it).
             uncertain = self._unconfirmed_of_active(written)
-            if ((uncertain or unreliable)
-                    and self.preset_state in (APPLIED_STATE, LIMITED_STATE)):
+            if uncertain and self.preset_state in (APPLIED_STATE, LIMITED_STATE):
                 self.preset_state = UNCONFIRMED_STATE
             self._presets_changed()
             uncertain = tuple(a for a in uncertain
@@ -1753,7 +1753,7 @@ class PresetsMixin:
             # While checking, only the status tells it: the result follows
             # in a message of its own (_check_preset())
             if (outcome == PARTLY or outcome == UNCONFIRMED and result.applicable
-                    or uncertain or otherwise or deviates or unreliable):
+                    or uncertain or otherwise or deviates):
                 self._set_status(_("Not confirmed by the driver's readback"))
             elif other_unread:
                 self._set_status(_("Written, not read back: {names}").format(

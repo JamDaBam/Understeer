@@ -89,7 +89,7 @@ def test_warning_texts():
     assert share_dialog.warning_text(Problem("description", "looks_like_serial")) \
         == ("Description contains something that looks like a serial number. "
             "Make sure it isn't one of yours.")
-    assert share_dialog.warning_text(Problem("author", "private_word")) == \
+    assert share_dialog.warning_text(Problem("author", "another_code")) == \
         "Check Author once more."
 
 
