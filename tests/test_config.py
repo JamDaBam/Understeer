@@ -629,7 +629,7 @@ def test_values_saved_over_are_kept_newest_first(home, monkeypatch):
     path = config.preset_path("GT3")
     config.update_preset(path, "GT3", {"FF": 1}, config.NEW_PRESET)
     assert "history" not in json.loads(path.read_text())
-    assert config.presets_with_versions() == set()
+    assert {p.path for p in config.read_presets() if p.versions} == set()
     monkeypatch.setattr(config.time, "time", lambda: 1000.7)
     _save(path, {"FF": 2, "SEN": 900})
     _save(path, {"FF": 3})
@@ -637,7 +637,7 @@ def test_values_saved_over_are_kept_newest_first(home, monkeypatch):
     assert [v.replaced for v in config.preset_versions(
         json.loads(path.read_text()))] == [1000, 1000]
     assert config.read_preset(path) == ("GT3", {"FF": 3, "SEN": 900})
-    assert config.presets_with_versions() == {path}
+    assert {p.path for p in config.read_presets() if p.versions} == {path}
 
 
 def test_only_other_values_make_a_version(home):
@@ -787,17 +787,36 @@ def test_a_version_never_nests_the_file_too_deeply(home):
         assert len(config.preset_versions(config.read_preset_file(path)[1])) == kept
 
 
+def test_the_presets_are_read_once_for_all_that_is_shown(home, monkeypatch):
+    path = config.preset_path("GT3")
+    config.update_preset(path, "GT3", {"FF": 1}, config.NEW_PRESET)
+    _save(path, {"FF": 2})
+    config.set_preset_note(path, "Brake at 65 %")
+    config.set_preset_folder(path, "BeamNG")
+    config.write_preset(config.preset_path("Rally"), "Rally", {"FF": 3})
+    read, real = [], config._listed
+    monkeypatch.setattr(config, "_listed", lambda p: read.append(p) or real(p))
+    presets = config.read_presets()
+    assert presets == [
+        ("GT3", path, "BeamNG", "Brake at 65 %", True),
+        ("Rally", config.preset_path("Rally"), None, None, False)]
+    assert config.list_presets_by_folder(presets=presets) == [
+        (None, [("Rally", config.preset_path("Rally"))]), ("BeamNG", [("GT3", path)])]
+    assert read == [path, config.preset_path("Rally")]
+    assert config.list_presets_by_folder(presets=[]) == []      # none, not unread
+
+
 # -- notes on presets ----------------------------------------------------------
 def test_a_note_is_added_changed_and_taken_away(home):
     path, _raw = _preset_file(data={**RALLY, "note": None})
     config.set_preset_note(path, "  Brake at 65 %\nfor GT3  \n")
     assert config.preset_note(path) == "Brake at 65 %\nfor GT3"
-    assert config.preset_notes() == {path: "Brake at 65 %\nfor GT3"}
+    assert [p.note for p in config.read_presets()] == ["Brake at 65 %\nfor GT3"]
     # All else in the file stays, also what isn't known here
     assert json.loads(path.read_text()) == {
         **RALLY, "note": "Brake at 65 %\nfor GT3"}
     config.set_preset_note(path, " \n ")
-    assert config.preset_note(path) is None and config.preset_notes() == {}
+    assert config.preset_note(path) is None and [p.note for p in config.read_presets()] == [None]
     assert "note" not in json.loads(path.read_text())
     assert _no_part_files()
 
@@ -2432,7 +2451,7 @@ def test_rename_in_the_same_file_that_cant_be_written(games, monkeypatch):
 
 
 # -- reading presets leniently, JSON-3: nested too deeply -----------------------
-# read_preset() and the list of presets (_listed(), for _scan() and
+# read_preset() and the list of presets (_listed(), for read_presets() and
 # preset_folder()) count as parse_preset() does, with MAX_PRESET_DEPTH,
 # before json.loads() reads the text; within the limit they read as
 # leniently as ever. A file nested too deeply is listed by its file name,

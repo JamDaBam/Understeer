@@ -361,6 +361,7 @@ class CoverSearch:
         self.index = 0
         self.game = game
         self._search_id = 0         # ignores answers of older searches
+        self._searched = None       # the name asked for last
         self._closed = False
         self.key_row = None
         self.dialog = Adw.Dialog(title=_("Cover from SteamGridDB"))
@@ -475,7 +476,10 @@ class CoverSearch:
         self.search_stack.add_named(self.search_status, "status")
         box.append(entry)
         box.append(self.search_stack)
-        entry.connect("search-changed", lambda e: self._search(e.get_text()))
+        # It comes half a second after the last change, also after the name
+        # set above or Enter: not to ask for the same name twice
+        entry.connect("search-changed", lambda e: e.get_text() != self._searched
+                      and self._search(e.get_text()))
         entry.connect("activate", lambda e: self._search(e.get_text()))
         GLib.idle_add(lambda: self._search(entry.get_text()) and False)
         return self._page(_("Choose the Game"), box, f"search-{self.index}",
@@ -487,6 +491,7 @@ class CoverSearch:
         stack.set_visible_child_name("status")
 
     def _search(self, term):
+        self._searched = term
         self._search_id += 1
         search_id = self._search_id
         if not term.strip():

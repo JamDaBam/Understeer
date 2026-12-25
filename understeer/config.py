@@ -1405,15 +1405,27 @@ def clean_note(note):
     return "\n".join(lines).strip()[:MAX_NOTE].rstrip() or None
 
 
-def _scan():
-    """[(name, path, folder)] of all presets, sorted by file name."""
+class ListedPreset(typing.NamedTuple):
+    """What the pages and menus show of a preset file."""
+    name: str
+    path: pathlib.Path
+    folder: typing.Optional[str]
+    note: typing.Optional[str]
+    versions: bool          # whether it holds earlier versions
+
+
+def read_presets():
+    """The ListedPreset of all presets, sorted by file name; each file is
+    read once."""
     if not CONFIG_DIR.exists():
         return []
     result = []
     for f in sorted(CONFIG_DIR.glob("*.json")):
         data = _listed(f)
         name = data.get("name") if isinstance(data.get("name"), str) else f.stem
-        result.append((name, f, clean_folder(data.get("folder"))))
+        result.append(ListedPreset(name, f, clean_folder(data.get("folder")),
+                                   clean_note(data.get("note")),
+                                   bool(preset_versions(data))))
     return result
 
 
@@ -1438,7 +1450,7 @@ def _listed(path):
 
 def list_presets():
     """[(name, path)] of all presets, sorted by file name."""
-    return [(name, path) for name, path, _folder in _scan()]
+    return [(p.name, p.path) for p in read_presets()]
 
 
 def _kept_folders():
@@ -1489,15 +1501,16 @@ def add_folder(folder, respell=True, strict=False):
     return _add_folder(folder, respell, strict)[0]
 
 
-def list_presets_by_folder(empty=False):
+def list_presets_by_folder(empty=False, presets=None):
     """[(folder, [(name, path)])]: first the presets without a folder
     (folder None, left out if there are none), then each folder by name;
-    with empty, also the kept folders without presets."""
+    with empty, also the kept folders without presets. presets:
+    read_presets(), if just read; else the files are read here."""
     groups, spelled = {}, {}        # "BeamNG" and "beamng" are one folder
-    for name, path, folder in _scan():
-        key = folder.casefold() if folder is not None else None
-        spelled.setdefault(key, folder)
-        groups.setdefault(key, []).append((name, path))
+    for p in read_presets() if presets is None else presets:
+        key = p.folder.casefold() if p.folder is not None else None
+        spelled.setdefault(key, p.folder)
+        groups.setdefault(key, []).append((p.name, p.path))
     if empty:
         for folder in _kept_folders():
             spelled.setdefault(folder.casefold(), folder)
@@ -1537,14 +1550,6 @@ def preset_note(path):
     return clean_note(_listed(path).get("note"))
 
 
-def preset_notes():
-    """{path: note} of all presets with a note."""
-    if not CONFIG_DIR.exists():
-        return {}
-    notes = {path: preset_note(path) for path in CONFIG_DIR.glob("*.json")}
-    return {path: note for path, note in notes.items() if note is not None}
-
-
 class PresetVersion(typing.NamedTuple):
     """Values a preset held before others were saved into it."""
     index: int          # its place in the "history" of the file
@@ -1569,14 +1574,6 @@ def preset_versions(data):
             when = None
         versions.append(PresetVersion(index, when, values))
     return versions
-
-
-def presets_with_versions():
-    """The paths of all presets that hold earlier versions."""
-    if not CONFIG_DIR.exists():
-        return set()
-    return {path for path in CONFIG_DIR.glob("*.json")
-            if preset_versions(_listed(path))}
 
 
 def _with_history(data, old, file_name, without=None):
@@ -2042,9 +2039,10 @@ def rename_folder(old, new):
     if old is None:
         return 0
     old_key = old.casefold()
-    moves = [_plan_preset_folder(path, new, listed=folder)
-             for _name, path, folder in _scan()
-             if folder is not None and folder.casefold() == old_key and folder != new]
+    moves = [_plan_preset_folder(p.path, new, listed=p.folder)
+             for p in read_presets()
+             if p.folder is not None and p.folder.casefold() == old_key
+             and p.folder != new]
 
     def change(names):
         kept = [name for name in names if name.casefold() != old_key]

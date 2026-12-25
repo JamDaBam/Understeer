@@ -3442,7 +3442,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
     def _check_games(self):
         """Apply a game's preset when it starts (while the app is open)."""
         try:
-            running = games.running_games()
+            # Without games nobody asks for the programs that run
+            running = games.running_games() if self.games_page.games else set()
         except OSError as e:
             log.warning("Could not look for running games: %s", e)
             return GLib.SOURCE_CONTINUE
