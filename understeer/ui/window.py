@@ -70,6 +70,7 @@ LIVE_DELAY_MS = 120
 WATCH_MS = 250       # how often to look for changes made on the wheelbase
 PLUG_TICKS = 4       # ... and every 4th time (1 s) for a wheelbase plugged in or out
 CAPS_TICKS = 8       # ... and every 8th time (2 s) for the hardware functions
+ACCESS_LOOKS = 8     # how often (2 s) one plugged in is looked at for write access
 INPUT_SETTLE_MS = 2000  # udev may give access to a new input device a bit later
 GAMES_WATCH_MS = 2000   # how often to look for started games
 MIN_WIDTH, MIN_HEIGHT = 440, 510    # of the window
@@ -212,6 +213,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.device_path = find_device_path()
         self.rumble_path = find_rumble_path()
         self.writable = bool(self.device_path) and can_write(self.device_path)
+        self._access_looks = 0      # at one plugged in, see _check_plugged()
         # The app's one guard over tuning writes (TunerApplication) and what
         # it knows of the switch the guard holds, never the window's own:
         # without both nothing is written there
@@ -1665,7 +1667,10 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
 
         Plugging in again gives the device folder a new name, so a gone
         folder means: look again. A new device counts only once the driver
-        has made its settings (FF).
+        has made its settings (FF), and udev has given write access to them,
+        which can take a moment longer; without it after ACCESS_LOOKS looks,
+        it counts all the same. A game started meanwhile finds none yet: its
+        preset is offered once the wheelbase counts, not lost.
         """
         self._plug_tick = (getattr(self, "_plug_tick", 0) + 1) % PLUG_TICKS
         if self._plug_tick:
@@ -1675,7 +1680,14 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         found = find_device_path()
         if self.device_path is None and (
                 found is None or not os.path.exists(os.path.join(found, "FF"))):
+            self._access_looks = 0
             return False
+        if (self.device_path is None and not can_write(found)
+                and self._access_looks < ACCESS_LOOKS):
+            self._access_looks += 1
+            self._plug_tick = -1            # look again the next time
+            return False
+        self._access_looks = 0
         if found is None:
             log.info("Wheelbase %s is gone", self.device_path)
         else:
@@ -1695,6 +1707,22 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         elif had_device:
             self._notify(_("Wheelbase disconnected"))
         return True
+
+    def _follow_access(self):
+        """Write access can come or go while the wheelbase stays, e.g. given
+        by udev only after it was found: follow it. Not while changes wait:
+        they stay the user's to apply or discard. Nothing is written or
+        read for it."""
+        if self.pending or self._live_timer:
+            return
+        writable = can_write(self.device_path)
+        if (writable == self.writable
+                # Being unplugged: _check_plugged() follows that
+                or not os.path.exists(os.path.join(self.device_path, "FF"))):
+            return
+        self.writable = writable
+        log.info("Write access has changed: %s", describe_access(self.device_path))
+        self._update_banner()
 
     def _attr_file(self, attr_id):
         return os.path.join(self.device_path, attr_id)
@@ -2511,6 +2539,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             return GLib.SOURCE_CONTINUE
         if not self.device_path:
             return GLib.SOURCE_CONTINUE
+        self._follow_access()
         self.answers.look(self.device_path)
         self.answers.save()
         self._show_not_taken()
