@@ -22,7 +22,7 @@ from enum import Enum, auto
 from itertools import chain
 from typing import NamedTuple, Optional
 
-from . import config
+from . import config, safe_files
 
 KEEP_DAYS = 30
 
@@ -76,7 +76,7 @@ class PresetDeletion(NamedTuple):
 
 
 def _preset_filename(name):
-    return (config._file_name(name) is not None and _displayable(name)
+    return (safe_files.plain_name(name) is not None and _displayable(name)
             and name.isprintable() and len(name) > 5 and name.endswith(".json"))
 
 
@@ -118,7 +118,7 @@ def _pack_preset(path, name, folder, data):
 
 def _still_here(target, fd):
     try:
-        current = config._bound_target(target.path, fd)
+        current = safe_files.bound_target(target.path, fd)
     except OSError:
         return None
     if current.seen is None:
@@ -130,7 +130,7 @@ def _put_preset(path, fd, expected, folder):
     name = path.stem
     publication = source = None
     try:
-        source, data = config._read_bound_regular(path, fd)
+        source, data = safe_files.read_bound_regular(path, fd)
         if expected is not None and source != expected:
             # Nothing was published or removed: the source just read is kept
             # if it is still the file seen, else it cannot be told.
@@ -187,14 +187,14 @@ def put_preset(path, *, expected=None, folder=None):
     path = pathlib.Path(path)
     try:
         _preset_source(path)
-        fd = config._open_import_folder(path.parent)
+        fd = config.open_config_folder(path.parent)
     except (Error, OSError, ValueError, MemoryError) as e:
         state = DeleteState.FAILED if expected is None else DeleteState.UNKNOWN
         return PresetDeletion(path, path.stem, state, None, error=e)
     try:
         return _put_preset(path, fd, expected, folder)
     finally:
-        config._close_after_error(fd, path.parent)
+        safe_files.close_after_error(fd, path.parent)
 
 
 class GameState(Enum):
@@ -232,12 +232,12 @@ class FileObservation(NamedTuple):
             self._check(*config.read_bound_file(self.path))
 
     def remove(self):
-        fd = config._open_import_folder(self.path.parent)
+        fd = config.open_config_folder(self.path.parent)
         try:
-            self._check(*config._read_bound_regular(self.path, fd))
+            self._check(*safe_files.read_bound_regular(self.path, fd))
             os.unlink(self.path.name, dir_fd=fd)
         finally:
-            config._close_after_error(fd, self.path.parent)
+            safe_files.close_after_error(fd, self.path.parent)
 
 
 def _observe_file(path):
@@ -362,9 +362,9 @@ def prepare_game(game, reserved=()):
     item_id = _free_item_id(reserved) if reserved else _free_item_id()
     destination = (_folder() / f"{item_id}.cover{original.path.suffix}"
                    if data is not None else None)
-    if destination is not None and config._game_publication_folder(destination) is None:
+    if destination is not None and config.game_publication_folder(destination) is None:
         raise CoverError("the picture name is not supported in the trash")
-    if config._game_publication_folder(_folder() / f"{item_id}.json") is None:
+    if config.game_publication_folder(_folder() / f"{item_id}.json") is None:
         raise Error("the trash entry name is invalid")
     return PreparedGame(item_id, _game_envelope(item_id, stored, destination),
                         original, data, destination)
@@ -501,7 +501,7 @@ def _valid_envelope(item_id, data):
         return False
     if data.get("kind") == "preset":
         if "file" in data:
-            name = config._file_name(data["file"])
+            name = safe_files.plain_name(data["file"])
             if name is None or not _displayable(name) or not name.endswith(".json"):
                 return False
         folder = data.get("folder")
@@ -512,7 +512,7 @@ def _valid_envelope(item_id, data):
         return False
     if "cover" not in data:
         return True
-    name = config._file_name(game.get("cover"))
+    name = safe_files.plain_name(game.get("cover"))
     if name is None or not _displayable(name):
         return False
     return data["cover"] == f"{item_id}.cover{pathlib.Path(name).suffix}"
@@ -524,7 +524,8 @@ def _game_is_removable(game):
             or type(game.get("auto")) is not bool or "preset" not in game):
         return False
     for name in (game["preset"], game.get("cover")):
-        if name is not None and (not _displayable(name) or config._file_name(name) is None):
+        if name is not None and (not _displayable(name)
+                                 or safe_files.plain_name(name) is None):
             return False
     sgdb = game.get("steamgriddb")
     return sgdb is None or (type(sgdb) is int and sgdb > 0)
@@ -535,7 +536,7 @@ def _identity(st):
 
 
 def _parse_legacy(item_id, raw):
-    data, why = config._settings_parse(raw)
+    data, why = config.settings_from_bytes(raw)
     if why is not None:
         raise Error(why)
     if not _valid_envelope(item_id, data):
@@ -554,7 +555,7 @@ def _unique_pairs(pairs):
 
 def _parse_preset_bytes(raw):
     text = raw.decode("utf-8")
-    if config._nested_deeper(text, config.MAX_SETTINGS_DEPTH):
+    if safe_files.nested_deeper(text, config.MAX_SETTINGS_DEPTH):
         raise Error("the trash envelope is nested too deeply")
     data = json.loads(text, object_pairs_hook=_unique_pairs)
     keys = {"kind", "version", "encoding", "file", "name", "folder",
@@ -586,32 +587,32 @@ def _parse_preset_bytes(raw):
 
 def _open_preset_entry(path):
     if (path.parent != _folder() or path.suffix not in (".json", config.PRESET_TRASH_SUFFIX)
-            or not _displayable(path.name) or config._file_name(path.stem) is None):
+            or not _displayable(path.name) or safe_files.plain_name(path.stem) is None):
         raise Error("invalid preset trash reference")
-    return os.open(path.parent, config._DIR_FLAGS)
+    return os.open(path.parent, safe_files.DIR_FLAGS)
 
 
 def _read_new(path):
     fd = _open_preset_entry(path)
     try:
-        reference, raw = config._read_bound_regular(path, fd)
+        reference, raw = safe_files.read_bound_regular(path, fd)
         return _parse_preset_bytes(raw), reference
     finally:
         os.close(fd)
 
 
 def _read(item_id, *, identify=False):
-    if config._file_name(item_id) is None:
+    if safe_files.plain_name(item_id) is None:
         raise Error("not in the bin")
     path = _folder() / f"{item_id}.json"
     try:
-        st, raw = config._read_regular(path, follow=False)
+        st, raw = safe_files.read_regular(path, follow=False)
     except FileNotFoundError as e:
         raise _Missing("not in the bin") from e
     except (OSError, UnicodeEncodeError) as e:
         raise Error(str(e)) from e
     seen = _identity(st)
-    if config.file_seen(path) != seen:
+    if safe_files.file_seen(path) != seen:
         raise Error("it changed while it was read")
     data = _parse_legacy(item_id, raw)
     if not identify:
@@ -620,15 +621,15 @@ def _read(item_id, *, identify=False):
     if data["kind"] == "preset":
         fd = _open_preset_entry(path)
         try:
-            reference = config._bound_target(path, fd)
-            if reference.seen != config._target_identity(st):
+            reference = safe_files.bound_target(path, fd)
+            if reference.seen != safe_files.target_identity(st):
                 raise Error("it changed while it was read")
         finally:
             os.close(fd)
     elif data["kind"] == "game":
         try:
             target, current = config.read_bound_file(path)
-            if target.seen != config._target_identity(st) or current != raw:
+            if target.seen != safe_files.target_identity(st) or current != raw:
                 raise Error("it changed while it was read")
             reference, _cover_bytes = _game_reference(item_id, data, target, raw)
         except (Error, OSError, MemoryError) as e:
@@ -661,7 +662,7 @@ class PresetRestore(NamedTuple):
 
 
 def _check_preset_entry(reference, fd):
-    if config._bound_target(reference.path, fd) != reference:
+    if safe_files.bound_target(reference.path, fd) != reference:
         raise Error("the trash entry changed since it was selected")
 
 
@@ -678,7 +679,7 @@ def _remove_observed_preset(reference, fd):
 
 
 def _legacy_selection(item_id):
-    if config._file_name(item_id) is None:
+    if safe_files.plain_name(item_id) is None:
         raise Error("not in the bin")
     other = _folder() / (item_id + config.PRESET_TRASH_SUFFIX)
     try:
@@ -720,7 +721,7 @@ def _restore_preset(reference, fd):
     cleanup = None
     path = reference.path
     try:
-        current, raw = config._read_bound_regular(path, fd)
+        current, raw = safe_files.read_bound_regular(path, fd)
         if current != reference:
             raise Error("the trash entry changed since it was selected")
         record = (_parse_preset_bytes(raw) if path.suffix == config.PRESET_TRASH_SUFFIX
@@ -772,7 +773,7 @@ def restore_preset(reference):
     try:
         return _restore_preset(reference, fd)
     finally:
-        config._close_after_error(fd, path.parent)
+        safe_files.close_after_error(fd, path.parent)
 
 
 def _game_data(data, games):
@@ -797,7 +798,7 @@ def _restorable_game(game):
               "preset": game["preset"], "auto": game["auto"]}
     cover = game.get("cover")
     if cover is not None:
-        if config._file_name(cover) is None or not _displayable(cover):
+        if safe_files.plain_name(cover) is None or not _displayable(cover):
             raise Error("the name of the stored picture is invalid")
         stored["cover"] = cover
     sgdb = game.get("steamgriddb")
@@ -847,7 +848,7 @@ def read_game(selection, games):
     """Read a game, optionally requiring exactly the previously observed pair."""
     expected = selection if isinstance(selection, GameReference) else None
     item_id = expected.item_id if expected is not None else selection
-    if config._file_name(item_id) is None:
+    if safe_files.plain_name(item_id) is None:
         raise Error("no usable game selection in the trash")
     path = _folder() / f"{item_id}.json"
     try:
@@ -961,7 +962,7 @@ def remove(item_id, *, selected=None):
             try:
                 _remove_observed_preset(reference, fd)
             finally:
-                config._close_after_error(fd, reference.path.parent)
+                safe_files.close_after_error(fd, reference.path.parent)
             return Removal.REMOVED
     except _CleanupUnconfirmed as e:
         log.warning("Trash entry %s: %s", item_id, e)

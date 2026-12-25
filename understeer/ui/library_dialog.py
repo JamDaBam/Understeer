@@ -16,6 +16,7 @@ from ..i18n import N_, _
 from ..settings import SETTINGS_BY_ID, format_value
 from .dates import date_text
 from .names import cap_row, label_factory, short
+from .share_dialog import DRIVE_NAMES
 from .tasks import in_thread
 
 log = logging.getLogger("understeer.window")
@@ -92,11 +93,11 @@ def compatibility_details(entry, wheelbase):
     if result.level == compatibility.DIFFERENT:
         lines = [_("Made on a {preset}; your wheelbase is a {model}.").format(
             preset=result.preset_model, model=wheelbase.model)]
-        drives = {"belt": _("Belt"), "direct_drive": _("Direct drive")}
         if result.same_drive is not None:
             lines.append(_("Drive of the preset's wheelbase: {preset}. Yours: "
-                           "{yours}.").format(preset=drives[entry.meta.drive],
-                                              yours=drives[wheelbase.drive]))
+                           "{yours}.").format(
+                               preset=_(DRIVE_NAMES[entry.meta.drive]),
+                               yours=_(DRIVE_NAMES[wheelbase.drive])))
         lines.append(_("Another model can need other values."))
         return title, " ".join(lines)
     return title, _(REASON_TEXT[result.reason]).format(
@@ -462,11 +463,10 @@ class LibraryMixin:
             text.set_use_markup(False)
             group.add(text)
             page.add(group)
-        drives = {"belt": _("Belt"), "direct_drive": _("Direct drive")}
         about = [(title, value) for title, value in (
             (_("Author"), meta.author), (_("Game"), meta.game),
             (_("Wheelbase"), meta.wheelbase),
-            (_("Drive"), drives.get(meta.drive)),
+            (_("Drive"), _(DRIVE_NAMES[meta.drive]) if meta.drive else None),
             (_("Torque"), _("{n} Nm").format(n=meta.torque_nm)
              if meta.torque_nm else None),
             (_("Tags"), ", ".join(meta.tags) if meta.tags else None)) if value]

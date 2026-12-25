@@ -8,7 +8,7 @@ from types import MappingProxyType
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from .. import config, preset_search, sharing, trash
+from .. import config, preset_search, safe_files, sharing, trash
 from ..apply_result import (APPLIED, CHECKING, EMPTY, FAILED, MISMATCH, NO_DEVICE,
                             NONE_APPLICABLE, NOT_KNOWN, NOT_TAKEN, PARTLY, PENDING,
                             UNCONFIRMED, UNREAD, UNVERIFIED, WRITE_FAILED,
@@ -1099,6 +1099,15 @@ class PresetsMixin:
         return {k: v for k, v in sharing.clean_values(stored).items()
                 if k in self.rows}
 
+    def _load_preset(self, read, path):
+        """What read(path) gives, a preset read to be shown or changed; None
+        after an error, which is shown."""
+        try:
+            return read(path)
+        except (OSError, ValueError) as e:
+            self._error(_("Could not load preset"), str(e))
+            return None
+
     def _read_preset(self, path):
         """Return (name, values) of a preset file: the settings shown here,
         with valid values. Raises OSError or ValueError."""
@@ -1552,28 +1561,23 @@ class PresetsMixin:
             why = REFUSED_AUTO_READ_ONLY
         else:
             return
-        path = pathlib.Path(path)
-        name = self._preset_name(path)
-        log.warning("Preset %s not applied%s: %s", name,
-                    f" for {game}" if game else "", why)
-        text = " ".join((_("Preset “{name}” was not applied.").format(
-            name=short(name)), refusal_text(why)))
-        self._notify(text)
-        if game:
-            self._notify_game_preset(game, name, "refused", text)
-        elif self._in_background:           # chosen in the tray menu
-            self._notify_tray_preset(name, "refused", text)
+        self._tell_not_applied(self._preset_name(pathlib.Path(path)), why, game)
 
     def _preset_refused(self, name, why, game=None):
         """A preset whose values may not be written (why, see
         refusal_text()): nothing of it was shown, queued or written, the
         active preset stays as it was; told, also on the desktop while in
         the background. Never tried again later."""
+        self._set_status(_("Not written"))
+        self._tell_not_applied(name, why, game)
+
+    def _tell_not_applied(self, name, why, game):
+        """Tell that a preset was not applied (why, see refusal_text()),
+        also on the desktop while in the background."""
         log.warning("Preset %s not applied%s: %s", name,
                     f" for {game}" if game else "", why)
         text = " ".join((_("Preset “{name}” was not applied.").format(
             name=short(name)), refusal_text(why)))
-        self._set_status(_("Not written"))
         self._notify(text)
         if game:
             self._notify_game_preset(game, name, "refused", text)
@@ -2188,11 +2192,10 @@ class PresetsMixin:
         """The values of a preset, by tab, without applying it; those that
         differ from the current settings are marked."""
         path = pathlib.Path(path)
-        try:
-            name, values = self._read_preset(path)
-        except (OSError, ValueError) as e:
-            self._error(_("Could not load preset"), str(e))
+        loaded = self._load_preset(self._read_preset, path)
+        if loaded is None:
             return
+        name, values = loaded
         current = self._collect_values()
         differ = {a for a, v in values.items() if a in current and current[a] != v}
         dialog = self.fit_dialog(Adw.Dialog(title=short(name)))
@@ -2360,14 +2363,7 @@ class PresetsMixin:
         and once emptied it turns red with message below it, as the
         SteamGridDB key does. done() is called on the action."""
         dialog = Adw.Dialog(title=title, content_width=440)
-        header = Adw.HeaderBar(show_start_title_buttons=False,
-                               show_end_title_buttons=False)
-        cancel = Gtk.Button(label=_("Cancel"))
-        cancel.connect("clicked", lambda b: dialog.close())
-        ok = Gtk.Button(label=action)
-        ok.add_css_class("suggested-action")
-        header.pack_start(cancel)
-        header.pack_end(ok)
+        header, ok = layout.dialog_header(dialog, action)
         dialog.ok_button = ok                   # for the tests
         dialog.set_default_widget(ok)
 
@@ -2744,11 +2740,10 @@ class PresetsMixin:
         of the answer saves nothing, however equal the values; a file that
         can't be read as a preset is left as it is, and told so."""
         path = pathlib.Path(path)
-        try:
-            raw, data = config.read_preset_file(path)
-        except (OSError, ValueError) as e:
-            self._error(_("Could not load preset"), str(e))
+        loaded = self._load_preset(config.read_preset_file, path)
+        if loaded is None:
             return
+        raw, data = loaded
         name = data.get("name")
         name = new_name or (name if isinstance(name, str) else path.stem)
         stored = data.get("values", {})
@@ -2915,7 +2910,7 @@ class PresetsMixin:
             return
         def undo():
             try:
-                config.write_file(path, expected)
+                safe_files.write_file(path, expected)
             except OSError as e:
                 self._error(_("Could not save preset"), str(e))
                 return
@@ -2930,11 +2925,8 @@ class PresetsMixin:
         """(name, values, folder) of a preset to share, or None after an
         error."""
         path = pathlib.Path(path)
-        try:
-            return (*self._read_preset(path), config.preset_folder(path))
-        except (OSError, ValueError) as e:
-            self._error(_("Could not load preset"), str(e))
-            return None
+        loaded = self._load_preset(self._read_preset, path)
+        return None if loaded is None else (*loaded, config.preset_folder(path))
 
     def _copy_preset(self, path, as_json):
         shared = self._shared(path)
@@ -2971,7 +2963,7 @@ class PresetsMixin:
             if dest is None:
                 return                          # cancelled
             try:
-                config.write_file(pathlib.Path(dest),
+                safe_files.write_file(pathlib.Path(dest),
                                   sharing.preset_json(name, values, folder))
             except OSError as e:
                 self._error(_("Could not save preset"), str(e))
@@ -3017,14 +3009,7 @@ class PresetsMixin:
         # Big: a pasted thread and the presets found in it should be easy
         # to read. Libadwaita makes it smaller in a small window.
         dialog = self.fit_dialog(Adw.Dialog(title=_("Paste Presets")))
-        cancel = Gtk.Button(label=_("Cancel"))
-        cancel.connect("clicked", lambda b: dialog.close())
-        add = Gtk.Button(label=_("Add Preset"))
-        add.add_css_class("suggested-action")
-        header = Adw.HeaderBar(show_start_title_buttons=False,
-                               show_end_title_buttons=False)
-        header.pack_start(cancel)
-        header.pack_end(add)
+        header, add = layout.dialog_header(dialog, _("Add Preset"))
 
         intro = Gtk.Label(
             label=_("Paste shared presets here, as text or JSON, also a whole "

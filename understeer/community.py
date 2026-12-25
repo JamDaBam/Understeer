@@ -14,7 +14,7 @@ import logging
 import time
 from collections import namedtuple
 
-from . import config, fetch, library
+from . import config, fetch, library, safe_files
 
 CATALOG_URL = "https://jamdabam.github.io/Understeer-Presets/catalog.json"
 # Next to the game covers: it can be downloaded again, so it is a cache.
@@ -84,7 +84,7 @@ def refresh(path=None):
     raw = download()
     catalog = parse(raw)
     try:
-        config.write_file(path, raw)
+        safe_files.write_file(path, raw)
     except OSError as e:
         log.warning("Could not keep the community catalog: %s", e)
     log.info("Community catalog: %d presets, %d skipped",

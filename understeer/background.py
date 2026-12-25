@@ -10,7 +10,7 @@ import pathlib
 import re
 import sys
 
-from . import APP_ID, DATA_DIR, config
+from . import APP_ID, DATA_DIR, safe_files
 
 BACKGROUND_OPTION = "--background"
 
@@ -67,7 +67,7 @@ def set_autostart(enabled):
     path = autostart_file()
     if enabled:
         path.parent.mkdir(parents=True, exist_ok=True)
-        config.write_file(path, autostart_entry(launch_command()))
+        safe_files.write_file(path, autostart_entry(launch_command()))
     else:
         path.unlink(missing_ok=True)
 

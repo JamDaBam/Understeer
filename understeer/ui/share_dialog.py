@@ -171,11 +171,10 @@ class ShareMixin:
         """The dialog for the saved preset at path; returns it, or None
         when the preset can't be read."""
         path = pathlib.Path(path)
-        try:
-            name, values = config.read_preset(path)     # as saved, not cleaned
-        except (OSError, ValueError) as e:
-            self._error(_("Could not load preset"), str(e))
+        loaded = self._load_preset(config.read_preset, path)    # as saved, not cleaned
+        if loaded is None:
             return None
+        name, values = loaded
         values = dict(values)                           # never the file's own
         dialog = self.fit_dialog(Adw.Dialog(title=_("Share with Community")))
         nav = Adw.NavigationView()

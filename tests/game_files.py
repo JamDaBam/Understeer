@@ -4,7 +4,7 @@ import errno
 import hashlib
 import pathlib
 
-from understeer import config, trash
+from understeer import config, safe_files, trash
 
 
 def set_game_cover(game, source):
@@ -14,7 +14,7 @@ def set_game_cover(game, source):
     path = config.CUSTOM_COVER_DIR / name
     old = config.game_cover_path(game)
     # The old picture goes only once the new one is there
-    config.write_file(path, pathlib.Path(source).read_bytes())
+    safe_files.write_file(path, pathlib.Path(source).read_bytes())
     game["cover"] = name
     if old is not None and old != path:
         try:

@@ -5,7 +5,7 @@ import errno
 
 import pytest
 
-from understeer import answers
+from understeer import answers, safe_files
 from understeer.answers import Answers
 
 NAMES = ("FF", "SHO", "NDP")
@@ -250,7 +250,7 @@ def test_kept_once_and_only_if_it_changed(folder, base, path, monkeypatch):
     assert not path.exists()                    # never heard: nothing to keep
     write(found, folder, FF=60)
     found.save()
-    monkeypatch.setattr(answers.config, "write_file", lambda *a: pytest.fail("again"))
+    monkeypatch.setattr(safe_files, "write_file", lambda *a: pytest.fail("again"))
     found.save()
 
 
