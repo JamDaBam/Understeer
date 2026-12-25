@@ -207,7 +207,7 @@ named after the form's field ids (`understeer/github_form.py`). The
 field *Catalog Entry (JSON)* (id `preset-json`) gets the complete
 catalog entry (`{"id": …, "meta": …, "preset": …}`) as
 `submission.entry_json` writes it, with every `` ` `` written as
-```, so a maintainer can copy it into `catalog.json` after
+`\u0060`, so a maintainer can copy it into `catalog.json` after
 reviewing it. Its `meta.drive` is the drive of the chosen wheelbase;
 `torque_nm` is never filled in. The metadata and the proposed id also go
 into their own readable fields, and no acknowledgement box is ticked.

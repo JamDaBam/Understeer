@@ -30,15 +30,27 @@ Run the app from a checkout with `python3 -m understeer` (needs PyGObject with G
 | `settings.py` | The settings shown in the app (sysfs attribute, range, tab, description) |
 | `device.py` | Finding the wheelbase, reading and writing sysfs, the mode of the tuning menu, permission hints and joining the `games` group |
 | `answers.py` | Whether the wheelbase took a value: the events its reports cause in the kernel |
+| `apply_result.py` | What became of applying a preset: written, read back, not taken or failed |
 | `display.py` | Which text the steering wheel display can show, and writing or clearing it |
+| `leds.py` | The LEDs of the steering wheel, for the diagnostics |
 | `capabilities.py` | Which hardware functions the wheelbase, wheel and pedals offer (`python3 -m understeer.capabilities` shows them) |
+| `device_info.py` | What can be told about the connected wheelbase and driver, for *Device Details* and GitHub issues |
 | `inputs.py` | Live steering angle and pedal travel from `/dev/input/event*` |
+| `axis_health.py` | The health check of the steering and the pedals |
 | `config.py` | Presets and app settings in `~/.config/Understeer/` |
+| `preset_search.py` | Searching the saved presets |
 | `sharing.py` | Sharing presets as a file or text, and finding presets in pasted text |
+| `library.py` | The catalog format of the Community Library and how it is checked ([data contract](preset-library.md)) |
+| `community.py` | Downloading the catalog and keeping the last good one |
+| `library_search.py` | Searching and filtering the catalog |
+| `compatibility.py` | Whether a community preset was made on the same wheelbase model |
+| `submission.py` | Preparing a preset as a submission to the Community Library |
+| `github_form.py` | The address of the submission form on GitHub, filled in |
 | `trash.py` | The trash for deleted presets and games |
 | `names.py` | Long names cut short for menus and messages |
 | `games.py` | Installed Steam games, their covers and which games are running |
 | `steamgriddb.py` | Searching covers on SteamGridDB |
+| `fetch.py` | Getting one small file from a fixed address: the catalog and the list of releases |
 | `log.py` | Session log file |
 | `themes.py` | Themes, accent colours and corner radius as a stylesheet |
 | `report.py` | Problem reports: a filled-in GitHub issue |

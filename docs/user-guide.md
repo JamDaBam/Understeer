@@ -58,6 +58,10 @@ Force feedback scaling, force effect intensity and the interpolation filter are 
 
 The top of the page shows the current steering angle and how far each pedal is pressed, including the maximum reached. This helps you find the brake force you need for 100 %.
 
+Under *Pedal Axes* on the *Pedals & Paddles* tab, you tell Understeer which axis is which: press a pedal, see which bar moves and choose what it is from the list below it.
+
+Some hardware also reports axes nothing is connected to. Click the eye button of such an axis to hide it. It then disappears from this tab, the top of the page and the *Axes* tab of the diagnostics, and the health check leaves it out. To get it back, turn on *Show hidden axes* and click its eye button again. It keeps what you had chosen for it.
+
 ## Tuning slots and the tuning menu
 
 The wheelbase keeps its settings in 5 tuning slots. Choose one in the header bar, or on the wheelbase itself: Understeer follows right away.

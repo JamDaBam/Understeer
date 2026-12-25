@@ -1,6 +1,6 @@
 """Translations from locale/<lang>.po, without depending on GTK.
 
-All user-visible text goes through _() (see README for adding a language).
+All user-visible text goes through _() (docs/development.md: adding a language).
 """
 import os
 import re

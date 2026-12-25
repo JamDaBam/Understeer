@@ -18,7 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      # The system Python with pytest from the distribution, as in the README.
+      # The system Python with pytest from the distribution, as in
+      # docs/development.md.
       # GTK 4, Libadwaita and Xvfb (an invisible screen) let the UI test
       # run the whole app; D-Bus lets the tray icon be tested; pyflakes finds
       # wrong names before anything runs.

@@ -43,7 +43,7 @@ OLD_UDEV_RULES = (
     'SUBSYSTEM=="hid", DRIVER=="fanatec", RUN+="/bin/sh -c \'chmod 666 /sys%p/rumble 2>/dev/null\'"\n'
     "\n"
     'LABEL="fanatec_tuner_end"\n',
-    # README and the app until this version
+    # README and the app until 2.4.0-beta.4
     'ACTION!="add|change", GOTO="fanatec_tuner_end"\n'
     "\n"
     'SUBSYSTEM=="ftec_tuning", RUN+="/bin/sh -c \'find /sys%p -type f -exec chmod 666 {} +\'"\n'
