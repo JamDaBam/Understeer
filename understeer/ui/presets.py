@@ -475,6 +475,12 @@ class PresetsMixin:
         else:
             self.preset_selection.stop()
 
+    def _what_presets_show(self, presets):
+        """What the page shows of presets (config.read_presets()), besides
+        which one is active: with the same, its tiles can stay."""
+        return (self.preset_search_entry.get_text(), self.preset_selection.active,
+                list(presets), config.list_presets_by_folder(empty=True, presets=presets))
+
     def _rebuild_presets_list(self, presets=None):
         """The tiles of the presets. presets: config.read_presets(), if just
         read; else the files are read here."""
@@ -482,12 +488,12 @@ class PresetsMixin:
             presets = config.read_presets()
         self.preset_scroll.stop()       # the tile dragged is built again too
         self._drop_targets = []
-        self._active_preset_note = None
+        self._preset_tiles = {}         # path: (tile, the line below its name)
         while (child := self.presets_box.get_first_child()) is not None:
             self.presets_box.remove(child)
         self.preset_columns.clear()     # all of its grids are made again here
-        groups = config.list_presets_by_folder(empty=True, presets=presets)
-        text = self.preset_search_entry.get_text()
+        self._presets_shown = self._what_presets_show(presets)
+        text, _choosing, _presets, groups = self._presets_shown
         searching = bool(text.strip())
         self.preset_search_entry.set_visible(bool(groups) or searching)
         self._preset_notes = {p.path: p.note for p in presets if p.note is not None}
@@ -662,11 +668,8 @@ class PresetsMixin:
     def _preset_tile(self, name, path):
         """A tile of a saved preset: its name with a pencil and a menu for
         the rarer things, then Apply and Save Here."""
-        active = self.active_preset is not None and path == self.active_preset
         tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                        css_classes=["card", "tile", "preset-tile"])
-        if active:
-            tile.add_css_class("active")
         # Two lines at most, asking for the room of a usual name: a long
         # name made every tile as wide
         # It takes the room of the row, as at a game: with a filler after
@@ -689,14 +692,10 @@ class PresetsMixin:
             head.append(self._preset_menu(path, noted=path in self._preset_notes))
         else:
             head.set_margin_end(36)
-        note = self.tray_preset_mark()[1] if active else ""
-        sub = name_label(Gtk.Label(
-            label=(f"{_('Active preset')} · {note}" if note else _("Active preset"))
-            if active else path.name,
-            xalign=0, vexpand=True, valign=Gtk.Align.START))
+        sub = name_label(Gtk.Label(xalign=0, vexpand=True, valign=Gtk.Align.START))
         sub.add_css_class("dim-label")
-        if active:
-            self._active_preset_note = sub
+        self._preset_tiles[path] = (tile, sub)
+        self._mark_active_preset(path)
         apply_btn = Gtk.Button(label=_("Apply"))
         apply_btn.add_css_class("suggested-action")
         apply_btn.set_action_name("win.apply-preset")
@@ -721,6 +720,21 @@ class PresetsMixin:
         tile.set_tooltip_text(_("Drag onto a folder to put it there"))
         self._drag_source(tile, path)
         return tile
+
+    def _mark_active_preset(self, path):
+        """Show on the tile of path, if there is one, whether it is the
+        active preset, and what is known of that."""
+        tile, sub = self._preset_tiles.get(path, (None, None))
+        if tile is None:
+            return
+        if path != self.active_preset:
+            tile.remove_css_class("active")
+            sub.set_label(path.name)
+            return
+        tile.add_css_class("active")
+        _checked, note = self.tray_preset_mark()
+        label = _("Active preset")
+        sub.set_label(f"{label} · {note}" if note else label)
 
     def _preset_menu(self, path, noted):
         """The ⋮ button of a preset tile, like the one of a game; noted:
@@ -838,9 +852,15 @@ class PresetsMixin:
 
     def _presets_changed(self):
         """Show the presets anew: their files, or which one is active or
-        what is known of it, changed. The files are read once for all."""
+        what is known of it, changed. The files are read once for all. The
+        tiles are built anew only if they show something else; else they
+        stay, with the focus, and tell which preset is active."""
         presets = config.read_presets()
-        self._rebuild_presets_list(presets)
+        if self._what_presets_show(presets) != self._presets_shown:
+            self._rebuild_presets_list(presets)
+        else:
+            for path in self._preset_tiles:
+                self._mark_active_preset(path)
         self.games_page.presets_changed(presets)
         self._rebuild_preset_menu(presets)
         self._update_preset_indicator()
@@ -850,10 +870,7 @@ class PresetsMixin:
         """Refresh status where the active preset is already displayed."""
         self._update_preset_indicator()
         self._check_apply_offer()
-        if self._active_preset_note is not None:
-            _checked, note = self.tray_preset_mark()
-            label = _("Active preset")
-            self._active_preset_note.set_label(f"{label} · {note}" if note else label)
+        self._mark_active_preset(self.active_preset)
         app = self.get_application()
         if app is not None and hasattr(app, "tray"):
             app.tray.update_menu()
