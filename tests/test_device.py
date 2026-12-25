@@ -773,20 +773,6 @@ def test_read_slot_missing(tmp_path):
     assert device.read_slot(str(tmp_path / "SLOT")) is None
 
 
-@pytest.mark.parametrize("text, expected", [
-    ("1\n", True), ("0\n", False), ("1", True),
-    ("2\n", None), ("advanced\n", None), ("", None)])
-def test_read_advanced_mode(tmp_path, text, expected):
-    """The driver writes 1 or 0; anything else is not a mode."""
-    path = tmp_path / "advanced_mode"
-    path.write_text(text)
-    assert device.read_advanced_mode(str(path)) is expected
-
-
-def test_read_advanced_mode_missing(tmp_path):
-    assert device.read_advanced_mode(str(tmp_path / "advanced_mode")) is None
-
-
 @pytest.fixture
 def mode_file(sysfs):
     """advanced_mode of a wheelbase in Advanced mode, next to its settings."""

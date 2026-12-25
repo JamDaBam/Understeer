@@ -131,7 +131,7 @@ def test_display_available(hid):
     (hid / "display").chmod(0o220)
     caps = capabilities.detect()
     assert caps.can_write(capabilities.DISPLAY)
-    assert not caps.can_read(capabilities.DISPLAY)
+    assert not caps.get(capabilities.DISPLAY).readable
 
 
 def test_display_unavailable(hid):

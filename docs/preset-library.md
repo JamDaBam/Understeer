@@ -176,10 +176,9 @@ submission.entry_json(result.entry)   # the entry as text, deterministic
   tidied. Settings Understeer doesn't know and values it would keep
   differently (e.g. 905° → 900°) are refused, never left out or fitted.
 - **Privacy:** web addresses (the submission rule above), e-mail
-  addresses and file paths are refused in every text. Words the caller
-  passes as private (e.g. the login name) and serial-like codes give a
-  warning, for the user to look at again. Only the given fields and the
-  settings end up in the entry: no folder, no path, no device data.
+  addresses and file paths are refused in every text. Serial-like codes
+  give a warning, for the user to look at again. Only the given fields and
+  the settings end up in the entry: no folder, no path, no device data.
 - **Id:** proposed as `<game>-<preset name>` in `a-z`, `0-9` and `-`;
   when taken, `-<author>`, then `-2`, `-3`, … is added. Without latin
   letters it is `preset-` and the fingerprint. The maintainer may still
@@ -207,7 +206,7 @@ named after the form's field ids (`understeer/github_form.py`). The
 field *Catalog Entry (JSON)* (id `preset-json`) gets the complete
 catalog entry (`{"id": …, "meta": …, "preset": …}`) as
 `submission.entry_json` writes it, with every `` ` `` written as
-```, so a maintainer can copy it into `catalog.json` after
+`\u0060`, so a maintainer can copy it into `catalog.json` after
 reviewing it. Its `meta.drive` is the drive of the chosen wheelbase;
 `torque_nm` is never filled in. The metadata and the proposed id also go
 into their own readable fields, and no acknowledgement box is ticked.

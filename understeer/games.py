@@ -14,7 +14,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import USER_AGENT, config, fetch
+from . import USER_AGENT, fetch, safe_files
 from .fetch import release
 
 HOME = pathlib.Path.home()
@@ -248,7 +248,7 @@ def download_cover(appid, cache_dir, timeout=10):
                 log.debug("Cover %s for app %s: %s", file, appid, e)
                 continue
             try:
-                config.write_file(dest, data)
+                safe_files.write_file(dest, data)
             except OSError as e:
                 log.warning("Could not save cover of app %s: %s", appid, e)
                 return None

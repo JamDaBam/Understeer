@@ -11,7 +11,8 @@ import zlib
 
 import pytest
 
-from understeer import backup, config
+from game_files import set_game_cover
+from understeer import backup, config, safe_files
 from understeer import log as session_log
 
 
@@ -55,7 +56,7 @@ def test_round_trip(home, monkeypatch, tmp_path):
             "preset": "Drift.json", "auto": True}
     pic = tmp_path / "pic.png"
     pic.write_bytes(b"png")
-    config.set_game_cover(game, pic)
+    set_game_cover(game, pic)
     config.save_games([game])
     config.set_setting("language", "de")
     config.save_slot_name("0EB7:0020", 1, "A")
@@ -412,7 +413,7 @@ def watch(monkeypatch):
     """Every write through config noted (and still made, nothing read);
     refusals told afresh to watch.told."""
     seen = Watch()
-    real_write, real_new = config.write_file, config.write_new_file
+    real_write, real_new = safe_files.write_file, safe_files.write_new_file
     real_import = config.write_import_file
 
     def write_file(path, data):
@@ -426,8 +427,8 @@ def watch(monkeypatch):
     def write_import_file(target, data, folder=None):
         seen.writes.append(pathlib.Path(target.path))
         return real_import(target, data, folder)
-    monkeypatch.setattr(config, "write_file", write_file)
-    monkeypatch.setattr(config, "write_new_file", write_new_file)
+    monkeypatch.setattr(safe_files, "write_file", write_file)
+    monkeypatch.setattr(safe_files, "write_new_file", write_new_file)
     monkeypatch.setattr(config, "write_import_file", write_import_file)
     monkeypatch.setattr(config, "_logged", {})
     monkeypatch.setattr(config, "_told", {})

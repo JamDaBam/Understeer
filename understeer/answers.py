@@ -22,7 +22,7 @@ import select
 import socket
 import time
 
-from . import config
+from . import safe_files
 from .device import VALUE_READY, read_value_strict, tuning_identity
 from .log import LOG_DIR
 
@@ -182,7 +182,7 @@ class Answers:
             return
         self._memory = data
         try:
-            config.write_file(self.path, json.dumps(data, indent=1).encode())
+            safe_files.write_file(self.path, json.dumps(data, indent=1).encode())
         except OSError as e:
             log.warning("Not kept: %s (%s)", self.path, e)
 

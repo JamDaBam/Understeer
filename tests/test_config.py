@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from understeer import config
+from game_files import set_game_cover
+from understeer import config, safe_files
 
 
 @pytest.fixture
@@ -20,7 +21,6 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "OLD_CONFIG_DIR", tmp_path / ".config" / "SimPower")
     monkeypatch.setattr(config, "AXES_FILE", cfg / "settings" / "axes.json")
     monkeypatch.setattr(config, "SLOT_NAMES_FILE", cfg / "settings" / "slot_names.json")
-    monkeypatch.setattr(config, "SLOT_COUNTS_FILE", cfg / "settings" / "slot_counts.json")
     monkeypatch.setattr(config, "APP_SETTINGS_FILE", cfg / "settings" / "app.json")
     return tmp_path
 
@@ -69,27 +69,27 @@ def test_files_without_a_preset(home, content):
 
 def test_role_before_hidden_is_kept(home):
     config.save_axis_roles({"Pedals:1": "hidden"}, {"Pedals:1": "handbrake"})
-    assert config.load_axis_roles() == {"Pedals:1": "hidden"}
-    assert config.load_roles_before_hidden() == {"Pedals:1": "handbrake"}
+    assert config.read_axis_roles()[0] == {"Pedals:1": "hidden"}
+    assert config.read_axis_roles()[1] == {"Pedals:1": "handbrake"}
     config.save_axis_roles({"Pedals:1": "handbrake"}, {})
-    assert config.load_roles_before_hidden() == {}
+    assert config.read_axis_roles()[1] == {}
     assert "before_hidden" not in config.AXES_FILE.read_text()
 
 
 def test_broken_roles_before_hidden_are_ignored(home):
     config.AXES_FILE.parent.mkdir(parents=True, exist_ok=True)
     config.AXES_FILE.write_text('{"Pedals:1": "hidden", "before_hidden": ["x"]}')
-    assert config.load_roles_before_hidden() == {}
+    assert config.read_axis_roles()[1] == {}
     config.AXES_FILE.write_text(
         '{"before_hidden": {"Pedals:1": 3, "Pedals:2": "brake", "Pedals:3": ""}}')
-    assert config.load_roles_before_hidden() == {"Pedals:2": "brake"}
-    assert config.load_axis_roles() == {}
+    assert config.read_axis_roles()[1] == {"Pedals:2": "brake"}
+    assert config.read_axis_roles()[0] == {}
 
 
 def test_axis_roles_are_no_preset(home):
-    assert config.load_axis_roles() == {}
+    assert config.read_axis_roles()[0] == {}
     config.save_axis_roles({"Pedals:1": "brake"})
-    assert config.load_axis_roles() == {"Pedals:1": "brake"}
+    assert config.read_axis_roles()[0] == {"Pedals:1": "brake"}
     assert config.list_presets() == []
 
 
@@ -135,7 +135,7 @@ def test_settings_changed_by_hand(home):
     config.SLOT_NAMES_FILE.write_text('{"0EB7:0020": {"\u00b2": "x", "1": "A", "2": 5}}')
     assert config.load_slot_names("0EB7:0020") == {1: "A"}
     config.AXES_FILE.write_text('{"Pedals:1": ["x"], "Pedals:2": "brake"}')
-    assert config.load_axis_roles() == {"Pedals:2": "brake"}
+    assert config.read_axis_roles()[0] == {"Pedals:2": "brake"}
 
 
 def test_app_settings(home):
@@ -197,9 +197,9 @@ def test_games_only_name_files_in_their_folders(home, monkeypatch):
 
 def test_write_file_replaces_completely(home):
     path = config.CONFIG_DIR / "settings" / "app.json"
-    config.write_file(path, '{"a": "Ü"}')
+    safe_files.write_file(path, '{"a": "Ü"}')
     assert path.read_bytes() == '{"a": "Ü"}'.encode("utf-8")
-    config.write_file(path, b'{"a": 2}')
+    safe_files.write_file(path, b'{"a": 2}')
     assert path.read_text() == '{"a": 2}'
     assert [p.name for p in path.parent.iterdir()] == ["app.json"]
 
@@ -222,7 +222,7 @@ def test_write_file_leaves_unrelated_parts_alone(tmp_path):
     directory = folder / "directory.part"
     directory.mkdir()
     for name in ("file", "link", "directory"):
-        config.write_file(alias / name, b"new")
+        safe_files.write_file(alias / name, b"new")
         target = folder / name
         assert target.read_bytes() == b"new"
         assert stat.S_IMODE(target.stat().st_mode) & ~0o600 == 0
@@ -260,11 +260,11 @@ def test_write_file_lifecycle(tmp_path, monkeypatch, caplog, failure):
         else:
             assert pathlib.Path(name) == path.parent and flags & os.O_PATH
         fd = real_open(name, flags, mode, dir_fd=dir_fd)
-        opened.append((fd, config._dir_identity(os.fstat(fd))))
+        opened.append((fd, safe_files.dir_identity(os.fstat(fd))))
         return fd
 
     def close_bound(fd):
-        entry = (fd, config._dir_identity(os.fstat(fd)))
+        entry = (fd, safe_files.dir_identity(os.fstat(fd)))
         assert entry in opened and entry not in closed
         real_close(fd)
         closed.append(entry)
@@ -288,7 +288,7 @@ def test_write_file_lifecycle(tmp_path, monkeypatch, caplog, failure):
             step("close")
 
     def sync(fd):
-        assert (fd, config._dir_identity(os.fstat(fd))) == opened[-1]
+        assert (fd, safe_files.dir_identity(os.fstat(fd))) == opened[-1]
         step("fsync")
         real_fsync(fd)
 
@@ -308,10 +308,10 @@ def test_write_file_lifecycle(tmp_path, monkeypatch, caplog, failure):
         m.setattr(os, "fsync", sync)
         m.setattr(os, "replace", replace)
         if failure in (None, "close-after"):
-            config.write_file(path, b"new")
+            safe_files.write_file(path, b"new")
         else:
             with pytest.raises(OSError) as exc:
-                config.write_file(path, b"new")
+                safe_files.write_file(path, b"new")
             assert exc.value is error
     assert opened and closed == opened[::-1]
     assert len(opened) == (1 if failure == "create" else 2)
@@ -369,7 +369,7 @@ def test_write_file_checks_identity_before_publishing(tmp_path, monkeypatch, cha
         m.setattr(os, "unlink", unlink)
         m.setattr(os, "replace", unexpected_replace)
         with pytest.raises(OSError) as exc:
-            config.write_file(path, b"new")
+            safe_files.write_file(path, b"new")
     assert mismatch_reported
     assert exc.value.errno == errno.ESTALE
     assert path.read_bytes() == b"old" and other.read_bytes() == b"foreign"
@@ -395,7 +395,7 @@ def test_failed_write_keeps_old_file(home, monkeypatch):
 def test_failed_save_is_logged(home, monkeypatch, caplog):
     def denied(path, data):
         raise OSError(13, "Permission denied")
-    monkeypatch.setattr(config, "write_file", denied)
+    monkeypatch.setattr(safe_files, "write_file", denied)
     with caplog.at_level("WARNING", logger="understeer.config"):
         config.save_axis_roles({"x": "brake"})
     assert "Could not save" in caplog.text
@@ -629,7 +629,7 @@ def test_values_saved_over_are_kept_newest_first(home, monkeypatch):
     path = config.preset_path("GT3")
     config.update_preset(path, "GT3", {"FF": 1}, config.NEW_PRESET)
     assert "history" not in json.loads(path.read_text())
-    assert config.presets_with_versions() == set()
+    assert {p.path for p in config.read_presets() if p.versions} == set()
     monkeypatch.setattr(config.time, "time", lambda: 1000.7)
     _save(path, {"FF": 2, "SEN": 900})
     _save(path, {"FF": 3})
@@ -637,7 +637,7 @@ def test_values_saved_over_are_kept_newest_first(home, monkeypatch):
     assert [v.replaced for v in config.preset_versions(
         json.loads(path.read_text()))] == [1000, 1000]
     assert config.read_preset(path) == ("GT3", {"FF": 3, "SEN": 900})
-    assert config.presets_with_versions() == {path}
+    assert {p.path for p in config.read_presets() if p.versions} == {path}
 
 
 def test_only_other_values_make_a_version(home):
@@ -750,7 +750,7 @@ def test_restoring_stops_if_the_file_changed(home, monkeypatch):
     with monkeypatch.context() as m:
         def full(*_args):
             raise OSError("No space left")
-        m.setattr(config, "write_file", full)
+        m.setattr(safe_files, "write_file", full)
         with pytest.raises(OSError):
             config.restore_preset_version(path, raw, version)
     assert path.read_bytes() == raw
@@ -787,17 +787,36 @@ def test_a_version_never_nests_the_file_too_deeply(home):
         assert len(config.preset_versions(config.read_preset_file(path)[1])) == kept
 
 
+def test_the_presets_are_read_once_for_all_that_is_shown(home, monkeypatch):
+    path = config.preset_path("GT3")
+    config.update_preset(path, "GT3", {"FF": 1}, config.NEW_PRESET)
+    _save(path, {"FF": 2})
+    config.set_preset_note(path, "Brake at 65 %")
+    config.set_preset_folder(path, "BeamNG")
+    config.write_preset(config.preset_path("Rally"), "Rally", {"FF": 3})
+    read, real = [], config._listed
+    monkeypatch.setattr(config, "_listed", lambda p: read.append(p) or real(p))
+    presets = config.read_presets()
+    assert presets == [
+        ("GT3", path, "BeamNG", "Brake at 65 %", True),
+        ("Rally", config.preset_path("Rally"), None, None, False)]
+    assert config.list_presets_by_folder(presets=presets) == [
+        (None, [("Rally", config.preset_path("Rally"))]), ("BeamNG", [("GT3", path)])]
+    assert read == [path, config.preset_path("Rally")]
+    assert config.list_presets_by_folder(presets=[]) == []      # none, not unread
+
+
 # -- notes on presets ----------------------------------------------------------
 def test_a_note_is_added_changed_and_taken_away(home):
     path, _raw = _preset_file(data={**RALLY, "note": None})
     config.set_preset_note(path, "  Brake at 65 %\nfor GT3  \n")
     assert config.preset_note(path) == "Brake at 65 %\nfor GT3"
-    assert config.preset_notes() == {path: "Brake at 65 %\nfor GT3"}
+    assert [p.note for p in config.read_presets()] == ["Brake at 65 %\nfor GT3"]
     # All else in the file stays, also what isn't known here
     assert json.loads(path.read_text()) == {
         **RALLY, "note": "Brake at 65 %\nfor GT3"}
     config.set_preset_note(path, " \n ")
-    assert config.preset_note(path) is None and config.preset_notes() == {}
+    assert config.preset_note(path) is None and [p.note for p in config.read_presets()] == [None]
     assert "note" not in json.loads(path.read_text())
     assert _no_part_files()
 
@@ -902,7 +921,7 @@ def test_a_failed_save_keeps_the_preset(home, monkeypatch, failing):
     path, raw = _preset_file()
     new = config.preset_path("New")
     error = OSError(errno.ENOSPC, "No space left on device")
-    real_replace_file, real_replace = config._replace_file, os.replace
+    real_replace_file, real_replace = safe_files.replace_file, os.replace
     directory = path.parent.stat()
 
     def fail_write(_data):
@@ -922,7 +941,7 @@ def test_a_failed_save_keeps_the_preset(home, monkeypatch, failing):
 
     with monkeypatch.context() as m:
         if failing == "write":
-            m.setattr(config, "_replace_file", replace_file)
+            m.setattr(safe_files, "replace_file", replace_file)
         else:
             m.setattr(os, "replace", replace)
         with pytest.raises(OSError) as exc:
@@ -978,7 +997,7 @@ def test_saving_is_told_what_the_file_holds(home, expected):
 
 
 def _never_written(written):
-    """A stand-in for config.write_file that only records being called."""
+    """A stand-in for safe_files.write_file that only records being called."""
     def write_file(*args, **kwargs):
         written.append(args)
     return write_file
@@ -995,7 +1014,7 @@ def test_a_number_too_big_for_a_float_is_left_as_it_is(home, monkeypatch, number
     path.parent.mkdir(parents=True)
     path.write_bytes(content)
     written = []
-    monkeypatch.setattr(config, "write_file", _never_written(written))
+    monkeypatch.setattr(safe_files, "write_file", _never_written(written))
     with pytest.raises(ValueError):
         config.read_preset_file(path)
     with pytest.raises(ValueError):
@@ -1026,7 +1045,7 @@ def test_a_preset_that_cant_be_written_is_left_as_it_is(home, monkeypatch, error
     def dumps(*args, **kwargs):
         raise error("made to fail here")
     with monkeypatch.context() as m:
-        m.setattr(config, "write_file", _never_written(written))
+        m.setattr(safe_files, "write_file", _never_written(written))
         m.setattr(config.json, "dumps", dumps)
         with pytest.raises(ValueError):
             config.update_preset(path, "Rally", {"FF": 65}, raw, "Folder")
@@ -1118,9 +1137,9 @@ def _before_checks(monkeypatch, *actions):
 
 
 def _write_fails_for(monkeypatch, target, meanwhile=None):
-    """config.write_file fails for target, after meanwhile(); the rest is
+    """safe_files.write_file fails for target, after meanwhile(); the rest is
     written as before."""
-    real = config.write_file
+    real = safe_files.write_file
 
     def write_file(path, data):
         if pathlib.Path(path) == target:
@@ -1128,7 +1147,7 @@ def _write_fails_for(monkeypatch, target, meanwhile=None):
                 meanwhile()
             raise OSError(28, "No space left on device")
         return real(path, data)
-    monkeypatch.setattr(config, "write_file", write_file)
+    monkeypatch.setattr(safe_files, "write_file", write_file)
 
 
 def _unlink_fails_for(monkeypatch, wanted, error=None):
@@ -1197,8 +1216,8 @@ def test_rename_writes_no_games_file_without_games_using_it(games, monkeypatch, 
     there) isn't written, nor made."""
     old, raw, new, before = _setup(games, entries)
     written = []
-    real = config.write_file
-    monkeypatch.setattr(config, "write_file",
+    real = safe_files.write_file
+    monkeypatch.setattr(safe_files, "write_file",
                         lambda p, d: written.append(p) or real(p, d))
     assert config.rename_preset(old, "Stage") == new
     after = _files()
@@ -1788,6 +1807,106 @@ def test_rename_stops_if_the_temporary_file_stays(games, monkeypatch):
     assert after.pop(temp.name) == _stage_bytes() and after == before
 
 
+def _watch_rename_steps(m, fails=None):
+    """The steps of renaming that change or sync files, in order: ("sync",
+    what), ("link", new name), ("replace", name), ("unlink", name), what
+    being "temp" (the new file), "presets", "settings" or "games" (the
+    temporary file of games.json). fails: the sync that fails."""
+    steps = []
+    real_fsync, real_link = os.fsync, os.link
+    real_replace, real_unlink = os.replace, pathlib.Path.unlink
+
+    def fsync(fd):
+        path = pathlib.Path(os.readlink(f"/proc/self/fd/{fd}"))
+        what = ("temp" if path.name.startswith(".understeer-rename-") else
+                "games" if path.name.startswith(".understeer-write-") else
+                {config.CONFIG_DIR.resolve(): "presets",
+                 config.GAMES_FILE.parent.resolve(): "settings"}[path])
+        steps.append(("sync", what))
+        if what == fails:
+            raise OSError(5, "Input/output error")
+        return real_fsync(fd)
+
+    def link(src, dst, **kwargs):
+        steps.append(("link", pathlib.Path(dst).name))
+        return real_link(src, dst, **kwargs)
+
+    def replace(src, dst, **kwargs):
+        steps.append(("replace", pathlib.Path(dst).name))
+        return real_replace(src, dst, **kwargs)
+
+    def unlink(self, *args, **kwargs):
+        steps.append(("unlink", "temp" if self.name.startswith(".understeer-rename-")
+                      else self.name))
+        return real_unlink(self, *args, **kwargs)
+    m.setattr(config.os, "fsync", fsync)
+    m.setattr(config.os, "link", link)
+    m.setattr(config.os, "replace", replace)
+    m.setattr(config.pathlib.Path, "unlink", unlink)
+    return steps
+
+
+@pytest.mark.parametrize("entries", [GAMES, None])
+def test_rename_removes_the_old_file_only_once_all_else_is_durable(
+        games, monkeypatch, entries):
+    """The new file is synced before it gets its name, its folder after
+    that, games.json and its folder next; the old file is removed last, so
+    a power failure never leaves the preset without a whole file."""
+    old, raw, new, before = _setup(games, entries)
+    with monkeypatch.context() as m:
+        steps = _watch_rename_steps(m)
+        assert config.rename_preset(old, "Stage") == new
+    assert steps == [
+        ("sync", "temp"), ("link", "Stage.json"), ("unlink", "temp"),
+        ("sync", "presets"),
+        *([("sync", "games"), ("replace", "games.json"), ("sync", "settings")]
+          if entries else []),
+        ("unlink", "Rally.json")]
+    assert new.read_bytes() == _stage_bytes() and not old.exists() and not _temps()
+
+
+def test_rename_changes_nothing_if_the_new_file_cant_be_synced(games, monkeypatch):
+    """Syncing the temporary file fails: the error, nothing linked, the
+    temporary file gone, all as before."""
+    old, raw, new, before = _setup(games)
+    with monkeypatch.context() as m:
+        steps = _watch_rename_steps(m, "temp")
+        with pytest.raises(OSError) as e:
+            config.rename_preset(old, "Stage")
+    assert e.value.errno == 5 and not isinstance(e.value, config.PresetRenameIncomplete)
+    assert steps == [("sync", "temp"), ("unlink", "temp")]
+    assert _files() == before and not _temps()
+
+
+def test_rename_takes_back_the_new_file_if_its_folder_cant_be_synced(games, monkeypatch):
+    """The new file is there, but may not be durable: it is taken away
+    again, games.json isn't written, the old file never removed (undone)."""
+    old, raw, new, before = _setup(games)
+    with monkeypatch.context() as m:
+        steps = _watch_rename_steps(m, "presets")
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
+    assert _incomplete(e, "removed", "unchanged", "kept") and e.value.undone
+    assert "Input/output error" in e.value.reason
+    assert ("unlink", "Rally.json") not in steps
+    assert _files() == before and not _temps()
+
+
+def test_rename_keeps_the_old_file_if_the_games_folder_cant_be_synced(games, monkeypatch):
+    """games.json is written, but may not be durable: after a power failure
+    games could use the old name again, so the old file stays, too."""
+    old, raw, new, before = _setup(games)
+    with monkeypatch.context() as m:
+        steps = _watch_rename_steps(m, "settings")
+        with pytest.raises(config.PresetRenameIncomplete) as e:
+            config.rename_preset(old, "Stage")
+    assert _incomplete(e, "ours", "updated", "kept", seen="as_written")
+    assert "Input/output error" in e.value.reason
+    assert ("unlink", "Rally.json") not in steps
+    assert old.read_bytes() == raw and new.read_bytes() == _stage_bytes()
+    assert games.read_bytes() == json.dumps(_moved(GAMES), indent=2).encode()
+
+
 def test_rename_takes_back_the_new_file_if_games_cant_be_written(games, monkeypatch):
     """P10, P35: games.json can't be written: the new file is taken away
     again, all is as before (undone)."""
@@ -2034,7 +2153,7 @@ def test_rename_to_the_same_name_writes_nothing(games, monkeypatch):
     old, raw, new, before = _setup(games)
     called = []
     with monkeypatch.context() as m:
-        m.setattr(config, "write_file", lambda *a: called.append(a))
+        m.setattr(safe_files, "write_file", lambda *a: called.append(a))
         m.setattr(config.os, "link", lambda *a, **k: called.append(a))
         m.setattr(config.tempfile, "mkstemp", lambda **k: called.append(k))
         assert config.rename_preset(old, "Rally") == old
@@ -2227,7 +2346,7 @@ def test_rename_isnt_undone_if_games_temp_cant_be_identified(games, monkeypatch)
         raise OSError(errno.EACCES, "cannot identify the temporary file")
 
     with monkeypatch.context() as m:
-        m.setattr(config, "_is_own_temp", unknown)
+        m.setattr(safe_files, "is_own_temp", unknown)
         with pytest.raises(config.PresetRenameIncomplete) as e:
             config.rename_preset(old, "Stage")
     assert _incomplete(e, "removed", "unchanged", "kept")
@@ -2332,7 +2451,7 @@ def test_rename_in_the_same_file_that_cant_be_written(games, monkeypatch):
 
 
 # -- reading presets leniently, JSON-3: nested too deeply -----------------------
-# read_preset() and the list of presets (_listed(), for _scan() and
+# read_preset() and the list of presets (_listed(), for read_presets() and
 # preset_folder()) count as parse_preset() does, with MAX_PRESET_DEPTH,
 # before json.loads() reads the text; within the limit they read as
 # leniently as ever. A file nested too deeply is listed by its file name,
@@ -2664,9 +2783,7 @@ SETTINGS_FILES = {
                    and config.read_games()[0] == []),
     "axes.json": (lambda: config.AXES_FILE, dict,
                   lambda: config.save_axis_roles({"Pedals:1": "brake"}),
-                  lambda: config.read_axis_roles()[:2] == ({}, {})
-                  and config.load_axis_roles() == {}
-                  and config.load_roles_before_hidden() == {}),
+                  lambda: config.read_axis_roles()[:2] == ({}, {})),
     "slot_names.json": (lambda: config.SLOT_NAMES_FILE, dict,
                         lambda: config.save_slot_name("0EB7:0020", 1, "A"),
                         lambda: config.load_slot_names("0EB7:0020") == {}),
@@ -2716,7 +2833,7 @@ def _no_writes(monkeypatch):
     """write_file() fails the test if it is called at all."""
     def write_file(path, data):
         raise AssertionError(f"write_file was called for {path}")
-    monkeypatch.setattr(config, "write_file", write_file)
+    monkeypatch.setattr(safe_files, "write_file", write_file)
 
 
 def _check_left_alone(name, path, before, listing, told, write):
@@ -2791,7 +2908,7 @@ def test_a_file_that_cant_be_read_is_left_alone(settings, monkeypatch, name, err
     where, kind, write, reads_nothing = SETTINGS_FILES[name]
     path = where()
     path.write_bytes(b"{}" if kind is dict else b"[]")      # usable but for the error
-    real_read, real_lstat = config._read_regular, os.lstat
+    real_read, real_lstat = safe_files.read_regular, os.lstat
 
     def read_regular(p, follow=True):
         if pathlib.Path(p) == path:
@@ -2805,7 +2922,7 @@ def test_a_file_that_cant_be_read_is_left_alone(settings, monkeypatch, name, err
                 and pathlib.Path(p) == path:
             raise PermissionError(13, "Permission denied", str(p))
         return real_lstat(p, *args, **kwargs)
-    monkeypatch.setattr(config, "_read_regular", read_regular)
+    monkeypatch.setattr(safe_files, "read_regular", read_regular)
     before, listing = _seen(path), _settings_dir_listing()
     monkeypatch.setattr(config.os, "lstat", lstat)
     assert config._settings_read(path, kind)[:2] == (config.UNUSABLE, None)
@@ -2966,7 +3083,7 @@ def test_a_settings_write_that_fails_is_false(settings, monkeypatch):
 
     def disk_full(path, data):
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(config, "write_file", disk_full)
+    monkeypatch.setattr(safe_files, "write_file", disk_full)
     assert config.save_axis_roles({"Pedals:1": "throttle"}) is False
     assert config.save_axis_roles({"Pedals:1": "throttle"}) is False
     assert _seen(config.AXES_FILE) == before and _settings_dir_listing() == listing
@@ -3012,14 +3129,14 @@ def test_what_was_read_from_an_unusable_file_never_replaces_a_repaired_one(
     # Other readers see it as it is now; the state held stays what it was
     assert config.read_games()[1] == config.OK or held != "games"
     assert config.read_axis_roles()[2] == config.OK or held != "axes"
-    config.load_games(), config.load_axis_roles(), config.load_roles_before_hidden()
-    real = config.write_file
+    config.load_games()
+    real = safe_files.write_file
     _no_writes(monkeypatch)
     assert save(change, loaded) is False
     assert _seen(path) == before
     assert [t[:2] for t in settings] == [(path.name, False)]
     assert "read it again first" in settings[0][2]
-    monkeypatch.setattr(config, "write_file", real)
+    monkeypatch.setattr(safe_files, "write_file", real)
     data, loaded = read()                               # read again
     assert loaded == config.OK
     assert save(change, loaded) is True
@@ -3036,10 +3153,10 @@ def test_what_was_read_from_an_unusable_file_isnt_written_after_it_went(
     path.write_bytes(damaged)
     data, loaded = read()
     path.unlink()
-    real = config.write_file
+    real = safe_files.write_file
     _no_writes(monkeypatch)
     assert save(change, loaded) is False and not os.path.lexists(path)
-    monkeypatch.setattr(config, "write_file", real)
+    monkeypatch.setattr(safe_files, "write_file", real)
     data, loaded = read()
     assert loaded == config.MISSING
     assert save(change, loaded) is True and read() == (change, config.OK)
@@ -3060,11 +3177,11 @@ def test_what_was_read_while_missing_isnt_written_over_a_file_made_meanwhile(
     else:
         path.write_bytes(repaired if made == "usable" else damaged)
     before = _seen(path)
-    real = config.write_file
+    real = safe_files.write_file
     _no_writes(monkeypatch)
     assert save(change, loaded) is False and _seen(path) == before
     assert len(settings) == 1
-    monkeypatch.setattr(config, "write_file", real)
+    monkeypatch.setattr(safe_files, "write_file", real)
     data, loaded = read()
     if made == "usable":
         assert loaded == config.OK
@@ -3086,10 +3203,10 @@ def test_what_was_read_as_it_was_is_checked_again_before_writing(settings,
     assert loaded == config.OK
     path.write_bytes(damaged)
     before = _seen(path)
-    real = config.write_file
+    real = safe_files.write_file
     _no_writes(monkeypatch)
     assert save(change, loaded) is False and _seen(path) == before
-    monkeypatch.setattr(config, "write_file", real)
+    monkeypatch.setattr(safe_files, "write_file", real)
     path.unlink()                                       # gone meanwhile
     assert save(change, loaded) is True and read() == (change, config.OK)
 
@@ -3602,7 +3719,7 @@ CHECKS = {
     "app.json": lambda loaded=None: config.settings_writable(),
     "games.json": lambda loaded=None: config.games_writable(loaded),
     "axes.json": lambda loaded=None: config.axis_roles_writable(loaded),
-    "slot_names.json": lambda loaded=None: config.slot_names_writable(),
+    "slot_names.json": lambda loaded=None: config._writable(config.SLOT_NAMES_FILE),
 }
 
 
@@ -3736,7 +3853,7 @@ def _game_with_cover(tmp_path):
     game = {"game": "steam:1", "name": "A", "preset": None, "auto": True}
     old = tmp_path / "old.png"
     old.write_bytes(b"old picture")
-    config.set_game_cover(game, old)
+    set_game_cover(game, old)
     return game
 
 
@@ -3753,7 +3870,7 @@ def test_a_copied_picture_replaces_nothing(covers, tmp_path, suffix):
     again, _seen = config.copy_game_cover(game, source)
     assert game == held
     assert path.parent == covers and path.suffix == suffix
-    assert seen == config.file_seen(path)
+    assert seen == safe_files.file_seen(path)
     assert len({path.name, again.name, held["cover"]}) == 3
     assert _covers_held(covers) == sorted(
         before + [(path.name, b"new picture"), (again.name, b"new picture")])
@@ -3766,7 +3883,7 @@ def test_a_new_file_replaces_nothing(covers):
     taken = covers / "taken.png"
     taken.write_bytes(b"someone's")
     with pytest.raises(FileExistsError):
-        config.write_new_file(taken, b"mine")
+        safe_files.write_new_file(taken, b"mine")
     assert _covers_held(covers) == [("taken.png", b"someone's")]
 
 
@@ -3779,7 +3896,7 @@ def test_a_picture_changed_since_it_was_known_stays(covers, tmp_path):
     path.write_bytes(b"put there meanwhile, longer")
     assert config.delete_game_cover(path, [], seen) is False
     assert path.read_bytes() == b"put there meanwhile, longer"
-    assert config.delete_game_cover(path, [], config.file_seen(path)) is True
+    assert config.delete_game_cover(path, [], safe_files.file_seen(path)) is True
     assert not os.path.lexists(path)
 
 
@@ -4024,7 +4141,7 @@ def test_a_name_taken_for_the_temporary_file_is_never_opened(
     _foreign(importing, "c2.part", "symlink", outside)
     _foreign(importing, "c3.part", "regular", outside)
     names = iter(["c1.part", "c2.part", "c3.part", "free.part"])
-    monkeypatch.setattr(config, "_import_temp_name", lambda: next(names))
+    monkeypatch.setattr(safe_files, "_temp_name", lambda: next(names))
     path = importing / "axes.json"
     before = _listing(importing)
     config.write_import_file(config.import_target(path), b"{}")
@@ -4039,8 +4156,8 @@ def test_a_name_taken_for_the_temporary_file_is_never_opened(
 def test_no_free_name_for_the_temporary_file_refuses(importing, opened, tmp_path,
                                                      monkeypatch):
     _foreign(importing, "c1.part", "fifo", tmp_path)
-    monkeypatch.setattr(config, "IMPORT_TEMP_TRIES", 3)
-    monkeypatch.setattr(config, "_import_temp_name", lambda: "c1.part")
+    monkeypatch.setattr(safe_files, "TEMP_TRIES", 3)
+    monkeypatch.setattr(safe_files, "_temp_name", lambda: "c1.part")
     path = importing / "axes.json"
     path.write_bytes(b"old")
     before = _listing(importing)
@@ -4757,7 +4874,7 @@ def test_publish_preset_bytes_preserves_occupied_targets(home, monkeypatch, occu
     assert result.state is config.PublicationState.COLLISION
     assert result.target is None and isinstance(result.error, FileExistsError)
     assert len(links) == (occupied == "at-link")
-    assert config._target_identity(path.lstat()) == config._target_identity(held[0])
+    assert safe_files.target_identity(path.lstat()) == safe_files.target_identity(held[0])
     if occupied == "dangling-symlink":
         assert path.is_symlink() and path.readlink() == missing and not missing.exists()
     else:
@@ -4996,7 +5113,7 @@ def test_read_bound_file_reads_only_plain_regular_files(covers, tmp_path, kind):
         os.mkfifo(path)
     elif kind == "directory":
         path.mkdir()
-    before = outside.read_bytes(), config.file_seen(outside)
+    before = outside.read_bytes(), safe_files.file_seen(outside)
     if kind == "regular":
         target, data = config.read_bound_file(path)
         assert data == b"picture" and target.seen == config.import_target(path).seen
@@ -5008,7 +5125,7 @@ def test_read_bound_file_reads_only_plain_regular_files(covers, tmp_path, kind):
             config.read_bound_file(path)
         assert not isinstance(raised.value, FileNotFoundError)
         assert os.path.lexists(path)
-    assert (outside.read_bytes(), config.file_seen(outside)) == before
+    assert (outside.read_bytes(), safe_files.file_seen(outside)) == before
 
 
 @pytest.mark.parametrize("fail_sync", [False, True])

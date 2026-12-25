@@ -8,7 +8,7 @@ from types import MappingProxyType
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from .. import config, preset_search, sharing, trash
+from .. import config, preset_search, safe_files, sharing, trash
 from ..apply_result import (APPLIED, CHECKING, EMPTY, FAILED, MISMATCH, NO_DEVICE,
                             NONE_APPLICABLE, NOT_KNOWN, NOT_TAKEN, PARTLY, PENDING,
                             UNCONFIRMED, UNREAD, UNVERIFIED, WRITE_FAILED,
@@ -475,19 +475,29 @@ class PresetsMixin:
         else:
             self.preset_selection.stop()
 
-    def _rebuild_presets_list(self):
+    def _what_presets_show(self, presets):
+        """What the page shows of presets (config.read_presets()), besides
+        which one is active: with the same, its tiles can stay."""
+        return (self.preset_search_entry.get_text(), self.preset_selection.active,
+                list(presets), config.list_presets_by_folder(empty=True, presets=presets))
+
+    def _rebuild_presets_list(self, presets=None):
+        """The tiles of the presets. presets: config.read_presets(), if just
+        read; else the files are read here."""
+        if presets is None:
+            presets = config.read_presets()
         self.preset_scroll.stop()       # the tile dragged is built again too
         self._drop_targets = []
-        self._active_preset_note = None
+        self._preset_tiles = {}         # path: (tile, the line below its name)
         while (child := self.presets_box.get_first_child()) is not None:
             self.presets_box.remove(child)
         self.preset_columns.clear()     # all of its grids are made again here
-        groups = config.list_presets_by_folder(empty=True)
-        text = self.preset_search_entry.get_text()
+        self._presets_shown = self._what_presets_show(presets)
+        text, _choosing, _presets, groups = self._presets_shown
         searching = bool(text.strip())
         self.preset_search_entry.set_visible(bool(groups) or searching)
-        self._preset_notes = config.preset_notes()
-        self._versioned_presets = config.presets_with_versions()
+        self._preset_notes = {p.path: p.note for p in presets if p.note is not None}
+        self._versioned_presets = {p.path for p in presets if p.versions}
         self._several_presets = sum(len(group) for _f, group in groups) > 1
         found = preset_search.matching(groups, text, self._preset_notes)
         loose = found[0][1] if found and found[0][0] is None else []
@@ -658,11 +668,8 @@ class PresetsMixin:
     def _preset_tile(self, name, path):
         """A tile of a saved preset: its name with a pencil and a menu for
         the rarer things, then Apply and Save Here."""
-        active = self.active_preset is not None and path == self.active_preset
         tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                        css_classes=["card", "tile", "preset-tile"])
-        if active:
-            tile.add_css_class("active")
         # Two lines at most, asking for the room of a usual name: a long
         # name made every tile as wide
         # It takes the room of the row, as at a game: with a filler after
@@ -685,14 +692,10 @@ class PresetsMixin:
             head.append(self._preset_menu(path, noted=path in self._preset_notes))
         else:
             head.set_margin_end(36)
-        note = self.tray_preset_mark()[1] if active else ""
-        sub = name_label(Gtk.Label(
-            label=(f"{_('Active preset')} · {note}" if note else _("Active preset"))
-            if active else path.name,
-            xalign=0, vexpand=True, valign=Gtk.Align.START))
+        sub = name_label(Gtk.Label(xalign=0, vexpand=True, valign=Gtk.Align.START))
         sub.add_css_class("dim-label")
-        if active:
-            self._active_preset_note = sub
+        self._preset_tiles[path] = (tile, sub)
+        self._mark_active_preset(path)
         apply_btn = Gtk.Button(label=_("Apply"))
         apply_btn.add_css_class("suggested-action")
         apply_btn.set_action_name("win.apply-preset")
@@ -717,6 +720,21 @@ class PresetsMixin:
         tile.set_tooltip_text(_("Drag onto a folder to put it there"))
         self._drag_source(tile, path)
         return tile
+
+    def _mark_active_preset(self, path):
+        """Show on the tile of path, if there is one, whether it is the
+        active preset, and what is known of that."""
+        tile, sub = self._preset_tiles.get(path, (None, None))
+        if tile is None:
+            return
+        if path != self.active_preset:
+            tile.remove_css_class("active")
+            sub.set_label(path.name)
+            return
+        tile.add_css_class("active")
+        _checked, note = self.tray_preset_mark()
+        label = _("Active preset")
+        sub.set_label(f"{label} · {note}" if note else label)
 
     def _preset_menu(self, path, noted):
         """The ⋮ button of a preset tile, like the one of a game; noted:
@@ -785,10 +803,11 @@ class PresetsMixin:
             tile.append(w)
         return tile
 
-    def _rebuild_preset_menu(self):
+    def _rebuild_preset_menu(self, presets=None):
         """The Presets menu; also remembers the preset names for
-        _active_name(), which runs on every change of a setting."""
-        groups = config.list_presets_by_folder()
+        _active_name(), which runs on every change of a setting. presets:
+        as in _rebuild_presets_list()."""
+        groups = config.list_presets_by_folder(presets=presets)
         self._preset_names = {path: name for _f, group in groups
                               for name, path in group}
         menu = Gio.Menu()
@@ -832,9 +851,18 @@ class PresetsMixin:
         self.preset_button.set_menu_model(menu)
 
     def _presets_changed(self):
-        self._rebuild_presets_list()
-        self.games_page.refresh()
-        self._rebuild_preset_menu()
+        """Show the presets anew: their files, or which one is active or
+        what is known of it, changed. The files are read once for all. The
+        tiles are built anew only if they show something else; else they
+        stay, with the focus, and tell which preset is active."""
+        presets = config.read_presets()
+        if self._what_presets_show(presets) != self._presets_shown:
+            self._rebuild_presets_list(presets)
+        else:
+            for path in self._preset_tiles:
+                self._mark_active_preset(path)
+        self.games_page.presets_changed(presets)
+        self._rebuild_preset_menu(presets)
         self._update_preset_indicator()
         self._check_apply_offer()
 
@@ -842,10 +870,7 @@ class PresetsMixin:
         """Refresh status where the active preset is already displayed."""
         self._update_preset_indicator()
         self._check_apply_offer()
-        if self._active_preset_note is not None:
-            _checked, note = self.tray_preset_mark()
-            label = _("Active preset")
-            self._active_preset_note.set_label(f"{label} · {note}" if note else label)
+        self._mark_active_preset(self.active_preset)
         app = self.get_application()
         if app is not None and hasattr(app, "tray"):
             app.tray.update_menu()
@@ -1073,6 +1098,15 @@ class PresetsMixin:
         values; also those this wheelbase doesn't support."""
         return {k: v for k, v in sharing.clean_values(stored).items()
                 if k in self.rows}
+
+    def _load_preset(self, read, path):
+        """What read(path) gives, a preset read to be shown or changed; None
+        after an error, which is shown."""
+        try:
+            return read(path)
+        except (OSError, ValueError) as e:
+            self._error(_("Could not load preset"), str(e))
+            return None
 
     def _read_preset(self, path):
         """Return (name, values) of a preset file: the settings shown here,
@@ -1527,28 +1561,23 @@ class PresetsMixin:
             why = REFUSED_AUTO_READ_ONLY
         else:
             return
-        path = pathlib.Path(path)
-        name = self._preset_name(path)
-        log.warning("Preset %s not applied%s: %s", name,
-                    f" for {game}" if game else "", why)
-        text = " ".join((_("Preset “{name}” was not applied.").format(
-            name=short(name)), refusal_text(why)))
-        self._notify(text)
-        if game:
-            self._notify_game_preset(game, name, "refused", text)
-        elif self._in_background:           # chosen in the tray menu
-            self._notify_tray_preset(name, "refused", text)
+        self._tell_not_applied(self._preset_name(pathlib.Path(path)), why, game)
 
     def _preset_refused(self, name, why, game=None):
         """A preset whose values may not be written (why, see
         refusal_text()): nothing of it was shown, queued or written, the
         active preset stays as it was; told, also on the desktop while in
         the background. Never tried again later."""
+        self._set_status(_("Not written"))
+        self._tell_not_applied(name, why, game)
+
+    def _tell_not_applied(self, name, why, game):
+        """Tell that a preset was not applied (why, see refusal_text()),
+        also on the desktop while in the background."""
         log.warning("Preset %s not applied%s: %s", name,
                     f" for {game}" if game else "", why)
         text = " ".join((_("Preset “{name}” was not applied.").format(
             name=short(name)), refusal_text(why)))
-        self._set_status(_("Not written"))
         self._notify(text)
         if game:
             self._notify_game_preset(game, name, "refused", text)
@@ -1603,14 +1632,10 @@ class PresetsMixin:
                 adjusted=placed.adjusted, queued=own, written=ok, failed=failed,
                 not_taken=tuple(a for a in ok if a in written.not_taken),
                 cache_readback=readback, device=device, deferred=deferred,
-                checking=bool(ok and not failed and not unobserved
-                              and not written.unmatched),
+                checking=bool(ok and not failed and not unobserved),
                 # The value known for the wheelbase matched, but it isn't
                 # known to be the wheelbase's now: not written, not confirmed
-                assumed=placed.left_out,
-                # A failed path that is none written: no result of this
-                # batch can be told for certain, whatever was read back
-                batch_reliable=written is None or not written.unmatched)
+                assumed=placed.left_out)
         except ValueError:
             # Facts that don't fit together: a bug. What was written stays
             # written; _finish_preset() tells that nothing is confirmed.
@@ -1644,13 +1669,11 @@ class PresetsMixin:
         own = set(placed.queued)
         foreign = (tuple(a for a in written.failed_ids if a not in own)
                    if written is not None else ())
-        unreliable = written is not None and bool(written.unmatched)
         uncertain = ()
         path = pathlib.Path(path)
-        log.info("Preset %s: %s%s, confirmed: %s%s", path.name, outcome,
+        log.info("Preset %s: %s%s, confirmed: %s", path.name, outcome,
                  " (limited)" if cls.limited else "",
-                 " ".join(result.confirmed) or "none",
-                 "; write results not certain" if unreliable else "")
+                 " ".join(result.confirmed) or "none")
         # The tiles of what was written show what was read back, where they
         # can as it is: the wheelbase's values, of the preset or not. That
         # confirms nothing and changes nothing of the result told above.
@@ -1694,13 +1717,11 @@ class PresetsMixin:
         else:
             # Nothing of it applied: the preset active before stays. It
             # isn't known to be applied any more where a setting of it was
-            # written with this and not read back as written, or where the
-            # results of the batch can't be told apart; a write of other
-            # settings, or one read back as written, changes nothing of it
-            # ("•" tells a value that differs from it).
+            # written with this and not read back as written; a write of
+            # other settings, or one read back as written, changes nothing
+            # of it ("•" tells a value that differs from it).
             uncertain = self._unconfirmed_of_active(written)
-            if ((uncertain or unreliable)
-                    and self.preset_state in (APPLIED_STATE, LIMITED_STATE)):
+            if uncertain and self.preset_state in (APPLIED_STATE, LIMITED_STATE):
                 self.preset_state = UNCONFIRMED_STATE
             self._presets_changed()
             uncertain = tuple(a for a in uncertain
@@ -1753,7 +1774,7 @@ class PresetsMixin:
             # While checking, only the status tells it: the result follows
             # in a message of its own (_check_preset())
             if (outcome == PARTLY or outcome == UNCONFIRMED and result.applicable
-                    or uncertain or otherwise or deviates or unreliable):
+                    or uncertain or otherwise or deviates):
                 self._set_status(_("Not confirmed by the driver's readback"))
             elif other_unread:
                 self._set_status(_("Written, not read back: {names}").format(
@@ -2171,11 +2192,10 @@ class PresetsMixin:
         """The values of a preset, by tab, without applying it; those that
         differ from the current settings are marked."""
         path = pathlib.Path(path)
-        try:
-            name, values = self._read_preset(path)
-        except (OSError, ValueError) as e:
-            self._error(_("Could not load preset"), str(e))
+        loaded = self._load_preset(self._read_preset, path)
+        if loaded is None:
             return
+        name, values = loaded
         current = self._collect_values()
         differ = {a for a, v in values.items() if a in current and current[a] != v}
         dialog = self.fit_dialog(Adw.Dialog(title=short(name)))
@@ -2343,14 +2363,7 @@ class PresetsMixin:
         and once emptied it turns red with message below it, as the
         SteamGridDB key does. done() is called on the action."""
         dialog = Adw.Dialog(title=title, content_width=440)
-        header = Adw.HeaderBar(show_start_title_buttons=False,
-                               show_end_title_buttons=False)
-        cancel = Gtk.Button(label=_("Cancel"))
-        cancel.connect("clicked", lambda b: dialog.close())
-        ok = Gtk.Button(label=action)
-        ok.add_css_class("suggested-action")
-        header.pack_start(cancel)
-        header.pack_end(ok)
+        header, ok = layout.dialog_header(dialog, action)
         dialog.ok_button = ok                   # for the tests
         dialog.set_default_widget(ok)
 
@@ -2727,11 +2740,10 @@ class PresetsMixin:
         of the answer saves nothing, however equal the values; a file that
         can't be read as a preset is left as it is, and told so."""
         path = pathlib.Path(path)
-        try:
-            raw, data = config.read_preset_file(path)
-        except (OSError, ValueError) as e:
-            self._error(_("Could not load preset"), str(e))
+        loaded = self._load_preset(config.read_preset_file, path)
+        if loaded is None:
             return
+        raw, data = loaded
         name = data.get("name")
         name = new_name or (name if isinstance(name, str) else path.stem)
         stored = data.get("values", {})
@@ -2898,7 +2910,7 @@ class PresetsMixin:
             return
         def undo():
             try:
-                config.write_file(path, expected)
+                safe_files.write_file(path, expected)
             except OSError as e:
                 self._error(_("Could not save preset"), str(e))
                 return
@@ -2913,11 +2925,8 @@ class PresetsMixin:
         """(name, values, folder) of a preset to share, or None after an
         error."""
         path = pathlib.Path(path)
-        try:
-            return (*self._read_preset(path), config.preset_folder(path))
-        except (OSError, ValueError) as e:
-            self._error(_("Could not load preset"), str(e))
-            return None
+        loaded = self._load_preset(self._read_preset, path)
+        return None if loaded is None else (*loaded, config.preset_folder(path))
 
     def _copy_preset(self, path, as_json):
         shared = self._shared(path)
@@ -2954,7 +2963,7 @@ class PresetsMixin:
             if dest is None:
                 return                          # cancelled
             try:
-                config.write_file(pathlib.Path(dest),
+                safe_files.write_file(pathlib.Path(dest),
                                   sharing.preset_json(name, values, folder))
             except OSError as e:
                 self._error(_("Could not save preset"), str(e))
@@ -3000,14 +3009,7 @@ class PresetsMixin:
         # Big: a pasted thread and the presets found in it should be easy
         # to read. Libadwaita makes it smaller in a small window.
         dialog = self.fit_dialog(Adw.Dialog(title=_("Paste Presets")))
-        cancel = Gtk.Button(label=_("Cancel"))
-        cancel.connect("clicked", lambda b: dialog.close())
-        add = Gtk.Button(label=_("Add Preset"))
-        add.add_css_class("suggested-action")
-        header = Adw.HeaderBar(show_start_title_buttons=False,
-                               show_end_title_buttons=False)
-        header.pack_start(cancel)
-        header.pack_end(add)
+        header, add = layout.dialog_header(dialog, _("Add Preset"))
 
         intro = Gtk.Label(
             label=_("Paste shared presets here, as text or JSON, also a whole "

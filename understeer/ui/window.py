@@ -148,8 +148,7 @@ class Placed(namedtuple("Placed", "requested skipped shown queued left_out "
 # paths: {id: path of its file}, in the order handed on; writes: {path:
 # value} as handed on to write_tuning() under one permit; failed: the paths
 # of the ids not written, in that order; failed_ids: those ids: failed,
-# refused or not tried, none of them known to be written; unmatched: always
-# empty now (write_tuning() tells each result by its id); ok: the ids the
+# refused or not tried, none of them known to be written; ok: the ids the
 # driver took (written), which is not that the value was read back nor any
 # confirmation by the wheelbase; readback: {id: value read afterwards or
 # None} for every id handed on, also ones pending before the values of a
@@ -160,7 +159,7 @@ class Placed(namedtuple("Placed", "requested skipped shown queued left_out "
 # attempted: the ids whose write() was called (device.TuningWriteResult).
 # not_taken: {id: (value written, value kept)} of those of ok the wheelbase
 # ignored, as far as known by then (answers.Answers).
-Written = namedtuple("Written", "paths writes failed failed_ids unmatched ok "
+Written = namedtuple("Written", "paths writes failed failed_ids ok "
                                 "readback errors refused not_tried attempted "
                                 "not_taken",
                      defaults=((), MappingProxyType({})))
@@ -1256,12 +1255,6 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         for attr_id, row in self.rows.items():
             row.set_note(*not_taken.get(attr_id, ()))
 
-    def _read_value(self, attr_id):
-        """A setting from the wheelbase as the app shows it (_read_state()),
-        None if it isn't read as a valid value."""
-        state, value, _error = self._read_state(attr_id)
-        return value if state == VALUE_READY else None
-
     @staticmethod
     def _cause_of(state, error):
         """Why a value read (_read_state()) isn't one: an UNOBSERVED cause."""
@@ -2092,7 +2085,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         return Written(
             paths=MappingProxyType(paths), writes=MappingProxyType(handed),
             failed=tuple(paths[a] for a in not_written),
-            failed_ids=not_written, unmatched=(), ok=ok,
+            failed_ids=not_written, ok=ok,
             readback=MappingProxyType(readback),
             errors=tuple(result.failed), refused=tuple(result.refused),
             not_tried=tuple(result.not_tried),
@@ -2141,9 +2134,6 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             return []
         if written is not None:
             written.append(result)
-        if result.unmatched:
-            # What of it was written can't be told for certain (E9-b)
-            self._drop_slot_confirmed("written with results not certain")
         failed = result.failed
         self._update_pending_bar()
         if ctx is not None:
@@ -2159,7 +2149,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
             return self._report_written(result, readback_notes=parts)
         if parts:
             self._set_status("; ".join(parts))
-            if refresh_d1_status and not result.unmatched and len(parts) == 1 and not unshown:
+            if refresh_d1_status and len(parts) == 1 and not unshown:
                 unread = [a for a in result.ok if result.readback.get(a) is None]
                 if unread and all(self.value_states[a] == (UNOBSERVED, NOT_READ_BACK)
                                   for a in unread):
@@ -3452,7 +3442,8 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
     def _check_games(self):
         """Apply a game's preset when it starts (while the app is open)."""
         try:
-            running = games.running_games()
+            # Without games nobody asks for the programs that run
+            running = games.running_games() if self.games_page.games else set()
         except OSError as e:
             log.warning("Could not look for running games: %s", e)
             return GLib.SOURCE_CONTINUE

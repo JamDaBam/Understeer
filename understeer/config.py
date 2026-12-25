@@ -9,7 +9,6 @@ file name and older versions just show all presets without folders.
 saved into it (_with_history()). In the file, it stays with the preset when
 that is renamed, moved, deleted and restored, or exported with everything.
 """
-from contextlib import contextmanager
 from enum import Enum, auto
 import errno
 import hashlib
@@ -19,13 +18,14 @@ import math
 import os
 import pathlib
 import re
-import secrets
 import stat
 import tempfile
 import time
 import typing
 
+from . import safe_files
 from .names import one_line
+from .safe_files import ImportTarget, WriteRefused, WriteUnfinished
 
 CONFIG_DIR  = pathlib.Path.home() / ".config" / "Understeer"
 # Used by SimPower and by Understeer up to v1.0.4, when it still had that name
@@ -33,7 +33,6 @@ OLD_CONFIG_DIR = pathlib.Path.home() / ".config" / "SimPower"
 # Kept in a subfolder: every *.json directly in CONFIG_DIR is a preset.
 AXES_FILE   = CONFIG_DIR / "settings" / "axes.json"
 SLOT_NAMES_FILE = CONFIG_DIR / "settings" / "slot_names.json"
-SLOT_COUNTS_FILE = CONFIG_DIR / "settings" / "slot_counts.json"  # older versions only
 APP_SETTINGS_FILE = CONFIG_DIR / "settings" / "app.json"
 GAMES_FILE = CONFIG_DIR / "settings" / "games.json"
 # Downloaded game covers can be fetched again, so they go to the cache.
@@ -43,23 +42,6 @@ COVER_DIR = (pathlib.Path(os.environ.get("XDG_CACHE_HOME") or
 CUSTOM_COVER_DIR = CONFIG_DIR / "covers"
 
 log = logging.getLogger("understeer.config")
-
-
-def write_file(path, data):
-    """Write UTF-8 text or bytes and publish the complete file in one step."""
-    path = pathlib.Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _replace_file(path) as out:
-        out.write(data.encode("utf-8") if isinstance(data, str) else data)
-
-
-def load_json(path, default=None):
-    """What the JSON file at path holds (read as UTF-8, as written), or
-    default if it is missing or damaged."""
-    try:
-        return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):       # also JSONDecodeError, UnicodeDecodeError
-        return default
 
 
 # -- settings files: app.json, games.json, axes.json, slot_names.json ----------
@@ -88,12 +70,12 @@ class SettingsFileError(OSError):
 def _settings_read(path, kind=dict):
     """(state, data, why) of the settings file at path: (OK, its data of
     kind (dict or list), None), (MISSING, None, None) or (UNUSABLE, None,
-    why, for the log). Read without blocking (_read_regular()); lists and
+    why, for the log). Read without blocking (read_regular()); lists and
     objects nested deeper than MAX_SETTINGS_DEPTH are refused before
     json.loads() reads them, the same on every Python. Writes nothing."""
     path = pathlib.Path(path)
     try:
-        raw = _read_regular(path)[1]
+        raw = safe_files.read_regular(path)[1]
     except FileNotFoundError:
         try:
             os.lstat(path)
@@ -104,13 +86,13 @@ def _settings_read(path, kind=dict):
         return UNUSABLE, None, "can't be read: it leads nowhere"   # e.g. a broken symlink
     except OSError as e:            # also not a regular file
         return UNUSABLE, None, f"can't be read: {e}"
-    data, why = _settings_parse(raw, kind)
+    data, why = settings_from_bytes(raw, kind)
     if why is not None:
         return UNUSABLE, None, why
     return OK, data, None
 
 
-def _settings_parse(raw, kind=dict):
+def settings_from_bytes(raw, kind=dict):
     """(data, None): the data of kind (dict or list) the bytes of a
     settings file hold; (None, why) if they can't be used: not UTF-8,
     nested deeper than MAX_SETTINGS_DEPTH (refused before json.loads()
@@ -121,7 +103,7 @@ def _settings_parse(raw, kind=dict):
     except UnicodeDecodeError as e:
         return None, f"can't be read: {e}"
     # Not in the try below: refused before json.loads() is given the text
-    if _nested_deeper(text, MAX_SETTINGS_DEPTH):
+    if safe_files.nested_deeper(text, MAX_SETTINGS_DEPTH):
         return None, "is nested too deeply"
     try:
         data = json.loads(text)
@@ -137,9 +119,9 @@ def _settings_parse(raw, kind=dict):
 def parse_settings(raw, kind=dict, what="the settings file"):
     """The data of kind (dict or list) in the bytes raw of a settings file
     (e.g. one in an export), read as this computer's settings files are
-    read (_settings_parse()). Raises ValueError, with what (e.g. the
+    read (settings_from_bytes()). Raises ValueError, with what (e.g. the
     file's name) and why in its message."""
-    data, why = _settings_parse(raw, kind)
+    data, why = settings_from_bytes(raw, kind)
     if why is not None:
         raise ValueError(f"{what} {why}")
     return data
@@ -171,22 +153,12 @@ def set_refusal_listener(listener):
     _refusal_listener = listener
 
 
-def _file_seen(path):
-    """What identifies the file at path now, for telling a refusal once:
-    (device, inode, size, change time), or the kind of error."""
-    try:
-        st = os.lstat(path)
-    except OSError as e:
-        return ("error", e.errno)
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
-
-
 def _refused(path, why, automatic, error=None):
     """A settings file left unwritten: logged once and told once (each
     remembered on its own), the same refusal again neither. error: the
     OSError writing failed with, logged as before ("Could not save")."""
     path, automatic = pathlib.Path(path), bool(automatic)
-    refusal = (why, _file_seen(path))
+    refusal = (why, safe_files.file_seen(path))
     if _logged.get((path, automatic)) != refusal:
         _logged[(path, automatic)] = refusal
         mark = " (automatic)" if automatic else ""
@@ -261,12 +233,6 @@ def settings_writable(automatic=False):
     return _writable(APP_SETTINGS_FILE, dict, None, automatic)
 
 
-def slot_names_writable():
-    """Whether save_slot_name() would write slot_names.json as it is now
-    (_writable())."""
-    return _writable(SLOT_NAMES_FILE, dict)
-
-
 def _write_settings(path, data, kind=dict, sort_keys=False, loaded=None,
                     automatic=False):
     """Write data (of kind) as the settings file at path; None if it was
@@ -285,7 +251,7 @@ def _write_settings(path, data, kind=dict, sort_keys=False, loaded=None,
     error = None
     if why is None:
         try:
-            write_file(path, text)
+            safe_files.write_file(path, text)
         except OSError as e:
             why, error = f"can't be written: {e}", e
     if why is not None:
@@ -305,7 +271,7 @@ def _settings_text(data, sort_keys=False):
         return None, "can't be written: nested too deeply"
     except (ValueError, TypeError) as e:
         return None, f"can't be written: {e}"
-    if _nested_deeper(text, MAX_SETTINGS_DEPTH):
+    if safe_files.nested_deeper(text, MAX_SETTINGS_DEPTH):
         return None, "can't be written: nested too deeply"
     return text, None
 
@@ -316,7 +282,7 @@ class SettingsPlan(typing.NamedTuple):
     path: pathlib.Path
     kind: type          # dict or list
     state: str          # MISSING or OK: as the file was read
-    seen: tuple         # _file_seen() of the file then
+    seen: tuple         # safe_files.file_seen() of the file then
     text: str           # what is to be written, checked
 
 
@@ -331,7 +297,7 @@ def plan_settings(path, new, merge, kind=dict, sort_keys=False):
     the file holds now, None if it is missing. Checked: new is of kind
     and could be written as a settings file (_settings_text()); the file
     can be used or is missing (_settings_read(): one that can't be used is
-    never taken as missing) and stayed the same file (_file_seen()) while
+    never taken as missing) and stayed the same file (file_seen()) while
     it was read; what merge() gives is of kind and could be written.
     Returns a SettingsPlan, else raises SettingsFileError. Writes nothing
     and tells nobody (no refusal listener: the caller tells)."""
@@ -344,11 +310,11 @@ def plan_settings(path, new, merge, kind=dict, sort_keys=False):
     _text, why = _settings_text(new, sort_keys)
     if why is not None:
         raise SettingsFileError(f"{name} to import {why}")
-    seen = _file_seen(path)
+    seen = safe_files.file_seen(path)
     state, old, why = _settings_read(path, kind)
     if state == UNUSABLE:
         raise SettingsFileError(f"{name} {why}, so it was left as it is")
-    if _file_seen(path) != seen:
+    if safe_files.file_seen(path) != seen:
         raise SettingsFileError(
             f"{name} changed while it was read, so it was left as it is")
     merged = merge(old, new)
@@ -362,7 +328,7 @@ def plan_settings(path, new, merge, kind=dict, sort_keys=False):
 
 def check_planned(plan):
     """Raise SettingsFileError if plan (plan_settings()) can't be written
-    as the file is now: it isn't the file that was read (_file_seen()),
+    as the file is now: it isn't the file that was read (safe_files.file_seen()),
     or writing it is refused with the state it was read in (_refusal(),
     which reads it again: its identity is checked after that too). Writes
     nothing and tells nobody. Guarantees nothing about later: no
@@ -371,12 +337,12 @@ def check_planned(plan):
         raise TypeError(f"plan: a SettingsPlan, not {plan!r}")
     name = plan.path.name
     changed = f"{name} changed since it was checked, so it was left as it is"
-    if _file_seen(plan.path) != plan.seen:
+    if safe_files.file_seen(plan.path) != plan.seen:
         raise SettingsFileError(changed)
     why = _refusal(plan.path, plan.kind, plan.state)
     if why is not None:
         raise SettingsFileError(f"{name} {why}")
-    if _file_seen(plan.path) != plan.seen:
+    if safe_files.file_seen(plan.path) != plan.seen:
         raise SettingsFileError(changed)
 
 
@@ -411,30 +377,6 @@ def write_planned(plan, target, folder=None):
 # file. Not a transaction and not safe from a race: a file changed right
 # between the last check and the replace isn't noticed, a change that
 # keeps all of the identity neither.
-IMPORT_TEMP_TRIES = 100     # names tried for a temporary file of its own
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-_TEMP_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-
-
-class WriteRefused(OSError):
-    """Nothing was changed: the target (and its folder) is as it was; a
-    temporary file of its own is removed (or, if that fails, logged)."""
-
-
-class WriteUnfinished(OSError):
-    """The target was changed (replaced or the folder made), but what had
-    to follow failed (e.g. making it durable): it may hold the new data."""
-
-
-class ImportTarget(typing.NamedTuple):
-    """A file the import writes, as import_target() found it: path, the
-    identity of its folder ((device, inode); None if the folder is
-    missing) and of the file (_target_identity(); None if missing), and
-    the permission bits it has (None if missing)."""
-    path: pathlib.Path
-    folder: typing.Any
-    seen: typing.Any
-    mode: typing.Any
 
 
 class FolderTarget(typing.NamedTuple):
@@ -443,16 +385,6 @@ class FolderTarget(typing.NamedTuple):
     path: pathlib.Path
     parent: typing.Any
     seen: typing.Any
-
-
-def _dir_identity(st):
-    return (st.st_dev, st.st_ino)
-
-
-def _target_identity(st):
-    """What identifies a regular file: (device, inode, size, change and
-    modification time)."""
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def _import_parts(folder):
@@ -469,36 +401,21 @@ def _import_parts(folder):
     return parts
 
 
-def _open_import_folder(folder):
+def open_config_folder(folder):
     """A file descriptor of folder (CONFIG_DIR or below it), opened from
     CONFIG_DIR one name after another, none through a symlink (OSError,
     e.g. ELOOP or ENOTDIR); FileNotFoundError if one is missing."""
     parts = _import_parts(folder)
-    fd = os.open(CONFIG_DIR, _DIR_FLAGS)
+    fd = os.open(CONFIG_DIR, safe_files.DIR_FLAGS)
     try:
         for part in parts:
-            inner = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            inner = os.open(part, safe_files.DIR_FLAGS, dir_fd=fd)
             os.close(fd)
             fd = inner
     except BaseException:
         os.close(fd)
         raise
     return fd
-
-
-def _regular_or_missing(fd, name, path):
-    """os.stat() of name in the folder fd (not through a symlink); None
-    if nothing is there. Raises OSError for anything but a regular file
-    (a symlink, a folder, a FIFO, ...): such a target is never written."""
-    try:
-        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return None
-    if stat.S_ISLNK(st.st_mode):
-        raise OSError(errno.ELOOP, "a symbolic link, not written through", str(path))
-    if not stat.S_ISREG(st.st_mode):
-        raise OSError(errno.EINVAL, "not a regular file", str(path))
-    return st
 
 
 def import_target(path):
@@ -509,17 +426,18 @@ def import_target(path):
     or a path not below CONFIG_DIR. Changes nothing."""
     path = pathlib.Path(path)
     try:
-        fd = _open_import_folder(path.parent)
+        fd = open_config_folder(path.parent)
     except FileNotFoundError:
         return ImportTarget(path, None, None, None)
     try:
-        folder = _dir_identity(os.fstat(fd))
-        st = _regular_or_missing(fd, path.name, path)
+        folder = safe_files.dir_identity(os.fstat(fd))
+        st = safe_files.regular_or_missing(fd, path.name, path)
     finally:
         os.close(fd)
     if st is None:
         return ImportTarget(path, folder, None, None)
-    return ImportTarget(path, folder, _target_identity(st), stat.S_IMODE(st.st_mode))
+    return ImportTarget(path, folder, safe_files.target_identity(st),
+                        stat.S_IMODE(st.st_mode))
 
 
 def _open_parent(path):
@@ -528,7 +446,7 @@ def _open_parent(path):
     path = pathlib.Path(path)
     if path == pathlib.Path(CONFIG_DIR):
         return os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    return _open_import_folder(path.parent)
+    return open_config_folder(path.parent)
 
 
 def import_folder(path):
@@ -542,7 +460,7 @@ def import_folder(path):
     except FileNotFoundError:
         return FolderTarget(path, None, None)
     try:
-        parent = _dir_identity(os.fstat(fd))
+        parent = safe_files.dir_identity(os.fstat(fd))
         try:
             st = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
@@ -551,7 +469,7 @@ def import_folder(path):
         os.close(fd)
     if not stat.S_ISDIR(st.st_mode):
         raise OSError(errno.ENOTDIR, "not a folder (or a symbolic link)", str(path))
-    return FolderTarget(path, parent, _dir_identity(st))
+    return FolderTarget(path, parent, safe_files.dir_identity(st))
 
 
 def make_import_folder(target, parent=None):
@@ -573,7 +491,7 @@ def make_import_folder(target, parent=None):
     except OSError as e:
         raise WriteRefused(e.errno, f"can't be made: {e}", str(target.path)) from e
     try:
-        if _dir_identity(os.fstat(fd)) != expected:
+        if safe_files.dir_identity(os.fstat(fd)) != expected:
             raise WriteRefused(errno.ESTALE, "the folder it is in changed",
                                str(target.path))
         try:
@@ -581,10 +499,10 @@ def make_import_folder(target, parent=None):
         except OSError as e:
             raise WriteRefused(e.errno, f"can't be made: {e}", str(target.path)) from e
         try:
-            made = os.open(target.path.name, _DIR_FLAGS, dir_fd=fd)
+            made = os.open(target.path.name, safe_files.DIR_FLAGS, dir_fd=fd)
             try:
                 os.fchmod(made, 0o700)      # whatever the umask took away
-                identity = _dir_identity(os.fstat(made))
+                identity = safe_files.dir_identity(os.fstat(made))
                 os.fsync(made)
             finally:
                 os.close(made)
@@ -594,141 +512,6 @@ def make_import_folder(target, parent=None):
     finally:
         os.close(fd)
     return identity
-
-
-def _import_temp_name():
-    return f".understeer-import-{secrets.token_hex(8)}.part"
-
-
-def _own_temp(fd, path, *, prefix=None):
-    """(name, file descriptor) of a new temporary file of our own (0600)
-    in the folder fd: O_EXCL, so a name taken (by anything, also a
-    symlink or FIFO) is never opened, only another one tried. The
-    descriptor is kept open for as long as the file is used: it is what
-    tells the file as ours (_is_own_temp())."""
-    for _ in range(IMPORT_TEMP_TRIES):
-        name = (_import_temp_name() if prefix is None
-                else f"{prefix}{secrets.token_hex(8)}.part")
-        if name == path.name:
-            continue
-        try:
-            temp = os.open(name, _TEMP_FLAGS, 0o600, dir_fd=fd)
-        except FileExistsError:
-            continue
-        return name, temp
-    raise OSError(errno.EEXIST, "no free name for a temporary file", str(path.parent))
-
-
-def _is_own_temp(fd, name, temp):
-    """Whether name in the folder fd is (not through a symlink) the
-    regular file of the file descriptor temp, which must still be open:
-    while it is, its file isn't freed, so no other file can have its
-    device and inode number (a number freed may be given again at once).
-    Raises OSError (FileNotFoundError if nothing is there)."""
-    own = os.fstat(temp)
-    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-    return stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == (own.st_dev, own.st_ino)
-
-
-def _remove_own(fd, name, temp):
-    """Delete the temporary file name in the folder fd if it is still our
-    own: the file of the file descriptor temp, still open
-    (_is_own_temp()). Anything else there is left, also when that can't
-    be told. Returns "removed" on a successful unlink, "left" if the
-    entry is still observed as our file after a failed unlink, or
-    "unknown" if it could have been moved or replaced. Never raises an
-    OSError. A change between the check and unlink can go unnoticed."""
-    try:
-        if not _is_own_temp(fd, name, temp):
-            log.warning("Not deleted (not the file made here): %s", name)
-            return "unknown"
-        os.unlink(name, dir_fd=fd)
-    except FileNotFoundError:
-        return "unknown"
-    except OSError as e:
-        log.warning("Could not delete %s: %s", name, e)
-        try:
-            if _is_own_temp(fd, name, temp):
-                return "left"
-        except OSError:
-            pass
-        return "unknown"
-    return "removed"
-
-
-def _close_after_error(fd, what, *, published=None):
-    """Close the file descriptor fd while an error is on its way: an
-    error closing it is logged, not raised, so it doesn't hide that one
-    (and closing isn't tried again). If published is given, report the
-    close failure explicitly as occurring after publication."""
-    try:
-        os.close(fd)
-    except OSError as e:
-        if published is None:
-            log.warning("Could not close %s: %s", what, e)
-        else:
-            log.warning("Published %s, then could not close %s: %s", published, what, e)
-
-
-@contextmanager
-def _replace_file(path):
-    """Yield a binary stream and replace path once the finished file is synced.
-
-    Bind the directory without requiring read access or rejecting directory
-    symlinks. Close the stream before replacing, while retaining the fd that
-    identifies the file. The directory entry is not synced. Identity checks
-    can miss changes between the last check and replace or unlink.
-    """
-    if not path.name:
-        raise ValueError(f"{path} has no file name")
-    folder = os.open(path.parent, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
-    published = None
-    try:
-        directory = _dir_identity(os.fstat(folder))
-        name, temp = _own_temp(folder, path, prefix=".understeer-write-")
-        try:
-            out = os.fdopen(temp, "wb", closefd=False)
-            try:
-                yield out
-                out.flush()
-                os.fsync(temp)
-            except BaseException:
-                try:
-                    out.close()
-                except OSError as e:
-                    log.warning("Could not close the stream for %s: %s", path, e)
-                raise
-            out.close()
-            if _dir_identity(os.stat(path.parent)) != directory:
-                raise OSError(errno.ESTALE, "its folder changed", str(path))
-            if not _is_own_temp(folder, name, temp):
-                raise OSError(errno.ESTALE, "its temporary file was replaced", str(path))
-            os.replace(name, path.name, src_dir_fd=folder, dst_dir_fd=folder)
-            published = path
-        except BaseException as e:
-            # Only the name relative to the original directory is considered.
-            remainder = _remove_own(folder, name, temp)
-            if remainder == "left":
-                try:
-                    if _dir_identity(os.stat(path.parent)) == directory:
-                        e.part_left = path.parent / name
-                    else:
-                        remainder = "unknown"
-                except OSError:
-                    remainder = "unknown"
-            if remainder == "unknown":
-                e.part_unsure = True
-            raise
-        finally:
-            _close_after_error(temp, name, published=published)
-    finally:
-        _close_after_error(folder, path.parent, published=published)
-
-
-def _write_all(fd, data):
-    view = memoryview(data)
-    while view:
-        view = view[os.write(fd, view):]
 
 
 def write_import_file(target, data, folder=None):
@@ -756,39 +539,39 @@ def write_import_file(target, data, folder=None):
     if expected is None:
         raise WriteRefused(errno.ENOENT, "its folder is missing", str(path))
     try:
-        fd = _open_import_folder(path.parent)
+        fd = open_config_folder(path.parent)
     except OSError as e:
         raise WriteRefused(e.errno, f"not written: {e}", str(path)) from e
     try:
         try:
-            if _dir_identity(os.fstat(fd)) != expected:
+            if safe_files.dir_identity(os.fstat(fd)) != expected:
                 raise OSError(errno.ESTALE, "its folder changed since it was checked")
-            st = _regular_or_missing(fd, path.name, path)
-            if (None if st is None else _target_identity(st)) != target.seen:
+            st = safe_files.regular_or_missing(fd, path.name, path)
+            if (None if st is None else safe_files.target_identity(st)) != target.seen:
                 raise OSError(errno.ESTALE, "changed since it was checked")
-            name, temp = _own_temp(fd, path)
+            name, temp = safe_files.own_temp(fd, path)
         except OSError as e:
             raise WriteRefused(e.errno, f"not written: {e}", str(path)) from e
         # temp stays open until the file is put in place or deleted
         try:
             try:
-                _write_all(temp, data)
+                safe_files.write_all(temp, data)
                 os.fchmod(temp, 0o600 if target.mode is None
                           else target.mode & 0o777)
                 os.fsync(temp)
                 # Once more right before the replace, and that the
                 # temporary file is still our own
-                st = _regular_or_missing(fd, path.name, path)
-                if (None if st is None else _target_identity(st)) != target.seen:
+                st = safe_files.regular_or_missing(fd, path.name, path)
+                if (None if st is None else safe_files.target_identity(st)) != target.seen:
                     raise OSError(errno.ESTALE, "changed since it was checked")
-                if not _is_own_temp(fd, name, temp):
+                if not safe_files.is_own_temp(fd, name, temp):
                     raise OSError(errno.ESTALE, "its temporary file was replaced")
                 os.replace(name, path.name, src_dir_fd=fd, dst_dir_fd=fd)
             except OSError as e:
-                _remove_own(fd, name, temp)
+                safe_files.remove_own(fd, name, temp)
                 raise WriteRefused(e.errno, f"not written: {e}", str(path)) from e
         except BaseException:
-            _close_after_error(temp, name)
+            safe_files.close_after_error(temp, name)
             raise
         try:
             os.close(temp)
@@ -796,7 +579,7 @@ def write_import_file(target, data, folder=None):
         except OSError as e:
             raise WriteUnfinished(e.errno, f"written, but then: {e}", str(path)) from e
     except BaseException:
-        _close_after_error(fd, path.parent)
+        safe_files.close_after_error(fd, path.parent)
         raise
     try:
         os.close(fd)
@@ -813,9 +596,9 @@ def read_import_target(target, limit):
     if not isinstance(target, ImportTarget) or target.seen is None:
         raise TypeError(f"no ImportTarget of a file there: {target!r}")
     path = target.path
-    fd = _open_import_folder(path.parent)
+    fd = open_config_folder(path.parent)
     try:
-        if _dir_identity(os.fstat(fd)) != target.folder:
+        if safe_files.dir_identity(os.fstat(fd)) != target.folder:
             raise OSError(errno.ESTALE, "its folder changed since it was checked", str(path))
         f = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                     dir_fd=fd)
@@ -823,7 +606,7 @@ def read_import_target(target, limit):
         os.close(fd)
     try:
         st = os.fstat(f)
-        if not stat.S_ISREG(st.st_mode) or _target_identity(st) != target.seen:
+        if not stat.S_ISREG(st.st_mode) or safe_files.target_identity(st) != target.seen:
             raise OSError(errno.ESTALE, "changed since it was checked", str(path))
         chunks, size = [], 0
         while True:
@@ -834,7 +617,7 @@ def read_import_target(target, limit):
             if size > limit:
                 raise OSError(errno.EFBIG, "too large to make a safety copy of", str(path))
             chunks.append(chunk)
-        if _target_identity(os.fstat(f)) != target.seen:
+        if safe_files.target_identity(os.fstat(f)) != target.seen:
             raise OSError(errno.ESTALE, "changed while it was read", str(path))
         return b"".join(chunks)
     finally:
@@ -870,16 +653,6 @@ def read_axis_roles():
     before = {k: v for k, v in before.items()
               if isinstance(k, str) and isinstance(v, str) and v}
     return roles, before, state
-
-
-def load_axis_roles():
-    """{axis key: role} as the user assigned them."""
-    return read_axis_roles()[0]
-
-
-def load_roles_before_hidden():
-    """{axis key: role} of the hidden axes that had a role before."""
-    return read_axis_roles()[1]
 
 
 def save_axis_roles(roles, before_hidden=None, loaded=None):
@@ -954,15 +727,6 @@ def _set_setting(key, value, automatic=False):
                            loaded=state, automatic=automatic)
 
 
-def _file_name(name):
-    """name if it is a plain file name, else None. Keeps a games.json from
-    an import pointing outside the folders of presets and pictures."""
-    if isinstance(name, str) and name not in ("", ".", "..") and \
-            "/" not in name and "\0" not in name:
-        return name
-    return None
-
-
 def load_games():
     """Games with their preset, e.g.
     [{"game": "steam:284160", "name": "BeamNG.drive",
@@ -987,9 +751,9 @@ def read_games():
         if isinstance(g, dict) and isinstance(g.get("game"), str):
             games.append({"game": g["game"],
                           "name": str(g.get("name") or g["game"]),
-                          "preset": _file_name(g.get("preset")),
+                          "preset": safe_files.plain_name(g.get("preset")),
                           "auto": bool(g.get("auto", True))})
-            cover = _file_name(g.get("cover"))
+            cover = safe_files.plain_name(g.get("cover"))
             if cover:
                 games[-1]["cover"] = cover
             sgdb = g.get("steamgriddb")
@@ -1025,13 +789,13 @@ def save_prepared_games(data, loaded):
         try:
             _import_parts(path.parent)
             _ensure_game_directory(path.parent)
-            fd = _open_import_folder(path.parent)
+            fd = open_config_folder(path.parent)
             try:
-                _named_directory(path.parent, fd)
-                write_file(path, data)
-                _named_directory(path.parent, fd)
+                safe_files.named_directory(path.parent, fd)
+                safe_files.write_file(path, data)
+                safe_files.named_directory(path.parent, fd)
                 os.fsync(fd)
-                _named_directory(path.parent, fd)
+                safe_files.named_directory(path.parent, fd)
             finally:
                 os.close(fd)
         except OSError as e:
@@ -1048,67 +812,6 @@ def game_cover_path(game):
     name = game.get("cover")
     path = CUSTOM_COVER_DIR / name if name else None
     return path if path is not None and path.is_file() else None
-
-
-def set_game_cover(game, source):
-    """Copy the picture at source for game; returns its path. Raises OSError."""
-    suffix = pathlib.Path(source).suffix.lower() or ".img"
-    name = hashlib.sha1(game["game"].encode()).hexdigest()[:16] + suffix
-    path = CUSTOM_COVER_DIR / name
-    old = game_cover_path(game)
-    # The old picture goes only once the new one is there
-    write_file(path, pathlib.Path(source).read_bytes())
-    game["cover"] = name
-    if old is not None and old != path:
-        try:
-            old.unlink()
-        except OSError:
-            pass
-    return path
-
-
-def remove_game_cover(game):
-    """Forget the picture the user chose for a game and delete its copy."""
-    path = game_cover_path(game)
-    game.pop("cover", None)
-    if path is not None:
-        try:
-            path.unlink()
-        except OSError:
-            pass
-
-
-def file_seen(path):
-    """What identifies the file at path now (_file_seen()): (device,
-    inode, size, modification time), or the kind of error, e.g. once it
-    is gone. The same later: as far as can be told, the same file,
-    unchanged (no guarantee against a change that keeps all four)."""
-    return _file_seen(path)
-
-
-def write_new_file(path, data):
-    """Make the file path with data (bytes), never replacing anything:
-    written whole to a temporary *.part file of its own in the same
-    folder first, then linked to path, which fails if path is taken.
-    Returns file_seen() of what was made, to tell it later from a file
-    changed or put there by someone else. Raises OSError; the temporary
-    file is removed (one that can't be is logged; backups and the bin
-    leave *.part files out)."""
-    path = pathlib.Path(path)
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".understeer-new-",
-                                suffix=".part")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            st = os.fstat(f.fileno())
-        os.link(temp, path, follow_symlinks=False)
-    finally:
-        try:
-            os.unlink(temp)
-        except OSError as e:
-            log.warning("Could not delete %s: %s", temp, e)
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 PRESET_TRASH_SUFFIX = ".preset-trash"
@@ -1131,8 +834,8 @@ class PresetPublication(typing.NamedTuple):
 
 def _verified_preset_link(path, fd, temp, data):
     expected = os.fstat(temp)
-    target, copied = _read_bound_regular(path, fd)
-    if target.seen != _target_identity(expected) or copied != data:
+    target, copied = safe_files.read_bound_regular(path, fd)
+    if target.seen != safe_files.target_identity(expected) or copied != data:
         raise OSError(errno.ESTALE, "the published file could not be verified", str(path))
     return target
 
@@ -1145,15 +848,8 @@ def verify_preset_copy(target, data):
         raise OSError(errno.ESTALE, "the published file changed", str(target.path))
 
 
-def _named_directory(path, fd):
-    st = path.lstat()
-    if not stat.S_ISDIR(st.st_mode) or not os.path.samestat(st, os.fstat(fd)):
-        raise OSError(errno.ESTALE, "the directory changed", str(path))
-    return _dir_identity(st)
-
-
 def _preset_destination(path, fd):
-    _named_directory(path.parent, fd)
+    safe_files.named_directory(path.parent, fd)
     try:
         return os.stat(path.name, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
@@ -1178,10 +874,11 @@ def publish_preset_bytes(path, data):
     return _publish_exclusive(path, data, folder)
 
 
-def _game_publication_folder(path):
+def game_publication_folder(path):
     root = pathlib.Path(CONFIG_DIR)
     name = path.name
-    if _file_name(name) is None or any(ord(char) < 32 or ord(char) == 127 for char in name):
+    if safe_files.plain_name(name) is None or \
+            any(ord(char) < 32 or ord(char) == 127 for char in name):
         return None
     try:
         name.encode("utf-8")
@@ -1202,16 +899,16 @@ def _game_publication_folder(path):
 def _ensure_game_directory(root):
     """Make missing config directories and sync each containing directory."""
     try:
-        fd = os.open(root, _DIR_FLAGS)
+        fd = os.open(root, safe_files.DIR_FLAGS)
     except FileNotFoundError:
         _ensure_game_directory(root.parent)
-        parent = os.open(root.parent, _DIR_FLAGS)
+        parent = os.open(root.parent, safe_files.DIR_FLAGS)
         try:
-            _named_directory(root.parent, parent)
+            safe_files.named_directory(root.parent, parent)
             os.mkdir(root.name, 0o777, dir_fd=parent)
-            fd = os.open(root.name, _DIR_FLAGS, dir_fd=parent)
+            fd = os.open(root.name, safe_files.DIR_FLAGS, dir_fd=parent)
             try:
-                _named_directory(root, fd)
+                safe_files.named_directory(root, fd)
                 os.fsync(parent)
             finally:
                 os.close(fd)
@@ -1219,7 +916,7 @@ def _ensure_game_directory(root):
             os.close(parent)
     else:
         try:
-            _named_directory(root, fd)
+            safe_files.named_directory(root, fd)
         finally:
             os.close(fd)
 
@@ -1227,7 +924,7 @@ def _ensure_game_directory(root):
 def publish_game_bytes(path, data):
     """Publish a new game envelope or cover without replacing a name."""
     path = pathlib.Path(path)
-    folder = _game_publication_folder(path)
+    folder = game_publication_folder(path)
     if folder is None:
         return _publish_exclusive(path, data, False)
     try:
@@ -1256,9 +953,9 @@ def read_bound_file(path):
     changed while it was read, FileNotFoundError if it or its folder is
     missing. target.seen is what identifies exactly these bytes."""
     path = pathlib.Path(path)
-    fd = _open_import_folder(path.parent)
+    fd = open_config_folder(path.parent)
     try:
-        return _read_bound_regular(path, fd)
+        return safe_files.read_bound_regular(path, fd)
     finally:
         os.close(fd)
 
@@ -1275,20 +972,20 @@ def _publish_exclusive(path, data, folder):
         if folder is False:
             raise OSError(errno.EINVAL, "invalid publication path", str(path))
         if folder is None:
-            fd = _open_import_folder(root)
+            fd = open_config_folder(root)
         else:
             try:
-                fd = _open_import_folder(path.parent)
+                fd = open_config_folder(path.parent)
             except FileNotFoundError:
-                parent = _open_import_folder(root)
-                _named_directory(root, parent)
+                parent = open_config_folder(root)
+                safe_files.named_directory(root, parent)
                 os.mkdir(folder, 0o700, dir_fd=parent)
-                fd = os.open(folder, _DIR_FLAGS, dir_fd=parent)
+                fd = os.open(folder, safe_files.DIR_FLAGS, dir_fd=parent)
         if _preset_destination(path, fd) is not None:
             state = PublicationState.COLLISION
             raise FileExistsError(errno.EEXIST, "the name is taken", str(path))
 
-        name, temp = _own_temp(fd, path, prefix=".understeer-trash-")
+        name, temp = safe_files.own_temp(fd, path, prefix=".understeer-trash-")
         try:
             os.fchmod(temp, 0o600)
             with os.fdopen(temp, "wb", closefd=False) as out:
@@ -1296,8 +993,8 @@ def _publish_exclusive(path, data, folder):
                     raise OSError(errno.EIO, "short write", str(path))
                 out.flush()
                 os.fsync(temp)
-            _named_directory(path.parent, fd)
-            if not _is_own_temp(fd, name, temp):
+            safe_files.named_directory(path.parent, fd)
+            if not safe_files.is_own_temp(fd, name, temp):
                 raise OSError(errno.ESTALE, "the temporary file was replaced", str(path))
             state = PublicationState.UNKNOWN
             try:
@@ -1319,7 +1016,7 @@ def _publish_exclusive(path, data, folder):
         except (OSError, MemoryError) as e:
             failure = e
         finally:
-            cleaned = _remove_own(fd, name, temp) == "removed"
+            cleaned = safe_files.remove_own(fd, name, temp) == "removed"
             if not cleaned:
                 if state is PublicationState.COLLISION:
                     state = PublicationState.UNPUBLISHED
@@ -1332,7 +1029,7 @@ def _publish_exclusive(path, data, folder):
         if cleaned:
             os.fsync(fd)
             if parent is not None:
-                _named_directory(root, parent)
+                safe_files.named_directory(root, parent)
                 os.fsync(parent)
         if state is PublicationState.UNFINISHED and failure is None:
             state = PublicationState.UNKNOWN
@@ -1340,7 +1037,7 @@ def _publish_exclusive(path, data, folder):
                 raise OSError(errno.ESTALE, "the published file changed", str(path))
             state = PublicationState.CONFIRMED
         elif state is PublicationState.COLLISION:
-            _named_directory(path.parent, fd)
+            safe_files.named_directory(path.parent, fd)
     except (OSError, MemoryError) as e:
         failure = e
         if state is PublicationState.COLLISION and temp is not None:
@@ -1363,8 +1060,8 @@ def _publish_exclusive(path, data, folder):
 
 def copy_game_cover(game, source):
     """Copy the picture at source for game under a new name of its own
-    in CUSTOM_COVER_DIR (write_new_file(): nothing there is replaced);
-    returns (its path, file_seen() of it as made). Nothing else changes:
+    in CUSTOM_COVER_DIR (safe_files.write_new_file(): nothing there is
+    replaced); returns (its path, file_seen() of it as made). Nothing else changes:
     the game keeps the picture it has until the new name is saved as its
     "cover" (then delete_game_cover() the old one). Raises OSError."""
     source = pathlib.Path(source)
@@ -1373,18 +1070,18 @@ def copy_game_cover(game, source):
     stem = hashlib.sha1(game["game"].encode()).hexdigest()[:16]
     CUSTOM_COVER_DIR.mkdir(parents=True, exist_ok=True)
     path = CUSTOM_COVER_DIR / f"{stem}-{os.urandom(4).hex()}{suffix}"
-    return path, write_new_file(path, data)
+    return path, safe_files.write_new_file(path, data)
 
 
 def delete_game_cover(path, games=(), seen=None):
     """Delete a picture chosen for a game that is wanted no more, e.g. the
     old one once a new one is saved: only a file right in
     CUSTOM_COVER_DIR, and not while one of games (dicts as load_games()
-    gives them) still has it as its "cover"; with seen (file_seen() of it
+    gives them) still has it as its "cover"; with seen (safe_files.file_seen() of it
     when it was known), not if it is another file or changed since.
     Whether it is gone; if not, it stays and why is logged."""
     path = pathlib.Path(path)
-    if path.parent != CUSTOM_COVER_DIR or _file_name(path.name) is None:
+    if path.parent != CUSTOM_COVER_DIR or safe_files.plain_name(path.name) is None:
         log.warning("Picture %s not deleted: not one chosen for a game", path)
         return False
     if any(isinstance(g, dict) and g.get("cover") == path.name for g in games):
@@ -1392,7 +1089,7 @@ def delete_game_cover(path, games=(), seen=None):
         return False
     if not os.path.lexists(path):
         return True
-    if seen is not None and _file_seen(path) != seen:
+    if seen is not None and safe_files.file_seen(path) != seen:
         log.warning("Picture %s kept: it isn't the one known (changed or "
                     "put there meanwhile)", path.name)
         return False
@@ -1440,15 +1137,27 @@ def clean_note(note):
     return "\n".join(lines).strip()[:MAX_NOTE].rstrip() or None
 
 
-def _scan():
-    """[(name, path, folder)] of all presets, sorted by file name."""
+class ListedPreset(typing.NamedTuple):
+    """What the pages and menus show of a preset file."""
+    name: str
+    path: pathlib.Path
+    folder: typing.Optional[str]
+    note: typing.Optional[str]
+    versions: bool          # whether it holds earlier versions
+
+
+def read_presets():
+    """The ListedPreset of all presets, sorted by file name; each file is
+    read once."""
     if not CONFIG_DIR.exists():
         return []
     result = []
     for f in sorted(CONFIG_DIR.glob("*.json")):
         data = _listed(f)
         name = data.get("name") if isinstance(data.get("name"), str) else f.stem
-        result.append((name, f, clean_folder(data.get("folder"))))
+        result.append(ListedPreset(name, f, clean_folder(data.get("folder")),
+                                   clean_note(data.get("note")),
+                                   bool(preset_versions(data))))
     return result
 
 
@@ -1462,8 +1171,8 @@ def _listed(path):
     Its file keeps the folder stored in it, which shows again once the
     file can be read. Nothing is written."""
     try:
-        text = _read_regular(path)[1].decode("utf-8")
-        if _nested_deeper(text, MAX_PRESET_DEPTH):
+        text = safe_files.read_regular(path)[1].decode("utf-8")
+        if safe_files.nested_deeper(text, MAX_PRESET_DEPTH):
             return {}
         data = json.loads(text)
     except (OSError, ValueError, RecursionError):  # also JSONDecodeError, UnicodeDecodeError
@@ -1473,7 +1182,7 @@ def _listed(path):
 
 def list_presets():
     """[(name, path)] of all presets, sorted by file name."""
-    return [(name, path) for name, path, _folder in _scan()]
+    return [(p.name, p.path) for p in read_presets()]
 
 
 def _kept_folders():
@@ -1524,15 +1233,16 @@ def add_folder(folder, respell=True, strict=False):
     return _add_folder(folder, respell, strict)[0]
 
 
-def list_presets_by_folder(empty=False):
+def list_presets_by_folder(empty=False, presets=None):
     """[(folder, [(name, path)])]: first the presets without a folder
     (folder None, left out if there are none), then each folder by name;
-    with empty, also the kept folders without presets."""
+    with empty, also the kept folders without presets. presets:
+    read_presets(), if just read; else the files are read here."""
     groups, spelled = {}, {}        # "BeamNG" and "beamng" are one folder
-    for name, path, folder in _scan():
-        key = folder.casefold() if folder is not None else None
-        spelled.setdefault(key, folder)
-        groups.setdefault(key, []).append((name, path))
+    for p in read_presets() if presets is None else presets:
+        key = p.folder.casefold() if p.folder is not None else None
+        spelled.setdefault(key, p.folder)
+        groups.setdefault(key, []).append((p.name, p.path))
     if empty:
         for folder in _kept_folders():
             spelled.setdefault(folder.casefold(), folder)
@@ -1572,14 +1282,6 @@ def preset_note(path):
     return clean_note(_listed(path).get("note"))
 
 
-def preset_notes():
-    """{path: note} of all presets with a note."""
-    if not CONFIG_DIR.exists():
-        return {}
-    notes = {path: preset_note(path) for path in CONFIG_DIR.glob("*.json")}
-    return {path: note for path, note in notes.items() if note is not None}
-
-
 class PresetVersion(typing.NamedTuple):
     """Values a preset held before others were saved into it."""
     index: int          # its place in the "history" of the file
@@ -1606,14 +1308,6 @@ def preset_versions(data):
     return versions
 
 
-def presets_with_versions():
-    """The paths of all presets that hold earlier versions."""
-    if not CONFIG_DIR.exists():
-        return set()
-    return {path for path in CONFIG_DIR.glob("*.json")
-            if preset_versions(_listed(path))}
-
-
 def _with_history(data, old, file_name, without=None):
     """data, what a preset file is to hold instead of old (parse_preset();
     None: no file yet), with the values of old as the newest of its earlier
@@ -1638,7 +1332,8 @@ def _with_history(data, old, file_name, without=None):
     if values and values != data["values"]:
         entry = {"replaced": int(time.time()), "values": values}
         # The preset and the list are around it
-        if not _nested_deeper(_preset_text(entry, file_name), MAX_PRESET_DEPTH - 2):
+        if not safe_files.nested_deeper(_preset_text(entry, file_name),
+                                        MAX_PRESET_DEPTH - 2):
             history.insert(0, entry)
     if history:
         data["history"] = history[:MAX_VERSIONS]
@@ -1671,7 +1366,7 @@ def _lenient_preset(text, what):
     whose "values", if there, is an object. Raises ValueError (also
     json.loads()' own), with what in the message of its own."""
     # Not in the try below: refused before json.loads() is given the text
-    if _nested_deeper(text, MAX_PRESET_DEPTH):
+    if safe_files.nested_deeper(text, MAX_PRESET_DEPTH):
         raise ValueError(f"{what} is nested too deeply to be a preset")
     try:
         data = json.loads(text)
@@ -1718,11 +1413,11 @@ def write_preset(path, name, values, folder=KEEP):
     if note:
         data["note"] = note
     try:
-        old = parse_preset(_read_regular(path)[1], pathlib.Path(path).name)
+        old = parse_preset(safe_files.read_regular(path)[1], pathlib.Path(path).name)
     except (OSError, ValueError):       # also a new preset
         old = None
     data = _with_history(data, old, pathlib.Path(path).name)
-    write_file(path, json.dumps(data, indent=2))
+    safe_files.write_file(path, json.dumps(data, indent=2))
     return folder_kept
 
 
@@ -1781,14 +1476,14 @@ def parse_preset(raw, what="the preset file"):
     data is kept, not how a number was written or digits beyond a float's
     precision. Lists and objects nested deeper than MAX_PRESET_DEPTH (the
     preset object counted) are refused before json.loads() reads them,
-    the same on every Python (_nested_deeper()); text within the limit
+    the same on every Python (safe_files.nested_deeper()); text within the limit
     can still be refused by json.loads() itself."""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as e:
         raise ValueError(f"{what} can't be read as a preset: {e}") from None
     # Not in the try below, which would take it for an error of json
-    if _nested_deeper(text, MAX_PRESET_DEPTH):
+    if safe_files.nested_deeper(text, MAX_PRESET_DEPTH):
         raise ValueError(f"{what} is nested too deeply to be a preset")
     try:
         data = json.loads(text, object_pairs_hook=_no_duplicates,
@@ -1872,7 +1567,7 @@ def update_preset(path, name, values, expected, folder=KEEP):
                                      old, path.name))
     # All of the text first: if it can't be made, nothing is written
     text = _preset_text(data, path.name)
-    write_file(path, text)
+    safe_files.write_file(path, text)
     if folder is not KEEP and clean_folder(folder):
         # kept once the preset leaves
         data.folder_kept = _add_folder(folder, respell=False)[1]
@@ -1904,7 +1599,7 @@ def restore_preset_version(path, expected, version):
                   if v[1:] == version[1:]), None)
     data = _with_history({**old, "values": version.values}, old, path.name,
                          without=index)
-    write_file(path, _preset_text(data, path.name))
+    safe_files.write_file(path, _preset_text(data, path.name))
     return data
 
 
@@ -2077,9 +1772,10 @@ def rename_folder(old, new):
     if old is None:
         return 0
     old_key = old.casefold()
-    moves = [_plan_preset_folder(path, new, listed=folder)
-             for _name, path, folder in _scan()
-             if folder is not None and folder.casefold() == old_key and folder != new]
+    moves = [_plan_preset_folder(p.path, new, listed=p.folder)
+             for p in read_presets()
+             if p.folder is not None and p.folder.casefold() == old_key
+             and p.folder != new]
 
     def change(names):
         kept = [name for name in names if name.casefold() != old_key]
@@ -2112,12 +1808,12 @@ def delete_folder(folder):
 
 def _preset_folder_is_empty(folder, fd):
     directory = pathlib.Path(CONFIG_DIR)
-    _named_directory(directory, fd)
+    safe_files.named_directory(directory, fd)
     names = {name for name in os.listdir(fd) if name.endswith(".json")}
     observed = []
     for name in sorted(names):
         try:
-            target, data = _read_bound_regular(directory / name, fd)
+            target, data = safe_files.read_bound_regular(directory / name, fd)
             record = check_preset(data, name)
         except (OSError, ValueError):
             return False
@@ -2128,7 +1824,7 @@ def _preset_folder_is_empty(folder, fd):
         if member is not None and member.casefold() == folder.casefold():
             return False
         observed.append(target)
-    return (all(_bound_target(target.path, fd) == target for target in observed)
+    return (all(safe_files.bound_target(target.path, fd) == target for target in observed)
             and names == {name for name in os.listdir(fd) if name.endswith(".json")})
 
 
@@ -2137,7 +1833,7 @@ def forget_empty_preset_folder(folder):
     folder = clean_folder(folder)
     if folder is None:
         return False
-    fd = _open_import_folder(CONFIG_DIR)
+    fd = open_config_folder(CONFIG_DIR)
     try:
         if not _preset_folder_is_empty(folder, fd):
             return False
@@ -2168,7 +1864,9 @@ def forget_empty_preset_folder(folder):
 # the next step; a change seen stops it there, with the files as they are.
 # Not atomic: between a check and the step after it another program can
 # still change a file (no compare-and-swap), and one put back with the
-# same bytes counts as unchanged. No fsync, no journal.
+# same bytes counts as unchanged. The new file, then games.json are made
+# durable (fsync) before the old file is removed: after a power failure at
+# least one of the two is there whole. No journal: it can leave both.
 _UNKNOWN = object()     # a file that is there, but can't be read as a file
 
 
@@ -2237,55 +1935,11 @@ class PresetRenameIncomplete(Exception):
                 and not self.part_unsure)
 
 
-def _read_regular(path, follow=True, *, dir_fd=None):
-    """(stat, bytes) of the regular file at path, read through one file
-    descriptor, opened without blocking (a FIFO put there can't hang it);
-    follow=False: not through a symlink at path. Raises
-    FileNotFoundError if nothing is there, else OSError, also for a
-    file that isn't a regular one."""
-    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
-    if not follow:
-        flags |= os.O_NOFOLLOW
-    fd = os.open(path, flags) if dir_fd is None else os.open(path, flags, dir_fd=dir_fd)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", str(path))
-        chunks = []
-        while True:
-            chunk = os.read(fd, 1 << 16)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        return st, b"".join(chunks)
-    finally:
-        os.close(fd)
-
-
-def _bound_target(path, fd):
-    """Observe a regular file through its directory, still at the named path."""
-    directory = _named_directory(path.parent, fd)
-    st = _regular_or_missing(fd, path.name, path)
-    if st is None:
-        return ImportTarget(path, directory, None, None)
-    return ImportTarget(path, directory, _target_identity(st),
-                        stat.S_IMODE(st.st_mode))
-
-
-def _read_bound_regular(path, fd):
-    """Read the whole regular file and check that its identity still matches."""
-    st, data = _read_regular(path.name, follow=False, dir_fd=fd)
-    target = _bound_target(path, fd)
-    if target.seen != _target_identity(st) or len(data) != st.st_size:
-        raise OSError(errno.ESTALE, "the file changed while it was read", str(path))
-    return target, data
-
-
 def _snapshot(path):
     """The bytes of the file at path now; None if nothing is there,
     _UNKNOWN if it can't be read (never equal to bytes or None)."""
     try:
-        return _read_regular(path)[1]
+        return safe_files.read_regular(path)[1]
     except FileNotFoundError:
         return None
     except OSError:
@@ -2293,33 +1947,6 @@ def _snapshot(path):
 
 
 MAX_GAMES_DEPTH = 64    # lists and objects in each other in games.json
-
-
-def _nested_deeper(text, limit):
-    """Whether the JSON text nests lists and objects deeper than limit:
-    the outermost one is at depth 1, each one in it a level deeper.
-    Brackets in strings don't count. One pass, no recursion; stops at the
-    first bracket too deep. No check of the syntax: json.loads() does
-    that (broken text within the limit is left to it)."""
-    depth = 0
-    in_string = escaped = False
-    for ch in text:
-        if in_string:
-            if escaped:
-                escaped = False         # any escaped character: \" \\ \u...
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-        elif ch == '"':
-            in_string = True
-        elif ch == "[" or ch == "{":
-            depth += 1
-            if depth > limit:
-                return True
-        elif ch == "]" or ch == "}":
-            depth = max(depth - 1, 0)   # closing too many hides no depth
-    return False
 
 
 def _games_parse(raw):
@@ -2333,7 +1960,7 @@ def _games_parse(raw):
     except UnicodeDecodeError as e:
         raise GamesFileError(f"{GAMES_FILE.name} can't be read: {e}") from None
     # Not in the try below: GamesFileError is a ValueError
-    if _nested_deeper(text, MAX_GAMES_DEPTH):
+    if safe_files.nested_deeper(text, MAX_GAMES_DEPTH):
         raise GamesFileError(f"{GAMES_FILE.name} is nested too deeply")
     try:
         data = json.loads(text, object_pairs_hook=_no_duplicates,
@@ -2377,7 +2004,7 @@ def _target_state(path, ident, data):
     "unknown". Not through a symlink, without blocking on a FIFO, the
     bytes through the descriptor checked."""
     try:
-        st, now = _read_regular(path, follow=False)
+        st, now = safe_files.read_regular(path, follow=False)
     except FileNotFoundError:
         return "gone"
     except OSError as e:
@@ -2426,19 +2053,28 @@ class _Rename:
         if error is not None:   # E3: no other step, at most taken back
             self._compensate()
             raise self._incomplete(error)
+        try:
+            safe_files.sync_folder(self.new_path.parent)
+        except OSError as e:
+            self._compensate()
+            raise self._incomplete(str(e)) from e
         if self.games_text is not None:
             problem = self._changed(self.games_raw)                         # V2
             if problem:
                 self._compensate()
                 raise self._incomplete(problem)
             try:
-                write_file(GAMES_FILE, self.games_text)
+                safe_files.write_file(GAMES_FILE, self.games_text)
             except OSError as e:
                 self.part_left = getattr(e, "part_left", None)
                 self.part_unsure = getattr(e, "part_unsure", False)
                 self._compensate()
                 raise self._incomplete(str(e)) from e
             self.games_written = True
+            try:
+                safe_files.sync_folder(GAMES_FILE.parent)
+            except OSError as e:    # the old file stays: games may still use it
+                raise self._incomplete(str(e)) from e
         problem = self._changed(self.games_after)                           # V3
         if problem:
             raise self._incomplete(problem)
@@ -2452,9 +2088,9 @@ class _Rename:
 
     def _publish(self):
         """Make the new file: all of it written to a temporary file of its
-        own in the same folder, then linked to the new name, which never
-        replaces a file there. Raises OSError with nothing left, or
-        PresetRenameIncomplete if the temporary file is left."""
+        own in the same folder, fsync()ed, then linked to the new name,
+        which never replaces a file there. Raises OSError with nothing left,
+        or PresetRenameIncomplete if the temporary file is left."""
         fd, temp = tempfile.mkstemp(dir=self.new_path.parent,
                                     prefix=".understeer-rename-", suffix=".tmp")
         self.temp = pathlib.Path(temp)
@@ -2469,6 +2105,7 @@ class _Rename:
                     raise OSError(errno.EIO, "writing made no progress",
                                   str(self.temp))
                 view = view[written:]
+            os.fsync(fd)
         except OSError as e:
             error = e
         try:
@@ -2641,13 +2278,13 @@ def rename_preset(path, new_name):
         now = _snapshot(path)
         if now != raw:
             raise _changed_meanwhile(path, now)
-        write_file(path, text)
+        safe_files.write_file(path, text)
         return path
     if os.path.lexists(new_path):
         raise FileExistsError(new_path.name)
     body = _preset_text(renamed, new_path.name).encode("utf-8")
     try:
-        games_raw = _read_regular(GAMES_FILE)[1]
+        games_raw = safe_files.read_regular(GAMES_FILE)[1]
     except FileNotFoundError:
         games_raw = None
     except OSError as e:

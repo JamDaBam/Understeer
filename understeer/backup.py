@@ -66,7 +66,7 @@ import weakref
 import zipfile
 import zlib
 
-from . import config
+from . import config, safe_files
 
 FORMAT = 1
 MANIFEST = "understeer-backup.json"
@@ -166,7 +166,7 @@ def export(dest):
     presets_dir, settings_dir, covers_dir = _folders()
     dest = pathlib.Path(dest)
     counts = {"presets": 0, "games": len(config.load_games()), "covers": 0}
-    with config._replace_file(dest) as out:
+    with safe_files.replace_file(dest) as out:
         z = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED)
         try:
             z.writestr(MANIFEST, json.dumps(
@@ -203,7 +203,7 @@ def _portable_app_settings(path):
     """app.json without LOCAL_ONLY_SETTINGS and PRIVATE_SETTINGS, as JSON
     text; None if there is none or it holds no settings (a damaged file
     isn't exported: an import would refuse the whole file for it)."""
-    app = config.load_json(path)
+    app = safe_files.load_json(path)
     if not isinstance(app, dict):
         return None
     return json.dumps({k: v for k, v in app.items()
@@ -751,14 +751,6 @@ def _readme(manifest):
     return "\n".join(lines)
 
 
-def _fsync_folder(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _make_log_folder(top):
     """Make the log folder top (0700) and the folders above it that are
     missing (as pathlib's mkdir(parents=True) does), the entry of each
@@ -773,7 +765,7 @@ def _make_log_folder(top):
             os.mkdir(folder, 0o700 if folder == top else 0o777)
         except FileExistsError:
             pass
-        _fsync_folder(folder.parent)
+        safe_files.sync_folder(folder.parent)
 
 
 def _check_folder(st, path, private):
@@ -843,7 +835,7 @@ def _publish(archive, manifest):
     its own, fsync()ed, linked to its name, the folder fsync()ed; then
     read back and checked (_check_published()). The temporary file's
     descriptor stays open until then: it tells the file as ours
-    (config._is_own_temp()). Returns (path, identity, SHA-256, folder
+    (safe_files.is_own_temp()). Returns (path, identity, SHA-256, folder
     identities (_safety_folder())). Raises OSError; once published,
     naming the copy (also as its attribute made), which stays; an error
     closing a file once another error is on its way is logged, not
@@ -861,19 +853,19 @@ def _publish(archive, manifest):
                         view = view[os.write(temp_fd, view):]
                     os.fchmod(temp_fd, 0o600)
                     os.fsync(temp_fd)
-                    if not config._is_own_temp(fd, temp, temp_fd):
+                    if not safe_files.is_own_temp(fd, temp, temp_fd):
                         raise OSError(errno.ESTALE, "its temporary file was replaced")
                     name = _link_free(fd, temp, folder)
                 finally:
-                    config._remove_own(fd, temp, temp_fd)
+                    safe_files.remove_own(fd, temp, temp_fd)
                 os.fsync(fd)
                 identity = _check_published(fd, name, temp_fd, archive, digest, manifest)
             except BaseException:
-                config._close_after_error(temp_fd, temp)
+                safe_files.close_after_error(temp_fd, temp)
                 raise
             os.close(temp_fd)
         except BaseException:
-            config._close_after_error(fd, folder)
+            safe_files.close_after_error(fd, folder)
             raise
         os.close(fd)
     except OSError as e:
@@ -958,9 +950,9 @@ def _check_published(fd, name, temp_fd, archive, digest, manifest):
         own = os.fstat(temp_fd)
         if (st.st_dev, st.st_ino) != (own.st_dev, own.st_ino):
             raise OSError(errno.ESTALE, "isn't the file written")
-        identity = config._target_identity(st)
+        identity = safe_files.target_identity(st)
         _check_held(lambda n: os.read(f, n), len(archive), digest, "what was written")
-        if config._target_identity(os.fstat(f)) != identity:
+        if safe_files.target_identity(os.fstat(f)) != identity:
             raise OSError(errno.ESTALE, "changed while it was read back")
     finally:
         os.close(f)
@@ -1017,10 +1009,10 @@ def _copy_unchanged(path, places, identity, size, digest):
     finally:
         os.close(fd)
     try:
-        if config._target_identity(_check_file(f, "published")) != identity:
+        if safe_files.target_identity(_check_file(f, "published")) != identity:
             raise OSError(errno.ESTALE, "isn't the file published")
         _check_held(lambda n: os.read(f, n), size, digest, "what was published")
-        if config._target_identity(os.fstat(f)) != identity:
+        if safe_files.target_identity(os.fstat(f)) != identity:
             raise OSError(errno.ESTALE, "changed while it was read")
     finally:
         os.close(f)

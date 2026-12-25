@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import USER_AGENT, config
+from . import USER_AGENT, safe_files
 # fetch() below is this module's own
 from .fetch import Error as _FetchError, open_https as _open_https, \
     read_body as _read_body, release as _release
@@ -211,7 +211,7 @@ def download(url, dest):
     data = fetch(url)
     dest = pathlib.Path(dest)
     try:
-        config.write_file(dest, data)
+        safe_files.write_file(dest, data)
     except OSError as e:
         raise Error("save", str(e)) from e
     return dest

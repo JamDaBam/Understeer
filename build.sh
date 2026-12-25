@@ -59,11 +59,11 @@ EOF
 chmod +x AppDir/AppRun
 
 echo "=== Step 5: Getting the packaging tools ==="
-# Pinned build tools (README, "Build tools"): the continuous URLs are moving
-# upstream references, the SHA-256 values pin the exact files that were
-# checked. A different file stops the build until a maintainer reviews it
-# and updates the value here; nothing is ever accepted or replaced by
-# itself. The tools run on an x86-64 build machine.
+# Pinned build tools (docs/development.md, "Build tools"): the continuous
+# URLs are moving upstream references, the SHA-256 values pin the exact
+# files that were checked. A different file stops the build until a
+# maintainer reviews it and updates the value here; nothing is ever
+# accepted or replaced by itself. The tools run on an x86-64 build machine.
 TOOL="appimagetool-x86_64.AppImage"
 TOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
 TOOL_SHA256="e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03"

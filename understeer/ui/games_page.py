@@ -4,7 +4,7 @@ import pathlib
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from .. import config, games, steamgriddb, trash
+from .. import config, games, safe_files, steamgriddb, trash
 from ..i18n import _
 from . import cover_search, files, layout, tasks
 from . import look_prefs as prefs
@@ -248,7 +248,27 @@ class GamesPage:
         self.key_entry.saved_elsewhere()
 
     # -- tiles ---------------------------------------------------------------
-    def refresh(self):
+    def _what_shows(self, presets):
+        """What the tiles show of presets (config.read_presets()) and the
+        games: the same games, as objects (a tile holds its game), with the
+        same in them."""
+        return ([(p.folder, p.name, p.path) for p in presets],
+                [(id(g), self._relevant(g)) for g in self.games],
+                set(self.running))
+
+    def presets_changed(self, presets):
+        """The presets are shown anew: the tiles here only if they would
+        show something else, not e.g. once another preset is active."""
+        if self._what_shows(presets) != self._shown:
+            self.refresh(presets)
+
+    def refresh(self, presets=None):
+        """Build all tiles anew. presets: config.read_presets(), if just
+        read; else the files are read here."""
+        if presets is None:
+            presets = config.read_presets()
+        self._shown = self._what_shows(presets)
+        self._shown_games = list(self.games)    # kept, so no id() is used again
         self.flow.remove_all()
         self.selection.available([g["game"] for g in self.games])
         add = layout.dashed_tile("list-add-symbolic", _("Add Game…"),
@@ -257,14 +277,14 @@ class GamesPage:
         self.flow.append(add)
         # In the order of the menus, a preset in a folder as "Folder – Name";
         # both cut on their own, so a long folder can't hide the name
-        presets = [(_("{folder} – {name}").format(folder=short(folder, 20),
+        choices = [(_("{folder} – {name}").format(folder=short(folder, 20),
                                                   name=short(name, 28))
                     if folder else short(name, 48), path, name)
-                   for folder, group in config.list_presets_by_folder()
+                   for folder, group in config.list_presets_by_folder(presets=presets)
                    for name, path in group]
         for game in self.games:
             self.flow.append(self.selection.wrap(
-                self._game_tile(game, presets), game["game"]))
+                self._game_tile(game, choices), game["game"]))
 
     def _cover_file(self, game):
         """The picture to show: chosen by the user, else Steam's cover."""
@@ -274,8 +294,8 @@ class GamesPage:
             path = games.find_cover(appid, config.COVER_DIR)
         return path
 
-    def _cover(self, game):
-        path = self._cover_file(game)
+    def _cover(self, game, path):
+        """The picture at path (_cover_file()), or why there is none."""
         # Not by itself while the window holds them back (after an import
         # stopped partway, until the user asks for covers: search_covers())
         if path is None and not self.window._covers_held \
@@ -315,8 +335,9 @@ class GamesPage:
         box.append(inner)
         return box
 
-    def _game_menu(self, game):
-        """The ⋮ button on a cover: picture and remove actions."""
+    def _game_menu(self, game, cover):
+        """The ⋮ button on a cover (_cover_file()): picture and remove
+        actions."""
         group = Gio.SimpleActionGroup()
 
         def add(name, callback):
@@ -336,7 +357,7 @@ class GamesPage:
         if config.game_cover_path(game) is not None:
             pictures.append(_("Use Steam Cover") if _steam_appid(game)
                             else _("Remove Picture"), "game.remove-cover")
-        elif self._cover_file(game) is None and self._can_download(game):
+        elif cover is None and self._can_download(game):
             pictures.append(_("Download Cover"), "game.find-cover")
         pictures.append(_("Search SteamGridDB…"), "game.steamgriddb")
         menu.append_section(None, pictures)
@@ -362,10 +383,11 @@ class GamesPage:
         if running:
             tile.add_css_class("running")
 
+        cover = self._cover_file(game)      # once: it looks through Steam's files
         overlay = Gtk.Overlay()
-        overlay.set_child(self._cover(game))
+        overlay.set_child(self._cover(game, cover))
         if not self.selection.active:           # a check mark is there then
-            overlay.add_overlay(self._game_menu(game))
+            overlay.add_overlay(self._game_menu(game, cover))
         if running:
             badge = Gtk.Label(label=_("Running"), halign=Gtk.Align.START,
                               valign=Gtk.Align.START)
@@ -753,7 +775,7 @@ class GamesPage:
             return False
         before = self._copy()
         old = config.game_cover_path(game)
-        old_seen = config.file_seen(old) if old is not None else None
+        old_seen = safe_files.file_seen(old) if old is not None else None
         game["cover"] = new.name
         if steamgriddb is not None:
             game["steamgriddb"] = steamgriddb
@@ -781,7 +803,7 @@ class GamesPage:
             return
         before = self._copy()
         old = config.game_cover_path(game)
-        old_seen = config.file_seen(old) if old is not None else None
+        old_seen = safe_files.file_seen(old) if old is not None else None
         game.pop("cover", None)
         if not self._save(before):
             return
@@ -1052,6 +1074,8 @@ class GamesPage:
 
         def search():
             state["timer"] = 0
+            if box.closed:                      # nobody sees the answer
+                return False
             term = name_row.get_text().strip()
             state["search"] += 1
             search_id = state["search"]

@@ -20,10 +20,10 @@ Nor can it be seen whether a game shows something on the display through
 the Fanatec SDK: then whoever writes last wins. So this only writes when
 asked to and never by itself.
 """
-import errno
 import logging
-import os
 import unicodedata
+
+from . import sysfs
 
 log = logging.getLogger("understeer.display")
 
@@ -40,11 +40,9 @@ UNSUPPORTED = "unsupported"     # a character the display can't show
 POINT = "point"                 # a point or comma that follows no character
 TOO_LONG = "too_long"           # more than POSITIONS positions
 
-# How write() ended
-OK = "ok"
-UNAVAILABLE = "unavailable"     # no display file (any more): unplugged?
-DENIED = "denied"               # no permission
-FAILED = "failed"               # refused, or another error
+# How write() ended, see sysfs.write()
+OK, UNAVAILABLE, DENIED, FAILED = (sysfs.OK, sysfs.UNAVAILABLE, sysfs.DENIED,
+                                   sysfs.FAILED)
 
 
 def check_text(text):
@@ -99,33 +97,12 @@ def write(path, text):
     data = text.encode("ascii")
     if len(data) > MAX_BYTES:
         return FAILED
-    try:
-        # Without O_CREAT: a display file that is gone is not made anew.
-        # O_TRUNC, as "echo >" uses, means nothing to sysfs.
-        fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
-    except OSError as e:
-        return _failure(path, e)
-    try:
-        # One write: the driver takes each write as a whole text.
-        written = os.write(fd, data)
-    except OSError as e:
-        return _failure(path, e)
-    finally:
-        os.close(fd)
-    if written != len(data):
-        log.warning("Display took only %d of %d bytes", written, len(data))
-        return FAILED
-    log.info("Display: wrote %r", text)
-    return OK
-
-
-def _failure(path, e):
-    log.warning("Could not write to the display %s: %s", path, e.strerror or e)
-    if e.errno in (errno.ENOENT, errno.ENODEV, errno.ENXIO):
-        return UNAVAILABLE      # ENODEV: the wheelbase went while writing
-    if e.errno in (errno.EACCES, errno.EPERM):
-        return DENIED
-    return FAILED
+    result, why = sysfs.write(path, data)
+    if result == OK:
+        log.info("Display: wrote %r", text)
+    else:
+        log.warning("Could not write to the display %s: %s", path, why)
+    return result
 
 
 def clear(path):

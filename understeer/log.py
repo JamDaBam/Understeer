@@ -21,7 +21,6 @@ from . import DATA_DIR
 _state = os.environ.get("XDG_STATE_HOME") or str(pathlib.Path.home() / ".local" / "state")
 LOG_DIR = pathlib.Path(_state) / "Understeer"
 LOG_FILE = LOG_DIR / "understeer.log"
-PREVIOUS_LOG_FILE = LOG_DIR / "understeer.previous.log"
 MAX_BYTES = 5 * 1024 * 1024         # per session; dragging a slider logs a lot
 FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 

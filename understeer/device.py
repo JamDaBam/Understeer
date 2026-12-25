@@ -43,7 +43,7 @@ OLD_UDEV_RULES = (
     'SUBSYSTEM=="hid", DRIVER=="fanatec", RUN+="/bin/sh -c \'chmod 666 /sys%p/rumble 2>/dev/null\'"\n'
     "\n"
     'LABEL="fanatec_tuner_end"\n',
-    # README and the app until this version
+    # README and the app until 2.4.0-beta.4
     'ACTION!="add|change", GOTO="fanatec_tuner_end"\n'
     "\n"
     'SUBSYSTEM=="ftec_tuning", RUN+="/bin/sh -c \'find /sys%p -type f -exec chmod 666 {} +\'"\n'
@@ -347,18 +347,6 @@ def read_slot(path):
         return 0 if text == "auto" else int(text)
     except (OSError, ValueError):
         return None
-
-
-def read_advanced_mode(path):
-    """Whether the tuning menu is in Advanced mode: True, False for
-    Standard, None if path (the advanced_mode file) can't be read or holds
-    something else.
-
-    hid-fanatecff writes "1" or "0" there (hid-ftecff-tuning.c); before the
-    wheelbase has reported its settings it says 0.
-    """
-    value = read_int(path)
-    return bool(value) if value in (0, 1) else None
 
 
 # -- Telling whether tuning settings may be written --------------------------

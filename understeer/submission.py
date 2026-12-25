@@ -28,7 +28,6 @@ from .device import DIRECT_DRIVE, WHEEL_BASES
 from .settings import SETTINGS, SETTINGS_BY_ID
 
 MAX_ENTRY_BYTES = 16 * 1024     # far above what the field limits allow
-REQUIRED = ("name", "game", "wheelbase", "author", "description")
 # The names Understeer shows for the wheelbases it knows, and their drive
 WHEELBASE_DRIVES = {name: "direct_drive" if pid in DIRECT_DRIVE else "belt"
                     for pid, name in WHEEL_BASES.items()}
@@ -89,21 +88,14 @@ def _text(value, field, limit, problems, max_lines=1):
     return text
 
 
-def _private(field, text, private_words, problems, warnings):
-    """Refuse web, e-mail and file addresses; warn about words the
-    caller knows are private (e.g. the login name) and serial-like codes."""
+def _private(field, text, problems, warnings):
+    """Refuse web, e-mail and file addresses; warn about serial-like codes."""
     if URL_RE.search(text):
         problems.append(Problem(field, "web_address"))
     elif EMAIL_RE.search(text):
         problems.append(Problem(field, "email_address"))
     elif PATH_RE.search(text):
         problems.append(Problem(field, "file_path"))
-    folded = text.casefold()
-    for word in private_words:
-        if isinstance(word, str) and len(word.strip()) >= 3 \
-                and word.strip().casefold() in folded:
-            warnings.append(Problem(field, "private_word"))
-            break
     if CODE_RE.search(text):
         warnings.append(Problem(field, "looks_like_serial"))
 
@@ -197,8 +189,7 @@ def _read_back(entry, values):
 
 
 def prepare(name, values, *, author, game, wheelbase, description, tags=(),
-            drive=None, torque_nm=None, entry_id=None, taken_ids=(),
-            private_words=()):
+            drive=None, torque_nm=None, entry_id=None, taken_ids=()):
     """The Submission of the local preset (name, values), or raises
     Invalid with every problem found.
 
@@ -208,8 +199,7 @@ def prepare(name, values, *, author, game, wheelbase, description, tags=(),
     each known wheelbase has exactly one; a different one is refused.
     torque_nm is never filled in: a wheelbase doesn't say its torque.
     entry_id: the id to use, else suggest_id() avoiding taken_ids (the ids
-    of the catalog). private_words: words the caller knows are private,
-    such as the login name, to warn about; they aren't put anywhere."""
+    of the catalog)."""
     problems, warnings = [], []
     clean = {
         "name": _text(name, "name", sharing.MAX_NAME, problems),
@@ -224,7 +214,7 @@ def prepare(name, values, *, author, game, wheelbase, description, tags=(),
         clean["name"] = None
     for field in ("name", "game", "author", "description"):
         if clean[field]:
-            _private(field, clean[field], private_words, problems, warnings)
+            _private(field, clean[field], problems, warnings)
 
     if wheelbase is None or (isinstance(wheelbase, str) and not wheelbase.strip()):
         problems.append(Problem("wheelbase", "required"))

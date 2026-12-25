@@ -280,13 +280,6 @@ def test_ordinary_text_is_no_personal_data(text):
     assert submit(description=text).warnings == ()
 
 
-def test_private_words_are_warned_about_but_not_used():
-    result = submit(author="arne", description="My setup",
-                    private_words=["arne", "nobara-pc", "", "ab"])
-    assert result.warnings == (Problem("author", "private_word"),)
-    assert "nobara-pc" not in submission.entry_json(result.entry)
-
-
 def test_serial_like_codes_are_warned_about():
     result = submit(description="Base 0123ABCD4567EF89 works fine")
     assert result.warnings == (Problem("description", "looks_like_serial"),)
@@ -437,8 +430,7 @@ from understeer import submission
 events = []
 sys.addaudithook(lambda event, args: events.append(event))
 result = submission.prepare("GT3", {"FF": 70, "SEN": 900}, author="A",
-    game="G", wheelbase="CSL DD", description="D", tags=["x"],
-    private_words=["someone"])
+    game="G", wheelbase="CSL DD", description="D", tags=["x"])
 submission.entry_json(result.entry)
 try:
     submission.prepare("GT3", {"FF": 700}, author="A", game="G",

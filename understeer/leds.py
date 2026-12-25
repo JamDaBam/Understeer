@@ -15,13 +15,12 @@ driver, for RGB LEDs it is what was last written to the files. Nothing here
 runs by itself; every write is a click in the dialog or a step of the short
 test sequence, which the dialog drives and can cancel.
 """
-import errno
 import logging
 import os
 import re
 from dataclasses import dataclass
 
-from . import capabilities
+from . import capabilities, sysfs
 
 BASE = "base"       # on the wheelbase
 RIM = "rim"         # on the steering wheel
@@ -31,10 +30,9 @@ REV = "rev"
 LEFT_FLAG = "left"
 RIGHT_FLAG = "right"
 
-OK = "ok"
-UNAVAILABLE = "unavailable"     # file gone: unplugged, wheel taken off?
-DENIED = "denied"               # no permission
-FAILED = "failed"               # refused, or another error
+# How writing ended, see sysfs.write()
+OK, UNAVAILABLE, DENIED, FAILED = (sysfs.OK, sysfs.UNAVAILABLE, sysfs.DENIED,
+                                   sysfs.FAILED)
 
 # Test colours by the channels they light, in the order offered
 COLORS = (
@@ -188,28 +186,11 @@ def is_on(state):
                 and (state.intensity is None or any(state.intensity)))
 
 
-def _failure(path, e):
-    log.warning("Could not write LED %s: %s", path, e.strerror or e)
-    if e.errno in (errno.ENOENT, errno.ENODEV, errno.ENXIO):
-        return UNAVAILABLE
-    if e.errno in (errno.EACCES, errno.EPERM):
-        return DENIED
-    return FAILED
-
-
 def _write(path, text):
-    try:
-        # Without O_CREAT: a file that is gone is not made anew.
-        fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
-    except OSError as e:
-        return _failure(path, e)
-    try:
-        os.write(fd, text.encode("ascii"))
-    except OSError as e:
-        return _failure(path, e)
-    finally:
-        os.close(fd)
-    return OK
+    result, why = sysfs.write(path, text.encode("ascii"))
+    if result != OK:
+        log.warning("Could not write LED %s: %s", path, why)
+    return result
 
 
 def write_state(led, state):
