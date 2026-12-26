@@ -25,7 +25,7 @@ The header bar switches between four views:
 |---|---|
 | *Tuning* | Changing the settings of the wheelbase |
 | *Presets* | Saving, applying and sharing complete setups |
-| *Games* | Giving each game its preset |
+| *Games* | Giving each game its preset, starting games |
 | *Diagnostics* | Checking wheel, pedals, buttons and LEDs |
 
 The header bar also has the tuning slot, the *Presets* menu and a button to undo your changes. Everything else is in the *Preferences* (main menu or Ctrl+,).
@@ -235,14 +235,27 @@ Understeer has to be running, the wheelbase has to be connected, and its setting
 
 Where the answer is no, apply the preset yourself, e.g. from the *Presets* menu.
 
-A game that is gone for less than 10 seconds and comes back doesn't count as started again, as some launchers restart it. If Steam starts it anew, it counts at once.
+A game that is gone for less than 10 seconds and comes back doesn't count as started again, as some launchers restart it. If Steam starts it anew, or you click *Start*, it counts at once.
 
 If the preset set for a game no longer exists, Understeer tells you when the game starts, also with a notification of the desktop. Choose another one on the *Games* page then.
 
 ### Adding games
 
 - **Steam games** are found by themselves, in all libraries of native, Flatpak and Snap Steam.
-- **Other games** (Lutris, Heroic, Wine, native) are recognised by their program. Pick it from the running programs or choose its file.
+- **Other games** (Lutris, Heroic, Wine, native) are recognised by their program. Pick it from the running programs or choose its file. To change it later, use *Change Program…* in the ⋮ menu on the picture.
+
+If a game has a launcher of its own, you can also choose the launcher as its program. The game then counts as running, and its preset is applied, as soon as the launcher opens. That only fits if the launcher stays open while you play. If the program you choose is already running, that doesn't count as the game starting.
+
+### Starting games
+
+*Start* on a tile starts the game with Steam. Its preset is applied as described above, once the program of the game runs.
+
+Only one game can be started at a time: while one of the games on the page starts or runs, the button of that game says so and *Start* is greyed out on the others. If a started game isn't seen running within 30 seconds, e.g. because its launcher is still open, *Start* can be clicked again.
+
+- **Steam games** can be started right away.
+- **Other games** have to be in Steam as a non-Steam game (in Steam: *Games → Add a Non-Steam Game to My Library*). The first time you click *Start*, choose which entry in Steam is this game. To change it later, use *Choose Steam Entry…* in the ⋮ menu on the picture.
+
+Without any non-Steam game in Steam, the tiles of other games have no *Start* button.
 
 ### Pictures
 

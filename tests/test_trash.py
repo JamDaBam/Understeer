@@ -1240,6 +1240,13 @@ def test_the_original_picture_is_told_from_one_changed_meanwhile(home, tmp_path)
         home / "trash" / f"{plain.item_id}.json"]
 
 
+def test_the_steam_entry_of_a_game_comes_back(home):
+    game = {"game": "process:a", "name": "N", "preset": None, "auto": True,
+            "shortcut": 3047947957}
+    copy = trash.bin_game(game)
+    assert trash.read_game(copy.item_id, []).game == game
+
+
 @pytest.mark.parametrize("stored", [
     {"game": "steam:1", "preset": None, "auto": True},
     {"game": "steam:1", "name": 5, "preset": None, "auto": True},
@@ -1247,8 +1254,9 @@ def test_the_original_picture_is_told_from_one_changed_meanwhile(home, tmp_path)
     {"game": "steam:1", "name": "N", "preset": None, "auto": "yes"},
     {"game": "steam:1", "name": "N", "preset": None, "auto": True, "cover": "a/b.png"},
     {"game": "steam:1", "name": "N", "preset": None, "auto": True, "steamgriddb": -1},
+    {"game": "process:a", "name": "N", "preset": None, "auto": True, "shortcut": 0},
 ], ids=["no-name", "name-not-text", "preset-not-text", "auto-not-bool",
-        "cover-not-a-name", "bad-steamgriddb"])
+        "cover-not-a-name", "bad-steamgriddb", "bad-shortcut"])
 def test_a_stored_game_that_is_incomplete_isnt_put_back(home, stored):
     entry = _preset_entry(home, "broken", kind="game", game=stored)
     before = entry.read_bytes(), safe_files.file_seen(entry)

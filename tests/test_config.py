@@ -5128,6 +5128,15 @@ def test_read_bound_file_reads_only_plain_regular_files(covers, tmp_path, kind):
     assert (outside.read_bytes(), safe_files.file_seen(outside)) == before
 
 
+@pytest.mark.parametrize("stored, kept", [
+    (3047947957, True), (0, False), (-1, False), (2 ** 32, False), (True, False),
+    ("5", False), (5.0, False), (None, False)])
+def test_the_steam_entry_of_a_game_is_read_only_if_valid(games, stored, kept):
+    entry = {"game": "process:a", "name": "A", "preset": None, "auto": True}
+    _games_file(games, [dict(entry, shortcut=stored)])
+    assert config.load_games() == [dict(entry, shortcut=stored) if kept else entry]
+
+
 @pytest.mark.parametrize("fail_sync", [False, True])
 def test_prepared_games_write_syncs_after_publishing_the_exact_bytes(
         games, monkeypatch, fail_sync):

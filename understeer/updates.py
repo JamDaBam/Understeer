@@ -766,12 +766,14 @@ def _close(fd):
         pass
 
 
-def restart_command(appimage, pid, environ=os.environ):
-    """(argv, env) that start appimage again once process pid has ended:
-    Understeer runs only once, so the new one must wait for the old one."""
+def outside_environment(environ=os.environ):
+    """environ without what the AppImage set for itself: for programs that
+    aren't Understeer's own."""
     env = {k: v for k, v in environ.items()
            if k not in ("APPDIR", "APPIMAGE", "ARGV0", "OWD")}
     old = environ.get("APPDIR")
+    if old:
+        env.pop("PYTHONSAFEPATH", None)
     if old and env.get("PYTHONPATH"):
         kept = [p for p in env["PYTHONPATH"].split(os.pathsep)
                 if p and not p.startswith(old)]
@@ -779,6 +781,13 @@ def restart_command(appimage, pid, environ=os.environ):
             env["PYTHONPATH"] = os.pathsep.join(kept)
         else:
             del env["PYTHONPATH"]
+    return env
+
+
+def restart_command(appimage, pid, environ=os.environ):
+    """(argv, env) that start appimage again once process pid has ended:
+    Understeer runs only once, so the new one must wait for the old one."""
+    env = outside_environment(environ)
     script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2"'
     return ["sh", "-c", script, "sh", str(pid), appimage], env
 

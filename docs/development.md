@@ -50,7 +50,7 @@ Run the app from a checkout with `python3 -m understeer` (needs PyGObject with G
 | `github_form.py` | The address of the submission form on GitHub, filled in |
 | `trash.py` | The trash for deleted presets and games |
 | `names.py` | Long names cut short for menus and messages |
-| `games.py` | Installed Steam games, their covers and which games are running |
+| `games.py` | Installed Steam games, their covers, which games are running and how Steam starts them |
 | `steamgriddb.py` | Searching covers on SteamGridDB |
 | `fetch.py` | Getting one small file from a fixed address: the catalog and the list of releases |
 | `log.py` | Session log file |

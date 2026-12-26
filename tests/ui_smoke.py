@@ -14833,6 +14833,150 @@ def steps(win):
                  if isinstance(w, Gtk.Label)]
         check("Command & Conquer Remastered" in texts, f"name with & shown: {texts}")
     yield "Steam names with &", steam_names
+
+    def start_games():
+        """Start on a tile: a Steam game at once, another one once its entry
+        in Steam is chosen, and asked again when that is gone. Nothing is
+        really started: the handing over is a stand-in."""
+        from understeer import games
+        page = win.games_page
+        info = sys.modules["understeer.ui.games_page"].Gio.AppInfo
+        real = games.steam_shortcuts, info.launch_default_for_uri_async
+        kept, running = page.games, page.running
+        rally = games.Shortcut(3047947957, "Test Rally", '"lutris"')
+        other = games.Shortcut(5, "Another & Game", "x")
+        entries, uris = [other, rally], []
+        games.steam_shortcuts = lambda: list(entries)
+        info.launch_default_for_uri_async = lambda uri, *a: uris.append(uri)
+        page.games = [
+            dict(game="steam:284160", name="Test Drive", preset=None, auto=True),
+            dict(game="process:test-rally", name="Test Rally", preset=None, auto=True)]
+        page._save = lambda *a, **k: True               # games.json stays as it is
+
+        def label(game_id):
+            return page._start_buttons[game_id].get_label()
+
+        def rows():
+            dialog = win.get_visible_dialog()
+            return [w for w in walk(dialog) if hasattr(w, "shortcut")] if dialog else []
+
+        def choose(row):
+            row.get_ancestor(Gtk.ListBox).emit("row-activated", row)
+        try:
+            page.refresh()
+            drive = page._start_buttons["steam:284160"]
+            check(drive.get_sensitive() and label("steam:284160") == "Start", "can start")
+            drive.emit("clicked")
+            check(uris == ["steam://rungameid/284160"] and not drive.get_sensitive()
+                  and label("steam:284160") == "Starting…", f"started: {uris}")
+            page._start(page.games[0])
+            page._start(page.games[1])
+            check(len(uris) == 1 and not rows()
+                  and not page._start_buttons["process:test-rally"].get_sensitive()
+                  and label("process:test-rally") == "Start",
+                  f"neither twice nor another one: {uris}")
+            page.set_running({"steam:284160"})
+            page._start(page.games[1])
+            check(page._starting is None and not page._start_timer and not rows()
+                  and not any(b.get_sensitive() for b in page._start_buttons.values())
+                  and "Test Drive" in
+                  page._start_buttons["process:test-rally"].get_tooltip_text(),
+                  "no game while one runs")
+            badges = [w for w in walk(page.flow) if "running-badge" in w.get_css_classes()]
+            check(label("steam:284160") == "Running" and not badges
+                  and "game-running" in
+                  page._start_buttons["steam:284160"].get_css_classes()
+                  and label("process:test-rally") == "Start",
+                  "the button of the game that runs says so, not the picture")
+            page.set_running({"process:not-listed"})
+            check(all(b.get_sensitive() for b in page._start_buttons.values()),
+                  "all can start again")
+            page._start_buttons["process:test-rally"].emit("clicked")
+            check([r.shortcut for r in rows()] == [rally, other] and len(uris) == 1
+                  and [r.get_subtitle() for r in rows()] == ["Same name", ""],
+                  f"asked, the same name first: {[r.shortcut for r in rows()]}")
+            choose(rows()[0])
+            check(uris[1:] == ["steam://rungameid/13090836795258568704"]
+                  and page.games[1]["shortcut"] == rally.appid, f"chosen, started: {uris}")
+            close_dialogs(win)
+            page._end_start()
+            win._game_watch.running.add("process:test-rally")   # gone a moment ago
+            page._start(page.games[1])
+            check(len(uris) == 3 and not rows(), f"remembered: {uris}")
+            check("process:test-rally" not in win._game_watch.running,
+                  "started anew: its preset is applied again")
+            page._end_start()
+            entries.remove(rally)
+            page._start(page.games[1])
+            check(len(uris) == 3 and [r.shortcut for r in rows()] == [other]
+                  and "no longer in Steam" in win.get_visible_dialog().get_body(),
+                  "asked again once the entry is gone")
+            close_dialogs(win)
+            entries.clear()
+            page._start(page.games[1])
+            check(len(uris) == 3 and "Steam has no entry" in toast(), f"told: {toast()!r}")
+            del page.games[1]["shortcut"]
+            page.refresh()
+            check(list(page._start_buttons) == ["steam:284160"],
+                  "no button without any entry in Steam")
+            page.set_running({"process:test-rally"})
+            check(len([w for w in walk(page.flow)
+                       if "running-badge" in w.get_css_classes()]) == 1,
+                  "without a button, the picture says that it runs")
+        finally:
+            close_dialogs(win)
+            games.steam_shortcuts, info.launch_default_for_uri_async = real
+            del page._save
+            page.games, page.running = kept, running
+            page._end_start()
+            page.refresh()
+    yield "start games", start_games
+
+    def change_program():
+        """Another program for a game: one that runs already doesn't count
+        as started, one another game has is refused."""
+        from understeer import games
+        page, watch = win.games_page, win._game_watch
+        real = games.running_games, games.running_programs
+        kept, running = page.games, page.running
+        watched, watch.running = watch.running, {"process:rally"}
+        games.running_games = lambda: {"process:launcher"}
+        games.running_programs = lambda: [("Launcher.exe", "Z:/Launcher.exe")]
+        page.games = [dict(game="process:rally", name="Test Rally", preset=None,
+                           auto=True, shortcut=5),
+                      dict(game="process:other", name="Other", preset=None, auto=True)]
+        page._save = lambda *a, **k: True               # games.json stays as it is
+        game = page.games[0]
+        try:
+            page.refresh()
+            page._ask_program(game)
+            dialog = win.get_visible_dialog()
+            entries = [w for w in walk(dialog) if isinstance(w, Adw.EntryRow)]
+            check([e.get_text() for e in entries] == ["rally"],
+                  f"only the program, as it is: {[e.get_text() for e in entries]}")
+            row = next(w for w in walk(dialog) if hasattr(w, "program"))
+            row.get_ancestor(Gtk.ListBox).emit("row-activated", row)
+            dialog.emit("response", "add")
+            check(game == dict(game="process:launcher", name="Test Rally", preset=None,
+                               auto=True, shortcut=5), f"changed, the rest kept: {game}")
+            check(watch.running == {"process:launcher"} == page.running
+                  and watch.update({"process:launcher"})[0] == set(),
+                  f"runs, but wasn't started: {watch.running}")
+            page._change_program(game, "process:other")
+            check(game["game"] == "process:launcher" and "Other" in toast(),
+                  f"not the program of another game: {toast()!r}")
+            page._change_program(game, "process:closed")
+            check(game["game"] == "process:closed" and not page.running
+                  and watch.update({"process:closed"})[0] == {"process:closed"},
+                  "started later: that counts")
+        finally:
+            close_dialogs(win)
+            games.running_games, games.running_programs = real
+            del page._save
+            watch.running = watched
+            page.games, page.running = kept, running
+            page.refresh()
+    yield "change the program of a game", change_program
     yield "close the game list", lambda: close_dialogs(win)
 
     def live_input():

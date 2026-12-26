@@ -1,10 +1,11 @@
 """The Games page: one tile per game with its cover and preset."""
 import logging
+import os
 import pathlib
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from .. import config, games, safe_files, steamgriddb, trash
+from .. import config, games, safe_files, steamgriddb, trash, updates
 from ..i18n import _
 from . import cover_search, files, layout, tasks
 from . import look_prefs as prefs
@@ -13,6 +14,7 @@ from .names import cap_row, full_name_tip, label_factory, name_label, short
 from .selection import Selection
 
 log = logging.getLogger("understeer.games")
+START_SECONDS = 30      # how long to wait for a started game to be seen running
 
 
 def _steam_appid(game):
@@ -38,6 +40,10 @@ class GamesPage:
         self._downloading = set()   # ids of games whose cover is being fetched
         self._failed = set()        # ... or that had no cover online
         self._search = None         # counts of a search the user started
+        self._starting = None       # id of the game just started (_launch())
+        self._start_timer = 0       # ... until it runs or this ends
+        self._start_buttons = {}    # {id: the button of its tile}
+        self._shortcuts = []        # games.steam_shortcuts(), if of use here
         roots = games.steam_roots()
         log.info("Steam installations: %s", ", ".join(map(str, roots)) or "none")
         for root in roots:
@@ -96,6 +102,8 @@ class GamesPage:
     # -- state ---------------------------------------------------------------
     def set_running(self, running):
         """Ids of running games that are on this page."""
+        if self._starting in running:
+            self._end_start()
         if running != self.running:
             self.running = set(running)
             self.refresh()
@@ -270,6 +278,9 @@ class GamesPage:
         self._shown = self._what_shows(presets)
         self._shown_games = list(self.games)    # kept, so no id() is used again
         self.flow.remove_all()
+        self._start_buttons = {}
+        self._shortcuts = (games.steam_shortcuts() if any(
+            _steam_appid(g) is None for g in self.games) else [])
         self.selection.available([g["game"] for g in self.games])
         add = layout.dashed_tile("list-add-symbolic", _("Add Game…"),
                                  clicked=self._ask_game)
@@ -285,6 +296,7 @@ class GamesPage:
         for game in self.games:
             self.flow.append(self.selection.wrap(
                 self._game_tile(game, choices), game["game"]))
+        self._update_start_buttons()
 
     def _cover_file(self, game):
         """The picture to show: chosen by the user, else Steam's cover."""
@@ -349,6 +361,8 @@ class GamesPage:
         add("remove-cover", lambda: self._remove_cover(game))
         add("find-cover", lambda: self.search_covers([game]))
         add("steamgriddb", lambda: cover_search.CoverSearch(self, game))
+        add("program", lambda: self._ask_program(game))
+        add("shortcut", lambda: self._ask_shortcut(game, games.steam_shortcuts()))
         add("remove", lambda: self._remove_games([game]))
 
         menu = Gio.Menu()
@@ -361,6 +375,10 @@ class GamesPage:
             pictures.append(_("Download Cover"), "game.find-cover")
         pictures.append(_("Search SteamGridDB…"), "game.steamgriddb")
         menu.append_section(None, pictures)
+        if _steam_appid(game) is None:
+            menu.append(_("Change Program…"), "game.program")
+        if _steam_appid(game) is None and self._shortcuts:
+            menu.append(_("Choose Steam Entry…"), "game.shortcut")
         menu.append(_("Delete Game"), "game.remove")
 
         button = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu,
@@ -388,7 +406,9 @@ class GamesPage:
         overlay.set_child(self._cover(game, cover))
         if not self.selection.active:           # a check mark is there then
             overlay.add_overlay(self._game_menu(game, cover))
-        if running:
+        can_start = (games.start_uri(game) is not None
+                     or _steam_appid(game) is None and bool(self._shortcuts))
+        if running and not can_start:           # else the start button says so
             badge = Gtk.Label(label=_("Running"), halign=Gtk.Align.START,
                               valign=Gtk.Align.START)
             badge.add_css_class("running-badge")
@@ -430,7 +450,153 @@ class GamesPage:
         auto.set_tooltip_text(_("Apply the preset as soon as the game starts"))
         auto.connect("toggled", lambda c: self._set_auto(game, c.get_active()))
         tile.append(auto)
+        if can_start:
+            # What it says and its colour: _update_start_buttons(). At the
+            # bottom, so all line up also beside a name of two lines
+            start = Gtk.Button(vexpand=True, valign=Gtk.Align.END)
+            start.connect("clicked", lambda b: self._start(game))
+            self._start_buttons[game["game"]] = start
+            tile.append(start)
         return tile
+
+    # -- starting --------------------------------------------------------------
+    def _start_blocked(self):
+        """Why no game can be started now, None if one can: only one at a
+        time, so not while a game here starts or runs."""
+        for game in self.games:
+            if game["game"] in self.running:
+                return _("“{name}” is running. Close it before you start "
+                         "a game.").format(name=short(game["name"]))
+        for game in self.games:
+            if game["game"] == self._starting:
+                return _("“{name}” is being started").format(name=short(game["name"]))
+        return None
+
+    def _update_start_buttons(self):
+        """Start, Starting… and Running, in this order, on the button of a
+        game; those of the others are greyed out meanwhile."""
+        blocked = self._start_blocked()
+        for game_id, button in self._start_buttons.items():
+            running = game_id in self.running
+            button.set_label(_("Running") if running else
+                             _("Starting…") if game_id == self._starting
+                             else _("Start"))
+            # Like Apply on a preset, or green like the frame of the tile
+            button.set_css_classes(["game-running" if running else "suggested-action"])
+            button.set_tooltip_text(blocked or _("Start this game with Steam"))
+            button.set_sensitive(blocked is None and not self.selection.active)
+
+    def _end_start(self):
+        """The game started runs, didn't start or wasn't seen in time."""
+        if self._start_timer:
+            GLib.source_remove(self._start_timer)
+        self._starting, self._start_timer = None, 0
+        self._update_start_buttons()
+
+    def _start(self, game):
+        """Start game with Steam. One not from Steam needs the entry it has
+        there: asked for the first time, and again once it is gone. Its
+        preset is applied when the game is seen running, as always."""
+        if self._start_blocked() is not None:
+            return
+        if _steam_appid(game) is None:
+            found = games.steam_shortcuts()
+            if game.get("shortcut") not in [s.appid for s in found]:
+                self._ask_shortcut(game, found, start=True)
+                return
+        self._launch(game)
+
+    def _launch(self, game):
+        """Hand the start over to Steam. Whether the game comes up isn't
+        known here (e.g. a launcher of its own opens first): until it is
+        seen running, for START_SECONDS at most, no game can be started."""
+        game_id, uri = game["game"], games.start_uri(game)
+        if uri is None:
+            return
+        log.info("Starting %s: %s", game["name"], uri)
+
+        def not_seen():
+            log.info("%s not seen running %d s after its start", game["name"],
+                     START_SECONDS)
+            self._start_timer = 0       # it ends by itself
+            self._end_start()
+            return GLib.SOURCE_REMOVE
+
+        def done(_source, result):
+            try:
+                Gio.AppInfo.launch_default_for_uri_finish(result)
+            except GLib.Error as e:
+                log.warning("Could not start %s: %s", game["name"], e.message)
+                if self._starting == game_id:
+                    self._end_start()
+                self.window._notify(_("Could not start “{name}”: Steam could "
+                                      "not be opened.").format(name=short(game["name"])))
+
+        self.window._game_watch.forget(game_id)     # its preset is applied again
+        self._starting = game_id
+        self._start_timer = GLib.timeout_add_seconds(START_SECONDS, not_seen)
+        self._update_start_buttons()
+        # Steam, if it isn't open yet, gets nothing of the AppImage's own
+        context = self.window.get_display().get_app_launch_context()
+        outside = updates.outside_environment()
+        for name, value in os.environ.items():
+            if name not in outside:
+                context.unsetenv(name)
+            elif outside[name] != value:
+                context.setenv(name, outside[name])
+        Gio.AppInfo.launch_default_for_uri_async(uri, context, None, done)
+
+    def _ask_shortcut(self, game, found, start=False):
+        """Let the user choose which of found (games.steam_shortcuts()) is
+        game, those of the same name first; start: and start it then."""
+        if not found:
+            self.window._notify(_("Steam has no entry for “{name}”. Add it there "
+                                  "as a non-Steam game first.").format(
+                                      name=short(game["name"])))
+            return
+        same = game["name"].strip().casefold()
+        found = sorted(found, key=lambda s: s.name.strip().casefold() != same)
+        body = _("Which game in Steam is “{name}”? Understeer remembers "
+                 "your choice.").format(name=short(game["name"]))
+        if start and game.get("shortcut"):
+            body = _("The entry chosen before is no longer in Steam.") + " " + body
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        listbox.add_css_class("boxed-list")
+        for shortcut in found:
+            row = cap_row(Adw.ActionRow(
+                title=shortcut.name, activatable=True, use_markup=False,
+                subtitle=_("Same name") if shortcut.name.strip().casefold() == same
+                else ""))
+            row.shortcut = shortcut
+            listbox.append(row)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                    propagate_natural_height=True,
+                                    max_content_height=320)
+        scroll.set_child(listbox)
+        dialog = Adw.AlertDialog(heading=_("Choose Steam Entry"), body=body)
+        dialog.set_extra_child(scroll)
+        dialog.add_response("cancel", _("Cancel"))
+
+        def on_row(_listbox, row):
+            dialog.close()
+            if self._set_shortcut(game, row.shortcut) and start:
+                self._start(game)
+
+        listbox.connect("row-activated", on_row)
+        dialog.present(self.window)
+
+    def _set_shortcut(self, game, shortcut):
+        """Remember the entry of game in Steam; whether it was saved."""
+        if not any(g is game for g in self.games) or not self._can_save():
+            return False
+        before = self._copy()
+        log.info("Steam entry of %s set to %s (%d)", game["name"],
+                 shortcut.name, shortcut.appid)
+        game["shortcut"] = shortcut.appid
+        if not self._save(before):
+            return False
+        self.refresh()
+        return True
 
     def _set_preset(self, game, preset):
         if not self._can_save():
@@ -452,7 +618,7 @@ class GamesPage:
     def _relevant(game):
         """What of a game counts when games.json is read back."""
         return (game["game"], game["name"], game["preset"], game["auto"],
-                game.get("cover"), game.get("steamgriddb"))
+                game.get("cover"), game.get("steamgriddb"), game.get("shortcut"))
 
     def _prepare_games(self, games):
         checked = [trash.check_game(game) for game in games]
@@ -725,6 +891,37 @@ class GamesPage:
         self.games.sort(key=lambda g: g["name"].lower())
         if self._save(before):
             self.refresh()
+
+    def _change_program(self, game, game_id):
+        """Recognise game (not from Steam) by another program from now on,
+        e.g. by its launcher. One that runs already doesn't count as
+        started: its preset isn't written while the user only sets this up."""
+        old = game["game"]
+        if game_id == old or not self._listed(game):
+            return
+        other = next((g for g in self.games if g["game"] == game_id), None)
+        if other is not None:
+            self.window._notify(_("“{name}” already uses this program").format(
+                name=short(other["name"])))
+            return
+        if not self._can_save():
+            return
+        before = self._copy()
+        game["game"] = game_id
+        if not self._save(before):
+            return
+        log.info("Program of %s changed from %s to %s", game["name"], old, game_id)
+        if self._starting == old:
+            self._end_start()
+        try:
+            active = games.is_running(game_id, games.running_games())
+        except OSError as e:
+            log.warning("Could not look for running games: %s", e)
+            active = False
+        watch = self.window._game_watch
+        watch.replace(old, game_id, active)
+        self.running = watch.shown()
+        self.refresh()
 
     # -- own pictures --------------------------------------------------------
     def _choose_cover(self, game):
@@ -1115,8 +1312,9 @@ class GamesPage:
         listbox.connect("row-activated", lambda lb, row: choose(row))
         return box
 
-    def _ask_program(self):
-        """Add a game not started by Steam, recognised by its program."""
+    def _ask_program(self, game=None):
+        """Add a game not started by Steam, recognised by its program; or
+        choose another program for game."""
         fields = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         fields.add_css_class("boxed-list")
         name = Adw.EntryRow(title=_("Name"))
@@ -1125,11 +1323,16 @@ class GamesPage:
         pick.add_css_class("flat")
         pick.set_tooltip_text(_("Choose Program File…"))
         program.add_suffix(pick)
-        fields.append(name)
+        if game is None:
+            fields.append(name)
+            suggestions = self._name_suggestions(name)
+        else:
+            program.set_text(game["game"].partition(":")[2])
         fields.append(program)
-        suggestions = self._name_suggestions(name)
 
-        hint = Gtk.Label(label=_("Is the game running? Then pick it here:"),
+        hint = Gtk.Label(label=_("Is the game running? Then pick it here:")
+                         if game is None else
+                         _("Is the program running? Then pick it here:"),
                          xalign=0, wrap=True)
         hint.add_css_class("dim-label")
         hint.set_margin_top(10)
@@ -1176,16 +1379,22 @@ class GamesPage:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         if not self.window._narrow:
             box.set_size_request(420, -1)
-        for w in (fields, suggestions, hint, search_box, scroll):
+        for w in ((fields, suggestions, hint, search_box, scroll) if game is None
+                  else (fields, hint, search_box, scroll)):
             box.append(w)
         dialog = Adw.AlertDialog(
+            heading=_("Change Program"),
+            body=_("“{name}” counts as running while this program runs, and "
+                   "its preset is applied when the program starts. That can "
+                   "also be the launcher of the game.").format(
+                       name=short(game["name"]))) if game else Adw.AlertDialog(
             heading=_("Add Other Program"),
             body=_("For games not started by Steam. Understeer recognises them "
                    "by their program file. For Windows games (Wine, Proton, "
                    "Lutris, Heroic) that is the game's .exe, not the launcher."))
         dialog.set_extra_child(box)
         dialog.add_response("cancel", _("Cancel"))
-        dialog.add_response("add", _("Add"))
+        dialog.add_response("add", _("Add") if game is None else _("Change"))
         dialog.set_default_response("add")
         dialog.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
         dialog.set_response_enabled("add", False)
@@ -1208,6 +1417,10 @@ class GamesPage:
 
         def on_response(d, response):
             key = games.program_key(program.get_text())
+            if game is not None:
+                if response == "add" and key:
+                    self._change_program(game, f"process:{key}")
+                return
             suggestions.closed = True
             if response == "add" and key:
                 self._add(f"process:{key}", name.get_text().strip() or key,
