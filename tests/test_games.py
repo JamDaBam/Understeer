@@ -106,6 +106,125 @@ def test_no_steam(tmp_path, monkeypatch):
     assert games.find_cover("805550") is None
 
 
+def test_a_program_replaced_while_it_runs_isnt_started():
+    now = [0.0]
+    watch = games.StartWatch(10, clock=lambda: now[0])
+    assert watch.update({"process:game"}) == ({"process:game"}, set())
+    watch.replace("process:game", "process:launcher", True)
+    assert watch.update({"process:launcher"}) == (set(), set())
+    watch.replace("process:launcher", "process:game", False)
+    now[0] = 60.0
+    assert watch.update(set()) == (set(), set())
+    assert watch.update({"process:game"}) == ({"process:game"}, set())
+
+
+def test_a_game_gone_is_shown_shorter_than_it_counts_as_running():
+    now = [0.0]
+    watch = games.StartWatch(10, clock=lambda: now[0])
+    watch.update({"process:game"})
+    now[0] = 2.0
+    watch.update(set())
+    assert watch.shown() == {"process:game"}        # not at the first look
+    now[0] = 4.0
+    assert watch.update(set()) == (set(), set())
+    assert watch.shown() == set() and watch.running == {"process:game"}
+    # A launcher that restarts it: shown again, but not started again
+    assert watch.update({"process:game"}) == (set(), set())
+    assert watch.shown() == {"process:game"}
+
+
+def test_a_game_the_user_starts_anew_counts_as_started():
+    now = [0.0]
+    watch = games.StartWatch(10, clock=lambda: now[0])
+    watch.update({"process:game"})
+    now[0] = 2.0
+    watch.update(set())
+    watch.forget("process:game")
+    now[0] = 4.0
+    assert watch.update({"process:game"}) == ({"process:game"}, set())
+
+
+# -- starting games ---------------------------------------------------------
+def shortcut(**fields):
+    """One entry of shortcuts.vdf: texts, and whole numbers of 32 bits."""
+    data = b""
+    for key, value in fields.items():
+        data += (b"\2" + key.encode() + b"\0" + value.to_bytes(4, "little")
+                 if isinstance(value, int) else
+                 b"\1" + key.encode() + b"\0" + value.encode() + b"\0")
+    return data + b"\0tags\0" + b"\x08" + b"\x08"
+
+
+def shortcuts_vdf(*entries):
+    return (b"\0shortcuts\0" + b"".join(
+        b"\0" + str(i).encode() + b"\0" + e for i, e in enumerate(entries))
+        + b"\x08\x08")
+
+
+def write_shortcuts(root, data, user="1"):
+    path = root / "userdata" / user / "config" / "shortcuts.vdf"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    return path
+
+
+def test_shortcuts_of_all_users(steam):
+    root, _extra = steam
+    rally = shortcut(appid=3047947957, AppName="Richard Burns Rally", Exe='"lutris"')
+    write_shortcuts(root, shortcuts_vdf(rally, shortcut(appid=7, appname="an old one",
+                                                        exe="x")))
+    write_shortcuts(root, shortcuts_vdf(rally), user="2")
+    assert games.steam_shortcuts() == [
+        (7, "an old one", "x"), (3047947957, "Richard Burns Rally", '"lutris"')]
+
+
+def test_shortcuts_without_number_or_name_are_left_out(steam):
+    root, _extra = steam
+    write_shortcuts(root, shortcuts_vdf(
+        shortcut(AppName="no number"), shortcut(appid=0, AppName="zero"),
+        shortcut(appid=1, AppName=" "), shortcut(appid=2), shortcut(appid=3, AppName="Ü")))
+    assert games.steam_shortcuts() == [(3, "Ü", "")]
+
+
+GOOD = shortcuts_vdf(shortcut(appid=5, AppName="Good"))
+
+
+@pytest.mark.parametrize("data", [
+    b"", b"\0", b"\0shortcuts", GOOD[:-1], GOOD[:20], b"\x2a" + GOOD,
+    b"\0a\0" * 100000, b"\2appid\0\1\2", b"\1shortcuts\0text\0\x08"],
+    ids=["empty", "type-only", "no-end", "cut-end", "cut-inside", "unknown-type",
+         "deep", "short-number", "no-list"])
+def test_damaged_shortcuts_are_left_out(steam, data):
+    root, _extra = steam
+    write_shortcuts(root, data)
+    write_shortcuts(root, GOOD, user="2")
+    assert [s.name for s in games.steam_shortcuts()] == ["Good"]
+
+
+def test_too_large_shortcuts_are_left_out(steam, monkeypatch):
+    root, _extra = steam
+    write_shortcuts(root, GOOD)
+    monkeypatch.setattr(games, "MAX_SHORTCUTS", len(GOOD))
+    assert len(games.steam_shortcuts()) == 1
+    monkeypatch.setattr(games, "MAX_SHORTCUTS", len(GOOD) - 1)
+    assert games.steam_shortcuts() == []
+
+
+@pytest.mark.parametrize("game, uri", [
+    ({"game": "steam:284160"}, "steam://rungameid/284160"),
+    ({"game": "steam:284160", "shortcut": 5}, "steam://rungameid/284160"),
+    ({"game": "process:rbr", "shortcut": 3047947957},
+     "steam://rungameid/13090836795258568704"),
+    ({"game": "process:rbr"}, None),
+    ({"game": "process:rbr", "shortcut": 2 ** 32}, None),
+    ({"game": "process:rbr", "shortcut": True}, None),
+    ({"game": "steam:"}, None),
+    ({"game": "steam:1/../2"}, None),
+    ({"game": "steam:²"}, None)])
+def test_start_uri(game, uri):
+    assert games.start_uri(game) == uri
+
+
 # -- covers ---------------------------------------------------------------
 def test_image_size(tmp_path):
     (tmp_path / "a.jpg").write_bytes(jpeg(600, 900))

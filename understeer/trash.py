@@ -527,8 +527,9 @@ def _game_is_removable(game):
         if name is not None and (not _displayable(name)
                                  or safe_files.plain_name(name) is None):
             return False
-    sgdb = game.get("steamgriddb")
-    return sgdb is None or (type(sgdb) is int and sgdb > 0)
+    sgdb, shortcut = game.get("steamgriddb"), game.get("shortcut")
+    return ((sgdb is None or (type(sgdb) is int and sgdb > 0))
+            and (shortcut is None or config.valid_shortcut(shortcut)))
 
 
 def _identity(st):
@@ -806,6 +807,11 @@ def _restorable_game(game):
         if type(sgdb) is not int or sgdb <= 0:
             raise Error("the stored SteamGridDB id is invalid")
         stored["steamgriddb"] = sgdb
+    shortcut = game.get("shortcut")
+    if shortcut is not None:
+        if not config.valid_shortcut(shortcut):
+            raise Error("the number of the stored Steam entry is invalid")
+        stored["shortcut"] = shortcut
     return stored
 
 

@@ -157,6 +157,14 @@ def test_can_install(tmp_path):
     assert not updates.can_install(None)
 
 
+def test_outside_environment():
+    env = {"APPDIR": "/tmp/.mount", "APPIMAGE": "/a", "ARGV0": "a", "OWD": "/",
+           "PYTHONSAFEPATH": "1", "PYTHONPATH": "/tmp/.mount/usr:/mine", "HOME": "/h"}
+    assert updates.outside_environment(env) == {"PYTHONPATH": "/mine", "HOME": "/h"}
+    own = {"PYTHONSAFEPATH": "1", "PYTHONPATH": "/mine"}
+    assert updates.outside_environment(own) == own      # not in an AppImage
+
+
 def test_restart_command():
     argv, env = updates.restart_command(
         "/home/a/Apps/Understeer.AppImage", 4242,

@@ -336,6 +336,15 @@ flowbox > flowboxchild > .tile.new-preset {
   font-size: 0.85em;
 }
 
+/* The start button of the game that runs: it can't be clicked, but tells
+   something, so it isn't dimmed like other buttons that can't be. */
+button.game-running:disabled {
+  background-color: @success_bg_color;
+  color: @success_fg_color;
+  opacity: 1;
+  filter: none;
+}
+
 /* Preferences: accent colours and themes */
 button.accent-swatch {
   min-width: 26px;

@@ -727,13 +727,20 @@ def _set_setting(key, value, automatic=False):
                            loaded=state, automatic=automatic)
 
 
+def valid_shortcut(appid):
+    """Whether appid can be the number of a games.Shortcut."""
+    return type(appid) is int and 0 < appid < 2 ** 32
+
+
 def load_games():
     """Games with their preset, e.g.
     [{"game": "steam:284160", "name": "BeamNG.drive",
       "preset": "BeamNG Drift.json", "auto": true}]
     "preset" is the file name of a preset in CONFIG_DIR, or None.
     "cover" (optional) is the file name of a picture the user chose, in
-    CUSTOM_COVER_DIR; "steamgriddb" (optional) the game's SteamGridDB id.
+    CUSTOM_COVER_DIR; "steamgriddb" (optional) the game's SteamGridDB id;
+    "shortcut" (optional) the number of the entry Steam starts it with, for
+    a game not from Steam (games.Shortcut).
     [] if games.json is missing or can't be used.
     """
     return read_games()[0]
@@ -759,6 +766,9 @@ def read_games():
             sgdb = g.get("steamgriddb")
             if isinstance(sgdb, int) and not isinstance(sgdb, bool) and sgdb > 0:
                 games[-1]["steamgriddb"] = sgdb
+            shortcut = g.get("shortcut")
+            if valid_shortcut(shortcut):
+                games[-1]["shortcut"] = shortcut
     return games, state
 
 

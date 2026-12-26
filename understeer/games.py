@@ -1,4 +1,5 @@
-"""Steam games: installed games, their covers and which ones are running.
+"""Steam games: installed games, their covers, which ones are running and
+how Steam starts them.
 
 Works without GTK. Steam can be installed in several ways (distribution
 package, Flatpak, Snap) and keep games in several libraries, so all of
@@ -13,8 +14,10 @@ import struct
 import time
 import urllib.error
 import urllib.request
+from typing import NamedTuple
 
 from . import USER_AGENT, fetch, safe_files
+from .config import valid_shortcut
 from .fetch import release
 
 HOME = pathlib.Path.home()
@@ -29,6 +32,7 @@ PROC = pathlib.Path("/proc")
 # A game must be gone this long before showing up again counts as a new
 # start: some launchers restart the game process, e.g. after an update check.
 GONE_SECONDS = 10
+SHOWN_SECONDS = 1.5     # how long it is still shown as running: two looks
 log = logging.getLogger("understeer.games")
 CDN_URLS = [
     "https://shared.steamstatic.com/store_item_assets/steam/apps/{appid}/{file}",
@@ -144,6 +148,108 @@ def installed_games():
 # ---------------------------------------------------------------------------
 # Covers
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Starting games
+# ---------------------------------------------------------------------------
+MAX_SHORTCUTS = 4 * 1024 * 1024     # bytes of shortcuts.vdf: much room
+MAX_SHORTCUT_DEPTH = 16
+# Bytes of the values with a fixed size in Steam's binary files, by type
+_BINARY_SIZES = {2: 4, 3: 4, 4: 4, 6: 4, 7: 8, 10: 8}
+
+
+class Shortcut(NamedTuple):
+    """A game that isn't from Steam, added there ("non-Steam game")."""
+    appid: int      # 32 bits, given by Steam
+    name: str
+    exe: str        # as Steam has it, e.g. '"lutris"'
+
+
+def parse_binary_vdf(data):
+    """Steam's binary VDF, e.g. shortcuts.vdf, as nested dicts: texts as
+    str, whole numbers of 32 bits as int (unsigned), others as bytes.
+    ValueError if it is damaged, cut off or nested too deeply."""
+    at = 0
+
+    def text():
+        nonlocal at
+        end = data.find(b"\0", at)
+        if end < 0:
+            raise ValueError("a text without an end")
+        found, at = data[at:end].decode("utf-8", "replace"), end + 1
+        return found
+
+    def entries(depth):
+        nonlocal at
+        if depth > MAX_SHORTCUT_DEPTH:
+            raise ValueError("nested too deeply")
+        found = {}
+        while True:
+            if at >= len(data):
+                raise ValueError("cut off")
+            kind = data[at]
+            at += 1
+            if kind == 8:                       # the end of these entries
+                return found
+            key = text()
+            if kind == 0:
+                found[key] = entries(depth + 1)
+            elif kind == 1:
+                found[key] = text()
+            elif kind in _BINARY_SIZES:
+                raw = data[at:at + _BINARY_SIZES[kind]]
+                if len(raw) < _BINARY_SIZES[kind]:
+                    raise ValueError("cut off")
+                at += len(raw)
+                found[key] = struct.unpack("<I", raw)[0] if kind == 2 else raw
+            else:
+                raise ValueError(f"unknown type {kind}")
+    return entries(0)
+
+
+def steam_shortcuts():
+    """The games not from Steam that were added there (Shortcut), of all
+    users of all Steam installations, sorted by name. A file that can't be
+    read is left out."""
+    found = {}
+    for root in steam_roots():
+        for path in sorted(root.glob("userdata/*/config/shortcuts.vdf")):
+            try:
+                with open(path, "rb") as f:
+                    data = f.read(MAX_SHORTCUTS + 1)
+                if len(data) > MAX_SHORTCUTS:
+                    raise ValueError("too large")
+                shortcuts = parse_binary_vdf(data).get("shortcuts")
+            except (OSError, ValueError) as e:
+                log.warning("Non-Steam games not read from %s: %s", path, e)
+                continue
+            if not isinstance(shortcuts, dict):
+                continue
+            for entry in shortcuts.values():
+                if not isinstance(entry, dict):
+                    continue
+                # Steam has written these names in upper and lower case
+                entry = {k.lower(): v for k, v in entry.items()}
+                appid, name = entry.get("appid"), entry.get("appname")
+                exe = entry.get("exe")
+                if valid_shortcut(appid) and isinstance(name, str) and name.strip():
+                    found.setdefault(appid, Shortcut(
+                        appid, name, exe if isinstance(exe, str) else ""))
+    return sorted(found.values(), key=lambda s: (s.name.lower(), s.appid))
+
+
+def start_uri(game):
+    """The address Steam starts game with (as in games.json), None if it
+    isn't known: of a Steam game by its id, of another one by the entry it
+    has in Steam ("shortcut"), whose long number Steam makes of its id."""
+    kind, _sep, appid = game["game"].partition(":")
+    if kind == "steam":
+        number = appid if appid.isascii() and appid.isdigit() else None
+    else:
+        shortcut = game.get("shortcut")
+        number = shortcut << 32 | 0x02000000 if valid_shortcut(shortcut) else None
+    return None if number is None else f"steam://rungameid/{number}"
+
+
 def image_size(path):
     """(width, height) of a JPEG or PNG file, read from its header."""
     try:
@@ -456,3 +562,24 @@ class StartWatch:
             self._launches.pop(game_id, None)
         self.running = (self.running | active) - stopped
         return started, stopped
+
+    def replace(self, old, new, active):
+        """A game is recognised as new instead of old from now on. If new
+        runs already (active), it doesn't count as started."""
+        self.forget(old)
+        if active:
+            self.running.add(new)
+
+    def forget(self, game_id):
+        """The user starts this game anew: it counts as started once it
+        runs, however short it was gone."""
+        self.running.discard(game_id)
+        self._missing.pop(game_id, None)
+        self._launches.pop(game_id, None)
+
+    def shown(self):
+        """Ids of the games to show as running: gone earlier than they count
+        as stopped, but not at the first look that doesn't find them."""
+        now = self.clock()
+        return {g for g in self.running
+                if now - self._missing.get(g, now) < SHOWN_SECONDS}
