@@ -25,7 +25,7 @@ The header bar switches between four views:
 |---|---|
 | *Tuning* | Changing the settings of the wheelbase |
 | *Presets* | Saving, applying and sharing complete setups |
-| *Games* | Giving each game its preset |
+| *Games* | Giving each game its preset, starting games |
 | *Diagnostics* | Checking wheel, pedals, buttons and LEDs |
 
 The header bar also has the tuning slot, the *Presets* menu and a button to undo your changes. Everything else is in the *Preferences* (main menu or Ctrl+,).
@@ -244,7 +244,7 @@ If the preset set for a game no longer exists, Understeer tells you when the gam
 - **Steam games** are found by themselves, in all libraries of native, Flatpak and Snap Steam.
 - **Other games** (Lutris, Heroic, Wine, native) are recognised by their program. Pick it from the running programs or choose its file. To change it later, use *Change Program…* in the ⋮ menu on the picture.
 
-If a game has a launcher of its own, you can also choose the launcher as its program. The game then counts as running, and its preset is applied, as soon as the launcher opens. That only fits if the launcher stays open while you play.
+If a game has a launcher of its own, you can also choose the launcher as its program. The game then counts as running, and its preset is applied, as soon as the launcher opens. That only fits if the launcher stays open while you play. If the program you choose is already running, that doesn't count as the game starting.
 
 ### Starting games
 
