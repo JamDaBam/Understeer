@@ -49,6 +49,52 @@
          update, and the release build takes the GitHub notes from here.
          Translations: the same element again with xml:lang. -->
     <releases>
+        <release version="2.5.0-beta.4" date="2026-12-26" type="development">
+            <description>
+                <p>The fourth test version (beta) of 2.5.0. You can start your games from Understeer now, and a wheelbase you switch on while Understeer runs gets its write access reliably. The other changes since 2.4.0 are in the notes of 2.5.0-beta.1 to 2.5.0-beta.3.</p>
+                <p xml:lang="de">Die vierte Testversion (Beta) von 2.5.0. Du kannst deine Spiele jetzt direkt aus Understeer starten, und eine Wheelbase, die du bei laufendem Understeer einschaltest, bekommt zuverlässig ihren Schreibzugriff. Die übrigen Änderungen seit 2.4.0 stehen in den Hinweisen zu 2.5.0-beta.1 bis 2.5.0-beta.3.</p>
+
+                <p>New Features</p>
+                <p xml:lang="de">Neue Funktionen</p>
+                <ul>
+                    <li>Start your games from the Games page: every Steam game has a Start button. Its preset is applied as always, once the game runs</li>
+                    <li xml:lang="de">Starte deine Spiele von der Seite „Spiele“: Jedes Steam-Spiel hat einen Knopf „Starten“. Sein Preset wird wie immer angewendet, sobald das Spiel läuft</li>
+                    <li>Other games can be started too if you added them to Steam as a non-Steam game. The first time, you choose the entry in Steam. Choose Steam Entry… in the ⋮ menu changes it later</li>
+                    <li xml:lang="de">Auch andere Spiele lassen sich starten, wenn du sie in Steam als steamfremdes Spiel hinzugefügt hast. Beim ersten Mal wählst du den Eintrag in Steam aus. Später änderst du ihn mit „Steam-Eintrag wählen …“ im ⋮-Menü</li>
+                    <li>Change Program… in the ⋮ menu changes the program Understeer recognises a game by, for example to the launcher of the game. Before, you had to add the game again. Steam games don't need this</li>
+                    <li xml:lang="de">„Programm ändern …“ im ⋮-Menü ändert das Programm, an dem Understeer ein Spiel erkennt, zum Beispiel auf den Launcher des Spiels. Bisher musstest du das Spiel dafür neu hinzufügen. Steam-Spiele brauchen das nicht</li>
+                </ul>
+
+                <p>Improvements</p>
+                <p xml:lang="de">Verbesserungen</p>
+                <ul>
+                    <li>Only one game can be started at a time. While one starts or runs, the button on its tile says so, and the other games can't be started</li>
+                    <li xml:lang="de">Es lässt sich immer nur ein Spiel gleichzeitig starten. Solange eines startet oder läuft, steht das auf dem Knopf seiner Kachel, und die anderen Spiele lassen sich nicht starten</li>
+                    <li>A game you have closed is no longer shown as running after about 2 to 4 seconds. Before, it took 10</li>
+                    <li xml:lang="de">Ein beendetes Spiel wird schon nach etwa 2 bis 4 Sekunden nicht mehr als laufend angezeigt. Bisher dauerte das 10 Sekunden</li>
+                </ul>
+
+                <p>Bug Fixes</p>
+                <p xml:lang="de">Fehlerbehebungen</p>
+                <ul>
+                    <li>If you switched on the wheelbase while Understeer was running, Understeer could take it as not writable until you connected it again. The preset of a game you started then wasn't applied. Understeer now waits a moment for the write access and also notices it when it is given later</li>
+                    <li xml:lang="de">Hast du die Wheelbase bei laufendem Understeer eingeschaltet, konnte Understeer sie bis zum nächsten Verbinden für nicht beschreibbar halten. Das Preset eines danach gestarteten Spiels wurde dann nicht angewendet. Understeer wartet jetzt kurz auf den Schreibzugriff und bemerkt ihn auch, wenn er erst später kommt</li>
+                </ul>
+
+                <p>Good to know for testing</p>
+                <p xml:lang="de">Gut zu wissen beim Testen</p>
+                <ul>
+                    <li>I tried starting games with BeamNG.drive and with Richard Burns Rally as a non-Steam game. If a game of yours doesn't start, or isn't shown as running although it runs, please send it with Report a Problem… in the main menu</li>
+                    <li xml:lang="de">Das Starten habe ich mit BeamNG.drive und mit Richard Burns Rally als steamfremdem Spiel ausprobiert. Startet eines deiner Spiele nicht oder wird es nicht als laufend angezeigt, obwohl es läuft, schick mir das bitte über „Problem melden …“ im Hauptmenü</li>
+                    <li>If a game has a launcher of its own, Start can be clicked again after 30 seconds while you are still in the launcher. Choose the launcher with Change Program… if it stays open while you play</li>
+                    <li xml:lang="de">Hat ein Spiel einen eigenen Launcher, lässt sich „Starten“ nach 30 Sekunden wieder anklicken, auch wenn du noch im Launcher bist. Wähle mit „Programm ändern …“ den Launcher aus, wenn er beim Spielen offen bleibt</li>
+                    <li>A beta must be downloaded by hand from the release page on GitHub. Keep your previous AppImage and back up your settings and presets first</li>
+                    <li xml:lang="de">Eine Beta musst du von Hand über die Release-Seite auf GitHub herunterladen. Behalte dein bisheriges AppImage und sichere vorher deine Einstellungen und Presets</li>
+                    <li>You can go back to 2.5.0-beta.3. If you change your games there, it forgets the Steam entries you chose, and you choose them again later. For going back further, see the notes of 2.5.0-beta.2</li>
+                    <li xml:lang="de">Du kannst zu 2.5.0-beta.3 zurückkehren. Änderst du dort etwas an deinen Spielen, gehen die gewählten Steam-Einträge verloren, und du wählst sie später neu aus. Was beim Zurückgehen auf ältere Versionen gilt, steht in den Hinweisen zu 2.5.0-beta.2</li>
+                </ul>
+            </description>
+        </release>
         <release version="2.5.0-beta.3" date="2026-12-25" type="development">
             <description>
                 <p>The third test version (beta) of 2.5.0. It tells you when your wheelbase doesn't take a value, and it has less to do when you work with presets. The other changes since 2.4.0 are in the notes of 2.5.0-beta.1 and 2.5.0-beta.2.</p>
