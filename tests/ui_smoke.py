@@ -14870,11 +14870,24 @@ def steps(win):
             check(uris == ["steam://rungameid/284160"] and not drive.get_sensitive()
                   and label("steam:284160") == "Starting…", f"started: {uris}")
             page._start(page.games[0])
+            check(len(uris) == 1, f"not twice: {uris}")
+            setup = page._start_buttons["process:test-rally"]
+            check(label("process:test-rally") == "Set Up…" and setup.get_sensitive()
+                  and "suggested-action" not in setup.get_css_classes(),
+                  "to be set up first, also while another game starts")
+            setup.emit("clicked")
+            check([r.shortcut for r in rows()] == [rally, other] and len(uris) == 1
+                  and [r.get_subtitle() for r in rows()] == ["Same name", ""],
+                  f"asked, the same name first: {[r.shortcut for r in rows()]}")
+            choose(rows()[0])
+            check(page.games[1]["shortcut"] == rally.appid and len(uris) == 1
+                  and page._starting == "steam:284160"
+                  and label("process:test-rally") == "Start"
+                  and not page._start_buttons["process:test-rally"].get_sensitive(),
+                  f"chosen, but not started: {uris}")
+            close_dialogs(win)
             page._start(page.games[1])
-            check(len(uris) == 1 and not rows()
-                  and not page._start_buttons["process:test-rally"].get_sensitive()
-                  and label("process:test-rally") == "Start",
-                  f"neither twice nor another one: {uris}")
+            check(len(uris) == 1 and not rows(), f"nor another one: {uris}")
             page.set_running({"steam:284160"})
             page._start(page.games[1])
             check(page._starting is None and not page._start_timer and not rows()
@@ -14892,13 +14905,8 @@ def steps(win):
             check(all(b.get_sensitive() for b in page._start_buttons.values()),
                   "all can start again")
             page._start_buttons["process:test-rally"].emit("clicked")
-            check([r.shortcut for r in rows()] == [rally, other] and len(uris) == 1
-                  and [r.get_subtitle() for r in rows()] == ["Same name", ""],
-                  f"asked, the same name first: {[r.shortcut for r in rows()]}")
-            choose(rows()[0])
-            check(uris[1:] == ["steam://rungameid/13090836795258568704"]
-                  and page.games[1]["shortcut"] == rally.appid, f"chosen, started: {uris}")
-            close_dialogs(win)
+            check(uris[1:] == ["steam://rungameid/13090836795258568704"] and not rows()
+                  and label("process:test-rally") == "Starting…", f"started: {uris}")
             page._end_start()
             win._game_watch.running.add("process:test-rally")   # gone a moment ago
             page._start(page.games[1])
@@ -14911,6 +14919,7 @@ def steps(win):
             check(len(uris) == 3 and [r.shortcut for r in rows()] == [other]
                   and "no longer in Steam" in win.get_visible_dialog().get_body(),
                   "asked again once the entry is gone")
+            check(label("process:test-rally") == "Set Up…", "to be set up again")
             close_dialogs(win)
             entries.clear()
             page._start(page.games[1])

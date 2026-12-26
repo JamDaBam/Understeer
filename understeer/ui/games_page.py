@@ -472,19 +472,33 @@ class GamesPage:
                 return _("“{name}” is being started").format(name=short(game["name"]))
         return None
 
+    def _needs_entry(self, game):
+        """Whether the entry of game in Steam has yet to be chosen, or is
+        gone: only for a game not from Steam."""
+        return _steam_appid(game) is None and game.get("shortcut") not in [
+            s.appid for s in self._shortcuts]
+
     def _update_start_buttons(self):
         """Start, Starting… and Running, in this order, on the button of a
-        game; those of the others are greyed out meanwhile."""
+        game; those of the others are greyed out meanwhile. Set Up… as long
+        as its entry in Steam isn't chosen: that is possible at any time."""
         blocked = self._start_blocked()
+        set_up = {g["game"] for g in self.games if self._needs_entry(g)}
         for game_id, button in self._start_buttons.items():
-            running = game_id in self.running
-            button.set_label(_("Running") if running else
-                             _("Starting…") if game_id == self._starting
-                             else _("Start"))
             # Like Apply on a preset, or green like the frame of the tile
-            button.set_css_classes(["game-running" if running else "suggested-action"])
-            button.set_tooltip_text(blocked or _("Start this game with Steam"))
-            button.set_sensitive(blocked is None and not self.selection.active)
+            label, css, tip = _("Start"), ["suggested-action"], blocked
+            usable = blocked is None
+            if game_id in self.running:
+                label, css = _("Running"), ["game-running"]
+            elif game_id == self._starting:
+                label = _("Starting…")
+            elif game_id in set_up:
+                label, css, usable = _("Set Up…"), [], True
+                tip = _("Choose which game in Steam this is, to start it from here")
+            button.set_label(label)
+            button.set_css_classes(css)
+            button.set_tooltip_text(tip or _("Start this game with Steam"))
+            button.set_sensitive(usable and not self.selection.active)
 
     def _end_start(self):
         """The game started runs, didn't start or wasn't seen in time."""
@@ -495,16 +509,16 @@ class GamesPage:
 
     def _start(self, game):
         """Start game with Steam. One not from Steam needs the entry it has
-        there: asked for the first time, and again once it is gone. Its
-        preset is applied when the game is seen running, as always."""
-        if self._start_blocked() is not None:
-            return
+        there: until it is chosen, and once it is gone, this only asks for
+        it. Its preset is applied when the game is seen running, as always."""
         if _steam_appid(game) is None:
-            found = games.steam_shortcuts()
-            if game.get("shortcut") not in [s.appid for s in found]:
-                self._ask_shortcut(game, found, start=True)
+            self._shortcuts = games.steam_shortcuts()   # maybe changed since
+            self._update_start_buttons()
+            if self._needs_entry(game):
+                self._ask_shortcut(game, self._shortcuts)
                 return
-        self._launch(game)
+        if self._start_blocked() is None:
+            self._launch(game)
 
     def _launch(self, game):
         """Hand the start over to Steam. Whether the game comes up isn't
@@ -546,9 +560,9 @@ class GamesPage:
                 context.setenv(name, outside[name])
         Gio.AppInfo.launch_default_for_uri_async(uri, context, None, done)
 
-    def _ask_shortcut(self, game, found, start=False):
+    def _ask_shortcut(self, game, found):
         """Let the user choose which of found (games.steam_shortcuts()) is
-        game, those of the same name first; start: and start it then."""
+        game, those of the same name first. Starts nothing."""
         if not found:
             self.window._notify(_("Steam has no entry for “{name}”. Add it there "
                                   "as a non-Steam game first.").format(
@@ -558,7 +572,7 @@ class GamesPage:
         found = sorted(found, key=lambda s: s.name.strip().casefold() != same)
         body = _("Which game in Steam is “{name}”? Understeer remembers "
                  "your choice.").format(name=short(game["name"]))
-        if start and game.get("shortcut"):
+        if game.get("shortcut") and game["shortcut"] not in [s.appid for s in found]:
             body = _("The entry chosen before is no longer in Steam.") + " " + body
         listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         listbox.add_css_class("boxed-list")
@@ -579,24 +593,21 @@ class GamesPage:
 
         def on_row(_listbox, row):
             dialog.close()
-            if self._set_shortcut(game, row.shortcut) and start:
-                self._start(game)
+            self._set_shortcut(game, row.shortcut)
 
         listbox.connect("row-activated", on_row)
         dialog.present(self.window)
 
     def _set_shortcut(self, game, shortcut):
-        """Remember the entry of game in Steam; whether it was saved."""
-        if not any(g is game for g in self.games) or not self._can_save():
-            return False
+        """Remember the entry of game in Steam."""
+        if not self._listed(game) or not self._can_save():
+            return
         before = self._copy()
         log.info("Steam entry of %s set to %s (%d)", game["name"],
                  shortcut.name, shortcut.appid)
         game["shortcut"] = shortcut.appid
-        if not self._save(before):
-            return False
-        self.refresh()
-        return True
+        if self._save(before):
+            self.refresh()
 
     def _set_preset(self, game, preset):
         if not self._can_save():

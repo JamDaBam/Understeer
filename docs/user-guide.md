@@ -253,9 +253,9 @@ If a game has a launcher of its own, you can also choose the launcher as its pro
 Only one game can be started at a time: while one of the games on the page starts or runs, the button of that game says so and *Start* is greyed out on the others. If a started game isn't seen running within 30 seconds, e.g. because its launcher is still open, *Start* can be clicked again.
 
 - **Steam games** can be started right away.
-- **Other games** have to be in Steam as a non-Steam game (in Steam: *Games → Add a Non-Steam Game to My Library*). The first time you click *Start*, choose which entry in Steam is this game. To change it later, use *Choose Steam Entry…* in the ⋮ menu on the picture.
+- **Other games** have to be in Steam as a non-Steam game (in Steam: *Games → Add a Non-Steam Game to My Library*). The button says *Set Up…* at first: click it and choose which entry in Steam is this game. From then on it says *Start*. If the entry is removed from Steam, the button says *Set Up…* again. To change the entry later, use *Choose Steam Entry…* in the ⋮ menu on the picture.
 
-Without any non-Steam game in Steam, the tiles of other games have no *Start* button.
+Without any non-Steam game in Steam, the tiles of other games have neither button.
 
 ### Pictures
 

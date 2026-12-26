@@ -755,303 +755,311 @@ msgstr "„{name}“ läuft. Beende es, bevor du ein Spiel startest."
 msgid "“{name}” is being started"
 msgstr "„{name}“ wird gerade gestartet"
 
-#: understeer/ui/games_page.py:482
-msgid "Starting…"
-msgstr "Wird gestartet …"
-
-#: understeer/ui/games_page.py:483
+#: understeer/ui/games_page.py:489
 msgid "Start"
 msgstr "Starten"
 
-#: understeer/ui/games_page.py:486
+#: understeer/ui/games_page.py:494
+msgid "Starting…"
+msgstr "Wird gestartet …"
+
+#: understeer/ui/games_page.py:496
+msgid "Set Up…"
+msgstr "Einrichten …"
+
+#: understeer/ui/games_page.py:497
+msgid "Choose which game in Steam this is, to start it from here"
+msgstr "Wähle aus, welches Spiel in Steam das ist, um es von hier zu starten"
+
+#: understeer/ui/games_page.py:500
 msgid "Start this game with Steam"
 msgstr "Dieses Spiel mit Steam starten"
 
-#: understeer/ui/games_page.py:532
+#: understeer/ui/games_page.py:546
 msgid "Could not start “{name}”: Steam could not be opened."
 msgstr "„{name}“ konnte nicht gestartet werden: Steam ließ sich nicht öffnen."
 
-#: understeer/ui/games_page.py:553
+#: understeer/ui/games_page.py:567
 msgid "Steam has no entry for “{name}”. Add it there as a non-Steam game first."
 msgstr "Steam hat keinen Eintrag für „{name}“. Füge es dort zuerst als steamfremdes Spiel hinzu."
 
-#: understeer/ui/games_page.py:559
+#: understeer/ui/games_page.py:573
 msgid "Which game in Steam is “{name}”? Understeer remembers your choice."
 msgstr "Welches Spiel in Steam ist „{name}“? Understeer merkt sich deine Auswahl."
 
-#: understeer/ui/games_page.py:562
+#: understeer/ui/games_page.py:576
 msgid "The entry chosen before is no longer in Steam."
 msgstr "Den bisher gewählten Eintrag gibt es in Steam nicht mehr."
 
-#: understeer/ui/games_page.py:568
+#: understeer/ui/games_page.py:582
 msgid "Same name"
 msgstr "Gleicher Name"
 
-#: understeer/ui/games_page.py:576
+#: understeer/ui/games_page.py:590
 msgid "Choose Steam Entry"
 msgstr "Steam-Eintrag wählen"
 
-#: understeer/ui/games_page.py:578
+#: understeer/ui/games_page.py:592
 msgid "Cancel"
 msgstr "Abbrechen"
 
-#: understeer/ui/games_page.py:641
+#: understeer/ui/games_page.py:652
 msgid "Copies may remain in the trash folder: {files}."
 msgstr "Kopien können im Papierkorb-Ordner verblieben sein: {files}."
 
-#: understeer/ui/games_page.py:662
+#: understeer/ui/games_page.py:673
 msgid "Could not delete game"
 msgstr "Spiel konnte nicht gelöscht werden"
 
-#: understeer/ui/games_page.py:692
+#: understeer/ui/games_page.py:703
 msgid "The game could not be put in the trash."
 msgstr "Das Spiel konnte nicht in den Papierkorb gelegt werden."
 
-#: understeer/ui/games_page.py:708
+#: understeer/ui/games_page.py:719
 msgid "Deletion Not Confirmed"
 msgstr "Löschen nicht bestätigt"
 
-#: understeer/ui/games_page.py:716
+#: understeer/ui/games_page.py:727
 msgid "Deletion not confirmed in {file}. {copies}"
 msgstr "Löschen in {file} nicht bestätigt. {copies}"
 
-#: understeer/ui/games_page.py:730
+#: understeer/ui/games_page.py:741
 msgid "The games are no longer listed. Their original pictures were left in place where available, and no Undo was offered: {why}"
 msgstr "Die Spiele werden nicht mehr in der Liste angezeigt. Ihre ursprünglichen Bilder blieben, soweit vorhanden, an Ort und Stelle. „Rückgängig“ wird dafür nicht angeboten: {why}"
 
-#: understeer/ui/games_page.py:749
+#: understeer/ui/games_page.py:760
 msgid "Picture cleanup stopped at {file}: {why}"
 msgstr "Die Bereinigung der Bilder wurde bei {file} angehalten: {why}"
 
-#: understeer/ui/games_page.py:755
+#: understeer/ui/games_page.py:766
 msgid "“{name}” deleted"
 msgstr "„{name}“ gelöscht"
 
-#: understeer/ui/games_page.py:756
+#: understeer/ui/games_page.py:767
 msgid "Games deleted: {n}"
 msgstr "Gelöschte Spiele: {n}"
 
-#: understeer/ui/games_page.py:758
+#: understeer/ui/games_page.py:769
 msgid "Pictures still used by other games were kept: {files}."
 msgstr "Bilder, die noch andere Spiele verwenden, blieben erhalten: {files}."
 
-#: understeer/ui/games_page.py:767
+#: understeer/ui/games_page.py:778
 msgid "Restored {n} of {total} games."
 msgstr "{n} von {total} Spielen wiederhergestellt."
 
-#: understeer/ui/games_page.py:771
+#: understeer/ui/games_page.py:782
 msgid "Undo"
 msgstr "Rückgängig"
 
-#: understeer/ui/games_page.py:799
+#: understeer/ui/games_page.py:810
 msgid "Could not restore game"
 msgstr "Spiel konnte nicht wiederhergestellt werden"
 
-#: understeer/ui/games_page.py:799
+#: understeer/ui/games_page.py:810
 msgid "{why} It may be at “{path}”, and stays there."
 msgstr "{why} Die Kopie befindet sich möglicherweise unter „{path}“ und wird dort belassen."
 
-#: understeer/ui/games_page.py:807
+#: understeer/ui/games_page.py:818
 msgid "A copy of the picture may remain at “{path}”."
 msgstr "Eine Kopie des Bildes kann unter „{path}“ verblieben sein."
 
-#: understeer/ui/games_page.py:816
+#: understeer/ui/games_page.py:827
 msgid "Restore not confirmed in {file}. The trash was left untouched."
 msgstr "Wiederherstellung in {file} nicht bestätigt. Der Papierkorb wurde nicht verändert."
 
-#: understeer/ui/games_page.py:832
+#: understeer/ui/games_page.py:843
 msgid "Restore Not Confirmed"
 msgstr "Wiederherstellung nicht bestätigt"
 
-#: understeer/ui/games_page.py:832
+#: understeer/ui/games_page.py:843
 msgid "The restored game or its copies could not be confirmed. The trash was left untouched: {why}"
 msgstr "Das wiederhergestellte Spiel oder seine Kopien konnten nicht bestätigt werden. Der Papierkorb wurde nicht verändert: {why}"
 
-#: understeer/ui/games_page.py:845
+#: understeer/ui/games_page.py:856
 msgid "“{name}” is back. Trash cleanup could not be confirmed."
 msgstr "„{name}“ wurde wiederhergestellt. Die Bereinigung des Papierkorbs konnte nicht bestätigt werden."
 
-#: understeer/ui/games_page.py:848
+#: understeer/ui/games_page.py:859
 msgid "“{name}” is back, and in the trash as well"
 msgstr "„{name}“ ist zurück und liegt zusätzlich im Papierkorb"
 
-#: understeer/ui/games_page.py:850
+#: understeer/ui/games_page.py:861
 msgid "“{name}” is back. The trash picture was removed, but cleanup of the entry could not be confirmed."
 msgstr "„{name}“ wurde wiederhergestellt. Das Bild im Papierkorb wurde entfernt, aber die Bereinigung des Eintrags konnte nicht bestätigt werden."
 
-#: understeer/ui/games_page.py:853
+#: understeer/ui/games_page.py:864
 msgid "Its picture was missing in the trash."
 msgstr "Das zugehörige Bild fehlte im Papierkorb."
 
-#: understeer/ui/games_page.py:854
+#: understeer/ui/games_page.py:865
 msgid "“{name}” is back without its picture: it was missing in the trash"
 msgstr "„{name}“ wurde ohne Bild wiederhergestellt: Das Bild fehlte im Papierkorb"
 
-#: understeer/ui/games_page.py:861
+#: understeer/ui/games_page.py:872
 msgid "Name"
 msgstr "Name"
 
-#: understeer/ui/games_page.py:864
+#: understeer/ui/games_page.py:875
 msgid "Only the name shown in Understeer changes; the game is found as before."
 msgstr "Nur der Name in Understeer ändert sich. Das Spiel wird weiter wie bisher erkannt."
 
-#: understeer/ui/games_page.py:864
+#: understeer/ui/games_page.py:875
 msgid "Rename Game"
 msgstr "Spiel umbenennen"
 
-#: understeer/ui/games_page.py:866
+#: understeer/ui/games_page.py:877
 msgid "Rename"
 msgstr "Umbenennen"
 
-#: understeer/ui/games_page.py:867
+#: understeer/ui/games_page.py:878
 msgid "Enter a name for the game."
 msgstr "Gib einen Namen für das Spiel ein."
 
-#: understeer/ui/games_page.py:904
+#: understeer/ui/games_page.py:915
 msgid "“{name}” already uses this program"
 msgstr "„{name}“ nutzt dieses Programm schon"
 
-#: understeer/ui/games_page.py:929
+#: understeer/ui/games_page.py:940
 msgid "Picture for {game}"
 msgstr "Bild für {game}"
 
-#: understeer/ui/games_page.py:930
+#: understeer/ui/games_page.py:941
 msgid "Pictures"
 msgstr "Bilder"
 
-#: understeer/ui/games_page.py:953
+#: understeer/ui/games_page.py:964
 msgid "This picture can't be opened"
 msgstr "Dieses Bild lässt sich nicht öffnen"
 
-#: understeer/ui/games_page.py:984
+#: understeer/ui/games_page.py:995
 msgid "Not saved: {file} couldn't be written. A copy of the picture was left in the folder of pictures."
 msgstr "Nicht gespeichert: {file} konnte nicht geschrieben werden. Eine Kopie des Bildes ist im Bilderordner geblieben."
 
-#: understeer/ui/games_page.py:1036
+#: understeer/ui/games_page.py:1047
 msgid "All games already have a cover"
 msgstr "Alle Spiele haben schon ein Cover"
 
-#: understeer/ui/games_page.py:1039
+#: understeer/ui/games_page.py:1050
 msgid "Covers of games not on Steam come from SteamGridDB. Enter an API key under Covers to search them."
 msgstr "Cover für Nicht-Steam-Spiele kommen von SteamGridDB. Trage unter „Cover“ einen API-Schlüssel ein, um sie zu suchen."
 
-#: understeer/ui/games_page.py:1048
+#: understeer/ui/games_page.py:1059
 msgid "Searching covers for {n} games…"
 msgstr "Cover für {n} Spiele werden gesucht …"
 
-#: understeer/ui/games_page.py:1161
+#: understeer/ui/games_page.py:1172
 msgid "Found all {n} covers"
 msgstr "Alle {n} Cover gefunden"
 
-#: understeer/ui/games_page.py:1162
+#: understeer/ui/games_page.py:1173
 msgid "Cover found"
 msgstr "Cover gefunden"
 
-#: understeer/ui/games_page.py:1164
+#: understeer/ui/games_page.py:1175
 msgid "No cover found"
 msgstr "Kein Cover gefunden"
 
-#: understeer/ui/games_page.py:1165
+#: understeer/ui/games_page.py:1176
 msgid "No covers found"
 msgstr "Keine Cover gefunden"
 
-#: understeer/ui/games_page.py:1166
+#: understeer/ui/games_page.py:1177
 msgid "Found {found} of {n} covers"
 msgstr "{found} von {n} Covern gefunden"
 
-#: understeer/ui/games_page.py:1168
+#: understeer/ui/games_page.py:1179
 msgid "Cover search for non-Steam games needs a SteamGridDB API key."
 msgstr "Für die Suche nach Covern von Nicht-Steam-Spielen benötigst du einen SteamGridDB-API-Schlüssel."
 
-#: understeer/ui/games_page.py:1171
+#: understeer/ui/games_page.py:1182
 msgid "Choose the others on SteamGridDB?"
 msgstr "Die übrigen bei SteamGridDB auswählen?"
 
-#: understeer/ui/games_page.py:1172
+#: understeer/ui/games_page.py:1183
 msgid "Choose on SteamGridDB?"
 msgstr "Bei SteamGridDB auswählen?"
 
-#: understeer/ui/games_page.py:1173
+#: understeer/ui/games_page.py:1184
 msgid "Choose"
 msgstr "Auswählen"
 
-#: understeer/ui/games_page.py:1197
+#: understeer/ui/games_page.py:1208
 msgid "Search games"
 msgstr "Spiele suchen"
 
-#: understeer/ui/games_page.py:1208
+#: understeer/ui/games_page.py:1219
 msgid "No installed Steam games found"
 msgstr "Keine installierten Steam-Spiele gefunden"
 
-#: understeer/ui/games_page.py:1209
+#: understeer/ui/games_page.py:1220
 msgid "Add other games by their program."
 msgstr "Andere Spiele fügst du über ihr Programm hinzu."
 
-#: understeer/ui/games_page.py:1222
+#: understeer/ui/games_page.py:1233
 msgid "Add Game"
 msgstr "Spiel hinzufügen"
 
-#: understeer/ui/games_page.py:1225
+#: understeer/ui/games_page.py:1236
 msgid "Other Program…"
 msgstr "Anderes Programm …"
 
-#: understeer/ui/games_page.py:1247
+#: understeer/ui/games_page.py:1258
 msgid "Suggestions from SteamGridDB"
 msgstr "Vorschläge von SteamGridDB"
 
-#: understeer/ui/games_page.py:1255
+#: understeer/ui/games_page.py:1266
 msgid "Linked with SteamGridDB: its cover is found automatically"
 msgstr "Mit SteamGridDB verknüpft: Das Cover wird automatisch gefunden"
 
-#: understeer/ui/games_page.py:1321
+#: understeer/ui/games_page.py:1332
 msgid "Program"
 msgstr "Programm"
 
-#: understeer/ui/games_page.py:1324
+#: understeer/ui/games_page.py:1335
 msgid "Choose Program File…"
 msgstr "Programmdatei auswählen …"
 
-#: understeer/ui/games_page.py:1333
+#: understeer/ui/games_page.py:1344
 msgid "Is the game running? Then pick it here:"
 msgstr "Läuft das Spiel gerade? Dann wähle es hier aus:"
 
-#: understeer/ui/games_page.py:1335
+#: understeer/ui/games_page.py:1346
 msgid "Is the program running? Then pick it here:"
 msgstr "Läuft das Programm gerade? Dann wähle es hier aus:"
 
-#: understeer/ui/games_page.py:1339
+#: understeer/ui/games_page.py:1350
 msgid "Search programs"
 msgstr "Programme suchen"
 
-#: understeer/ui/games_page.py:1342
+#: understeer/ui/games_page.py:1353
 msgid "Update List"
 msgstr "Liste aktualisieren"
 
-#: understeer/ui/games_page.py:1386
+#: understeer/ui/games_page.py:1397
 msgid "Change Program"
 msgstr "Programm ändern"
 
-#: understeer/ui/games_page.py:1387
+#: understeer/ui/games_page.py:1398
 msgid "“{name}” counts as running while this program runs, and its preset is applied when the program starts. That can also be the launcher of the game."
 msgstr "„{name}“ gilt als laufend, solange dieses Programm läuft, und sein Preset wird angewendet, sobald das Programm startet. Das kann auch der Launcher des Spiels sein."
 
-#: understeer/ui/games_page.py:1391
+#: understeer/ui/games_page.py:1402
 msgid "Add Other Program"
 msgstr "Anderes Programm hinzufügen"
 
-#: understeer/ui/games_page.py:1392
+#: understeer/ui/games_page.py:1403
 msgid "For games not started by Steam. Understeer recognises them by their program file. For Windows games (Wine, Proton, Lutris, Heroic) that is the game's .exe, not the launcher."
 msgstr "Für Spiele, die nicht über Steam starten. Understeer erkennt sie an ihrer Programmdatei. Bei Windows-Spielen (Wine, Proton, Lutris, Heroic) ist das die .exe des Spiels, nicht die des Launchers."
 
-#: understeer/ui/games_page.py:1397
+#: understeer/ui/games_page.py:1408
 msgid "Add"
 msgstr "Hinzufügen"
 
-#: understeer/ui/games_page.py:1397
+#: understeer/ui/games_page.py:1408
 msgid "Change"
 msgstr "Ändern"
 
-#: understeer/ui/games_page.py:1414
+#: understeer/ui/games_page.py:1425
 msgid "Program File"
 msgstr "Programmdatei"
 
