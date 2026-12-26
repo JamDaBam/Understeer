@@ -59,8 +59,8 @@
                 <ul>
                     <li>Start your games from the Games page: every Steam game has a Start button. Its preset is applied as always, once the game runs</li>
                     <li xml:lang="de">Starte deine Spiele von der Seite „Spiele“: Jedes Steam-Spiel hat einen Knopf „Starten“. Sein Preset wird wie immer angewendet, sobald das Spiel läuft</li>
-                    <li>Other games can be started too if you added them to Steam as a non-Steam game. The first time, you choose the entry in Steam. Choose Steam Entry… in the ⋮ menu changes it later</li>
-                    <li xml:lang="de">Auch andere Spiele lassen sich starten, wenn du sie in Steam als steamfremdes Spiel hinzugefügt hast. Beim ersten Mal wählst du den Eintrag in Steam aus. Später änderst du ihn mit „Steam-Eintrag wählen …“ im ⋮-Menü</li>
+                    <li>Other games can be started too if you added them to Steam as a non-Steam game. Click Set Up… on the tile once and choose the entry in Steam, then the button says Start. Choose Steam Entry… in the ⋮ menu changes it later</li>
+                    <li xml:lang="de">Auch andere Spiele lassen sich starten, wenn du sie in Steam als steamfremdes Spiel hinzugefügt hast. Klicke dafür einmal auf der Kachel auf „Einrichten …“ und wähle den Eintrag in Steam aus, danach steht auf dem Knopf „Starten“. Später änderst du ihn mit „Steam-Eintrag wählen …“ im ⋮-Menü</li>
                     <li>Change Program… in the ⋮ menu changes the program Understeer recognises a game by, for example to the launcher of the game. Before, you had to add the game again. Steam games don't need this</li>
                     <li xml:lang="de">„Programm ändern …“ im ⋮-Menü ändert das Programm, an dem Understeer ein Spiel erkennt, zum Beispiel auf den Launcher des Spiels. Bisher musstest du das Spiel dafür neu hinzufügen. Steam-Spiele brauchen das nicht</li>
                 </ul>
