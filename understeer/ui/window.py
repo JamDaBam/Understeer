@@ -459,7 +459,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self._rebuild_axes_list()
         self._update_inputs()
         self._update_permission_row()
-        self.games_page.set_running(self._game_watch.running)
+        self.games_page.set_running(self._game_watch.shown())
 
         if not self.device_path:
             for attr_id, row in self.rows.items():
@@ -3484,7 +3484,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         except OSError:
             launches = None
         started, stopped = self._game_watch.update(running, launches)
-        self.games_page.set_running(self._game_watch.running)
+        self.games_page.set_running(self._game_watch.shown())
         self._check_apply_offer()           # e.g. for a game that has ended
         for game in self.games_page.games:
             if game["game"] in stopped:
