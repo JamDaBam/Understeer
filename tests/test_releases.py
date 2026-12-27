@@ -73,6 +73,17 @@ def test_markdown(metainfo):
     assert releases.markdown("3.0.0", metainfo) is None
 
 
+def test_markdown_headings():
+    """Paragraphs that are no sentence become headings, the others stay."""
+    lines = releases.markdown("2.5.0").split("\n")
+    assert lines[0] == "Stable release 2.5.0, with the changes since 2.4.0."
+    assert [line for line in lines if line.startswith("#")] == [
+        "## Start Games From Understeer", "## New Features", "## Improvements",
+        "## Bug Fixes", "## Good to Know"]
+    lines = releases.markdown("2.0.0").split("\n")
+    assert "Fixed:" in lines        # introduces the list below it
+
+
 @pytest.mark.parametrize("current, last, used, expected", [
     ("2.0.0", "1.9.0", True, True),         # update
     ("v2.0.0", "v1.9.0", True, True),
@@ -233,7 +244,7 @@ def beta_metainfo(tmp_path):
 def test_notes_of_a_beta(beta_metainfo):
     assert releases.has_notes("v2.4.0-beta.1", beta_metainfo)
     assert releases.markdown("v2.4.0-beta.1", beta_metainfo) == \
-        "Notes of 2.4.0-beta.1"
+        "## Notes of 2.4.0-beta.1"
     assert releases.blocks("2.4.0-beta.2", "de", beta_metainfo) == [
         ("p", "Notizen zu 2.4.0-beta.2")]
     assert releases.release_date("2.4.0-beta.1", beta_metainfo) == "2026-12-01"
