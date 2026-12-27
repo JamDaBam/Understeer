@@ -49,6 +49,97 @@
          update, and the release build takes the GitHub notes from here.
          Translations: the same element again with xml:lang. -->
     <releases>
+        <release version="2.5.0" date="2026-12-27">
+            <description>
+                <p>Stable release 2.5.0, with the changes since 2.4.0.</p>
+                <p xml:lang="de">Stable-Release 2.5.0 mit den Änderungen seit 2.4.0.</p>
+
+                <p>Start Games From Understeer</p>
+                <p xml:lang="de">Spiele aus Understeer starten</p>
+                <p>The most important new feature of 2.5.0: start your games right from the Games page. With Auto-apply on, Understeer applies the preset of the game once it runs.</p>
+                <p xml:lang="de">Die wichtigste Neuerung in 2.5.0: Du startest deine Spiele direkt von der Seite „Spiele“. Ist „Automatisch“ an, wendet Understeer das Preset des Spiels an, sobald es läuft.</p>
+                <ul>
+                    <li>Steam games: just click Start on the tile</li>
+                    <li xml:lang="de">Steam-Spiele: „Starten“ auf der Kachel genügt</li>
+                    <li>Other games: add them to Steam as a non-Steam game, click Set Up… on the tile once and choose the entry. The button then says Start. Choose Steam Entry… in the ⋮ menu changes it later</li>
+                    <li xml:lang="de">Andere Spiele: Füge sie in Steam als steamfremdes Spiel hinzu, klicke auf der Kachel einmal auf „Einrichten …“ und wähle den Eintrag aus. Danach steht dort „Starten“. Später änderst du ihn mit „Steam-Eintrag wählen …“ im ⋮-Menü</li>
+                    <li>Only one game can be started at a time. The button shows whether it is starting or running</li>
+                    <li xml:lang="de">Es lässt sich immer nur ein Spiel gleichzeitig starten. Der Knopf zeigt, ob es startet oder läuft</li>
+                    <li>For games not from Steam, Change Program… in the ⋮ menu changes the program Understeer recognises them by, for example to the launcher</li>
+                    <li xml:lang="de">„Programm ändern …“ im ⋮-Menü ändert bei Spielen, die nicht von Steam sind, das Programm, an dem Understeer sie erkennt, zum Beispiel auf den Launcher</li>
+                </ul>
+
+                <p>New Features</p>
+                <p xml:lang="de">Neue Funktionen</p>
+                <ul>
+                    <li>Previous versions of presets: when you overwrite a preset or replace it with an import, Understeer keeps the values it had, up to 10 versions per preset. Previous Versions… in the ⋮ menu shows what differs and restores a version</li>
+                    <li xml:lang="de">Frühere Stände von Presets: Überschreibst du ein Preset oder ersetzt es durch einen Import, hebt Understeer die bisherigen Werte auf, bis zu 10 Stände pro Preset. „Frühere Stände …“ im ⋮-Menü zeigt die Unterschiede und stellt einen Stand wieder her</li>
+                    <li>Compare presets: Compare With… in the ⋮ menu shows where two saved presets differ</li>
+                    <li xml:lang="de">Presets vergleichen: „Vergleichen mit …“ im ⋮-Menü zeigt, worin sich zwei gespeicherte Presets unterscheiden</li>
+                    <li>Notes: Add Note… in the ⋮ menu keeps a few words with a preset, for example the car or the track. Sharing the preset leaves the note out</li>
+                    <li xml:lang="de">Notizen: „Notiz hinzufügen …“ im ⋮-Menü hält ein paar Worte zu einem Preset fest, zum Beispiel Auto oder Strecke. Beim Teilen bleibt die Notiz außen vor</li>
+                    <li>Search on the Presets page by name, folder or note</li>
+                    <li xml:lang="de">Suche auf der Seite „Presets“ nach Name, Ordner oder Notiz</li>
+                    <li>Values not taken: some wheelbases only know certain values of a setting. If yours doesn't take a value, the control goes back and the tile tells you. If a preset contains such a value, Understeer names it when the preset is applied</li>
+                    <li xml:lang="de">Nicht übernommene Werte: Manche Wheelbases kennen bei einer Einstellung nur bestimmte Werte. Übernimmt deine einen Wert nicht, springt der Regler zurück, und die Kachel sagt es dir. Enthält ein Preset so einen Wert, nennt Understeer ihn beim Anwenden</li>
+                    <li>If you connect the wheelbase later, Understeer offers the preset not written yet with Apply Now, as a notification while it runs in the background. Nothing is written by itself then</li>
+                    <li xml:lang="de">Verbindest du die Wheelbase erst später, bietet Understeer das noch nicht geschriebene Preset mit „Jetzt anwenden“ an, im Hintergrund als Benachrichtigung. Von selbst wird dabei nichts geschrieben</li>
+                </ul>
+
+                <p>Improvements</p>
+                <p xml:lang="de">Verbesserungen</p>
+                <ul>
+                    <li>Sliders only write their value once you let go of them</li>
+                    <li xml:lang="de">Schieberegler schreiben ihren Wert erst, wenn du sie loslässt</li>
+                    <li>After you switch the wheelbase off and on again, the “?” on the active preset goes away by itself if the wheelbase still has all its values</li>
+                    <li xml:lang="de">Nach dem Aus- und Einschalten der Wheelbase verschwindet das „?“ am aktiven Preset von selbst, wenn sie noch alle seine Werte hat</li>
+                    <li>Understeer fits into small windows, down to 440 × 510 pixels, and uses almost the whole width of a maximized Full HD window</li>
+                    <li xml:lang="de">Understeer passt in kleine Fenster bis 440 × 510 Pixel und nutzt in einem maximierten Full-HD-Fenster fast die ganze Breite</li>
+                    <li>On the Presets page, the buttons and the search stay in place while you scroll, and the page scrolls when you drag a preset to its edge</li>
+                    <li xml:lang="de">Auf der Seite „Presets“ bleiben Schaltflächen und Suche beim Scrollen stehen, und die Seite scrollt mit, wenn du ein Preset an den Rand ziehst</li>
+                    <li>If the preset set for a game no longer exists, Understeer tells you when the game starts</li>
+                    <li xml:lang="de">Gibt es das für ein Spiel eingestellte Preset nicht mehr, sagt dir Understeer das beim Spielstart</li>
+                    <li>A game you have closed is no longer shown as running after about 2 to 4 seconds, before it took 10</li>
+                    <li xml:lang="de">Ein beendetes Spiel wird schon nach etwa 2 bis 4 Sekunden nicht mehr als laufend angezeigt, bisher nach 10</li>
+                    <li>Run in the Background and Start at Login are now under Preferences → General</li>
+                    <li xml:lang="de">„Im Hintergrund weiterlaufen“ und „Bei der Anmeldung starten“ stehen jetzt unter „Einstellungen → Allgemein“</li>
+                    <li>Report a Problem… names values that were not taken or were read back otherwise</li>
+                    <li xml:lang="de">„Problem melden …“ nennt Werte, die nicht übernommen oder anders zurückgelesen wurden</li>
+                </ul>
+
+                <p>Bug Fixes</p>
+                <p xml:lang="de">Fehlerbehebungen</p>
+                <ul>
+                    <li>Applying a preset no longer loses single values. The driver could fall back to old values when several were written right after each other</li>
+                    <li xml:lang="de">Beim Anwenden eines Presets gehen keine einzelnen Werte mehr verloren. Der Treiber konnte auf alte Werte zurückfallen, wenn mehrere direkt nacheinander geschrieben wurden</li>
+                    <li>A wheelbase you switch on while Understeer runs is no longer wrongly taken as not writable</li>
+                    <li xml:lang="de">Eine Wheelbase, die du bei laufendem Understeer einschaltest, gilt nicht mehr fälschlich als nicht beschreibbar</li>
+                    <li>Exports no longer contain your SteamGridDB API key</li>
+                    <li xml:lang="de">Exporte enthalten deinen SteamGridDB-API-Schlüssel nicht mehr</li>
+                    <li>A power failure while you rename a preset can no longer cost you the preset</li>
+                    <li xml:lang="de">Ein Stromausfall beim Umbenennen eines Presets kann dich das Preset nicht mehr kosten</li>
+                    <li>If you start a Steam game again within a few seconds, its preset is applied again</li>
+                    <li xml:lang="de">Startest du ein Steam-Spiel innerhalb weniger Sekunden erneut, wird sein Preset wieder angewendet</li>
+                    <li>The ⋮ menu of a game is easy to read in every theme</li>
+                    <li xml:lang="de">Das ⋮-Menü eines Spiels ist in jedem Theme gut lesbar</li>
+                </ul>
+
+                <p>Good to Know</p>
+                <p xml:lang="de">Gut zu wissen</p>
+                <ul>
+                    <li>Exports made with 2.4.0 or older can still contain your SteamGridDB API key, so don't share them. If you already passed one on, replace the key on SteamGridDB</li>
+                    <li xml:lang="de">Exporte aus 2.4.0 oder älter können deinen SteamGridDB-API-Schlüssel noch enthalten, gib sie also nicht weiter. Hast du schon einen weitergegeben, ersetze den Schlüssel bei SteamGridDB</li>
+                    <li>Missing from the notes of 2.4.0: if you connect the wheelbase while a game is already running, the preset of the game is no longer applied by itself, for safety</li>
+                    <li xml:lang="de">Fehlte in den Hinweisen zu 2.4.0: Verbindest du die Wheelbase erst bei laufendem Spiel, wird dessen Preset aus Sicherheitsgründen nicht mehr von selbst angewendet</li>
+                    <li>If a game has a launcher of its own, Start can be clicked again after 30 seconds, even while you are still in the launcher</li>
+                    <li xml:lang="de">Hat ein Spiel einen eigenen Launcher, lässt sich „Starten“ nach 30 Sekunden wieder anklicken, auch wenn du noch im Launcher bist</li>
+                    <li>I could only test with a CSL DD, and starting games with BeamNG.drive and Richard Burns Rally. If something doesn't work for you, please send it with Report a Problem… in the main menu</li>
+                    <li xml:lang="de">Testen konnte ich nur mit einer CSL DD, das Starten mit BeamNG.drive und Richard Burns Rally. Klappt bei dir etwas nicht, schick es mir bitte über „Problem melden …“ im Hauptmenü</li>
+                    <li>If you come from 2.3.3 or older, read the notes of 2.4.0 first: changing values needs the tuning interface of hid-fanatecff 0.3.0 or newer</li>
+                    <li xml:lang="de">Kommst du von 2.3.3 oder älter, lies zuerst die Hinweise zu 2.4.0: Zum Ändern von Werten brauchst du die Tuning-Schnittstelle von hid-fanatecff 0.3.0 oder neuer</li>
+                </ul>
+            </description>
+        </release>
         <release version="2.5.0-beta.4" date="2026-12-26" type="development">
             <description>
                 <p>The fourth test version (beta) of 2.5.0. You can start your games from Understeer now, and a wheelbase you switch on while Understeer runs gets its write access reliably. The other changes since 2.4.0 are in the notes of 2.5.0-beta.1 to 2.5.0-beta.3.</p>
