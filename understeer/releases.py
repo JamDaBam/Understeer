@@ -128,14 +128,18 @@ def latest(path=None):
 
 
 def markdown(version, path=None):
-    """Notes of version in English as Markdown, for GitHub, or None."""
+    """Notes of version in English as Markdown, for GitHub, or None.
+
+    AppStream has no headings: a paragraph that doesn't end like a sentence,
+    e.g. "Bug Fixes", is one."""
     release = _release(version, path)
     if release is None:
         return None
     parts = []
     for tag, content in _blocks(release, None):
         if tag == "p":
-            parts.append(content)
+            heading = content and not content.endswith((".", "!", "?", ":"))
+            parts.append("## " + content if heading else content)
         else:
             parts.append("\n".join(
                 (f"{n}. " if tag == "ol" else "- ") + item

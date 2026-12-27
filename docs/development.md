@@ -77,7 +77,7 @@ The screenshots in `docs/` are made the same way: `python3 tools/screenshots.py`
 
 ## Releasing
 
-To release a version, first add it with its changes (in English and German, see the comment there) to `<releases>` in `io.github.JamDaBam.Understeer.metainfo.xml`, then push a tag like `v1.9.0` on a commit that is already on `main`; the release build refuses a tag on any commit not in the history of `main`. The app opens these notes as *What's New* after an update (also in the main menu), and the release build takes the GitHub release notes from there; without them it stops.
+To release a version, first add it with its changes (in English and German, see the comment there) to `<releases>` in `io.github.JamDaBam.Understeer.metainfo.xml`, then push a tag like `v1.9.0` on a commit that is already on `main`; the release build refuses a tag on any commit not in the history of `main`. The app opens these notes as *What's New* after an update (also in the main menu), and the release build takes the GitHub release notes from there; without them it stops. A paragraph without a full stop, colon, question or exclamation mark at its end, such as *Bug Fixes*, becomes a heading on GitHub.
 
 ## Build tools
 
