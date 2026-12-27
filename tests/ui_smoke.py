@@ -5116,6 +5116,125 @@ def steps(win):
             win._set_active_preset(gt3, config.read_preset(gt3)[1])
     yield "folders", folders
 
+    def closed_folders():
+        """Folders closed and opened by a click on their heading: kept in the
+        settings, open while searching, never chosen while closed."""
+        paths = {n: config.preset_path(n) for n in ("Fold A", "Fold B", "Fold C")}
+        sel, entry = win.preset_selection, win.preset_search_entry
+        before = (win.active_preset, win.active_values, win.preset_state,
+                  win.preset_adjusted)
+
+        def section(folder):
+            """(its toggle or None, what it holds, its active mark)"""
+            box = win.presets_box.get_first_child()
+            while box is not None:
+                if any(isinstance(w, Gtk.Label) and "heading" in w.get_css_classes()
+                       and w.get_label() == folder for w in walk(box)):
+                    toggles = [w for w in walk(box) if isinstance(w, Gtk.Button)
+                               and "folder-toggle" in w.get_css_classes()]
+                    held = next(w for w in walk(box) if isinstance(w, Gtk.Revealer))
+                    mark = next(w for w in walk(box) if isinstance(w, Gtk.Label)
+                                and w.get_label() == "Active preset"
+                                and "caption-heading" in w.get_css_classes())
+                    return toggles[0] if toggles else None, held, mark
+                box = box.get_next_sibling()
+            raise AssertionError(f"no section {folder}")
+
+        def is_open(folder):
+            return section(folder)[1].get_reveal_child()
+
+        def click(folder):
+            section(folder)[0].emit("clicked")
+
+        def stored():
+            return config.get_setting("closed_folders")
+
+        try:
+            config.write_preset(paths["Fold A"], "Fold A", {"FF": 50}, "FoldOne")
+            config.write_preset(paths["Fold B"], "Fold B", {"FF": 51}, "FoldTwo")
+            config.write_preset(paths["Fold C"], "Fold C", {"FF": 52})
+            win._select_page("presets")
+            win._set_active_preset(paths["Fold A"], {"FF": 50})
+            check(is_open("FoldOne") and is_open("FoldTwo") and is_open("Without Folder")
+                  and stored() is None, "folders start open")
+            check(not section("FoldOne")[2].get_visible(), "open: no mark in the heading")
+            tile = win._preset_tiles[paths["Fold A"]][0]
+            click("FoldOne")
+            check(not is_open("FoldOne") and is_open("FoldTwo")
+                  and stored() == ["foldone"], f"one closed: {stored()}")
+            check(settle(lambda: not tile.get_mapped()), "its tiles are hidden")
+            check(section("FoldOne")[2].get_visible()
+                  and not section("FoldTwo")[2].get_visible(),
+                  "told that the active preset is in the closed one")
+            win._set_active_preset(paths["Fold B"], {"FF": 51})
+            check(win._preset_tiles[paths["Fold A"]][0] is tile
+                  and not section("FoldOne")[2].get_visible(), "another one active")
+            click("Without Folder")
+            check(not is_open("Without Folder") and stored() == ["", "foldone"]
+                  and config.closed_folders() == {None, "foldone"},
+                  f"those without a folder closed: {stored()}")
+            # Only what is shown is chosen, also when closed meanwhile
+            sel.start()
+            check(not is_open("FoldOne"), "choosing leaves it closed")
+            sel.all_button.emit("clicked")
+            check(str(paths["Fold B"]) in sel.keys and not sel.keys & {
+                str(paths["Fold A"]), str(paths["Fold C"])}, f"chosen: {sel.keys}")
+            click("FoldOne")
+            check(str(paths["Fold A"]) not in sel.keys, "opened, not chosen by that")
+            sel.toggle(str(paths["Fold A"]))
+            check(str(paths["Fold A"]) in sel.keys, "opened, can be chosen")
+            click("FoldOne")
+            check(str(paths["Fold A"]) not in sel.keys
+                  and not sel._marks[str(paths["Fold A"])][0].get_active(),
+                  "closed, no longer chosen")
+            sel.stop()
+            click("FoldTwo")
+            check(sel._available == [] and sel.button.get_sensitive(),
+                  f"all closed, still Select: {sel._available}")
+            click("FoldTwo")
+            # A search shows what it finds and leaves the folders as they were
+            entry.set_text("fold")
+            check(settle(lambda: section("FoldOne")[0] is None)
+                  and is_open("FoldOne") and is_open("Without Folder"), "found: shown")
+            check(str(paths["Fold A"]) in sel._available, "found: can be chosen")
+            entry.set_text("")
+            check(settle(lambda: section("FoldOne")[0] is not None)
+                  and not is_open("FoldOne") and stored() == ["", "foldone"],
+                  "closed again after the search")
+            # A preset dropped on it goes in, it stays closed
+            win._drop_preset(paths["Fold C"], "FoldOne")
+            check(config.preset_folder(paths["Fold C"]) == "FoldOne"
+                  and not is_open("FoldOne") and not is_open("Without Folder"),
+                  "dropped into a closed folder; none without a folder left")
+            # Renamed it stays closed; joined it is as the other one is
+            win._rename_folder("FoldOne", "FoldNew")
+            check(not is_open("FoldNew") and stored() == ["", "foldnew"],
+                  f"renamed, still closed: {stored()}")
+            win._rename_folder("FoldNew", "FOLDNEW")
+            check(not is_open("FOLDNEW"), "spelled anew, still closed")
+            win._rename_folder("FOLDNEW", "FoldTwo")
+            check(is_open("FoldTwo") and "foldnew" not in win._closed_folders,
+                  "joined with an open one: open")
+            # Deleted while closed; a new one of its name starts open
+            click("FoldTwo")
+            win._delete_folder("FoldTwo")
+            win._new_folder("FoldTwo")
+            check(is_open("FoldTwo"), "a new folder starts open")
+            click("Without Folder")
+            check(is_open("Without Folder") and stored() is None,
+                  f"all open: nothing stored: {stored()}")
+        finally:
+            sel.stop()
+            entry.set_text("")
+            for path in paths.values():
+                path.unlink(missing_ok=True)
+            config.set_setting("preset_folders", None)
+            config.set_setting("closed_folders", None)
+            win._closed_folders.clear()
+            win._set_active_preset(*before)
+            win._rebuild_presets_list()
+    yield "closed folders", closed_folders
+
     # The Presets page with more presets than fit: its head stays, the
     # search, and scrolling while a preset is dragged near an edge
     many = {f"Find {letter}": config.preset_path(f"Find {letter}")

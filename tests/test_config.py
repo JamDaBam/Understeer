@@ -490,6 +490,33 @@ def test_odd_folder_in_file(home):
     assert [f for f, _g in config.list_presets_by_folder()] == [None]
 
 
+def test_closed_folders_are_remembered(home):
+    assert config.closed_folders() == set()
+    assert config.save_closed_folders({None, config.folder_key(" BeamNG ")})
+    assert config.get_setting("closed_folders") == ["", "beamng"]
+    assert config.closed_folders() == {None, "beamng"}
+    assert config.save_closed_folders(set())
+    assert "closed_folders" not in json.loads(config.APP_SETTINGS_FILE.read_text())
+
+
+@pytest.mark.parametrize("stored, closed", [
+    ("BeamNG", set()), ({"BeamNG": True}, set()), (5, set()),
+    ([5, None, ["x"], {}, "\n", "  "], set()),
+    (["Straße", "STRASSE", ""], {"strasse", None}),
+])
+def test_odd_closed_folders_in_the_settings(home, stored, closed):
+    config.set_setting("closed_folders", stored)
+    assert config.closed_folders() == closed
+
+
+def test_closed_folders_leave_damaged_settings_alone(home):
+    config.APP_SETTINGS_FILE.parent.mkdir(parents=True)
+    config.APP_SETTINGS_FILE.write_text("{nope")
+    assert config.closed_folders() == set()
+    assert not config.save_closed_folders({"beamng"})
+    assert config.APP_SETTINGS_FILE.read_text() == "{nope"
+
+
 def test_empty_folders_are_kept(home):
     drift = config.preset_path("Drift")
     config.write_preset(drift, "Drift", {"FF": 55}, "BeamNG")

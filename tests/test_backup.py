@@ -260,7 +260,17 @@ def test_what_stays_on_this_computer():
     assert backup.LOCAL_ONLY_SETTINGS == {
         "update_check", "update_latest", "update_checked", "beta_notify",
         "beta_latest", "beta_checked", "beta_handled", "beta_notified",
-        "last_version"}
+        "last_version", "closed_folders"}
+
+
+def test_closed_folders_stay_on_this_computer(home, tmp_path):
+    """Neither exported nor taken from an export that has them."""
+    config.save_closed_folders({"rally"})
+    evil_backup(tmp_path / "other.zip", {"closed_folders": ["", "drift"],
+                                         "theme": "dark"})
+    imported(backup.read(tmp_path / "other.zip"))
+    assert config.closed_folders() == {"rally"}
+    assert config.get_setting("theme") == "dark"
 
 
 def test_every_update_and_beta_setting_stays_on_this_computer():

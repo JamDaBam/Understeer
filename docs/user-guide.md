@@ -154,6 +154,7 @@ A preset belongs to the slot you applied it in. When you switch slots, here or o
 
 - **Search:** Type into the search on the *Presets* page to see only presets whose name, folder or note matches.
 - **Folders:** Useful for several presets of one game, e.g. drifting, crawling and rally in BeamNG.drive. Click *New Folder…* and drag presets onto the folder, or drop a preset on *New Folder…* to start one with it.
+- **Close folders:** Click the name of a folder to close it, and again to open it. This also works for *Without Folder*, and Understeer remembers it. You can still drag presets onto a closed folder. A search always shows what it finds. *Select* only takes presets you can see, so open a folder first to pick presets in it.
 
 The *Presets* menu and the tray menu show each folder as a submenu.
 

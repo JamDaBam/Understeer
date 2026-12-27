@@ -501,9 +501,17 @@ class PresetsMixin:
         self._several_presets = sum(len(group) for _f, group in groups) > 1
         found = preset_search.matching(groups, text, self._preset_notes)
         loose = found[0][1] if found and found[0][0] is None else []
-        # Only what is shown can be chosen, and so deleted
-        self.preset_selection.available(
-            [str(p) for _f, group, _total in found for _n, p in group])
+        # A folder that is gone isn't closed any more: one made later with
+        # its name starts open
+        self._closed_folders &= {None, *(config.folder_key(f) for f, _group in groups)}
+        # key: (paths shown in it, active mark); the section of those
+        # without a folder is there for a drop also while it has none
+        self._folder_heads = {None: ([], self._active_folder_mark())}
+        self._folders_fold = not searching      # what is found always shows
+        for folder, group, _total in found:
+            self._folder_heads[config.folder_key(folder)] = (
+                [p for _n, p in group], self._active_folder_mark())
+        self.preset_selection.available(*self._presets_to_choose())
         self.folder_flows = {}
         if not searching:
             self.presets_box.append(self._preset_actions(
@@ -522,6 +530,43 @@ class PresetsMixin:
         for folder, group, total in found:
             if folder is not None:
                 self.presets_box.append(self._preset_section(folder, group, total))
+        self._mark_active_folder()
+
+    def _folder_closed(self, key):
+        """Whether the folder (config.folder_key()) is shown closed; never
+        while a search shows what it found."""
+        return self._folders_fold and key in self._closed_folders
+
+    def _presets_to_choose(self):
+        """(the presets that can be chosen, and so deleted: only those
+        shown, whether there are more in closed folders)."""
+        shown, hidden = [], False
+        for key, (paths, _mark) in self._folder_heads.items():
+            if self._folder_closed(key):
+                hidden = hidden or bool(paths)
+            else:
+                shown.extend(str(p) for p in paths)
+        return shown, hidden
+
+    def _close_folder(self, key, closed):
+        """Note that a folder was closed or opened on the page; its presets
+        can't be chosen while closed."""
+        (self._closed_folders.add if closed else self._closed_folders.discard)(key)
+        config.save_closed_folders(self._closed_folders)
+        self.preset_selection.limit(*self._presets_to_choose())
+        self._mark_active_folder()
+
+    @staticmethod
+    def _active_folder_mark():
+        mark = Gtk.Label(label=_("Active preset"), visible=False)
+        mark.add_css_class("accent")
+        mark.add_css_class("caption-heading")
+        return mark
+
+    def _mark_active_folder(self):
+        """Tell at a closed folder that the active preset is in it."""
+        for key, (paths, mark) in self._folder_heads.items():
+            mark.set_visible(self._folder_closed(key) and self.active_preset in paths)
 
     def _preset_actions(self, any_presets):
         """Making new things and the built-in preset, no drop target as a
@@ -545,47 +590,60 @@ class PresetsMixin:
     def _preset_section(self, folder, group, total):
         """A folder (None: the presets without one): its heading and the
         tiles of group, those shown of the total in it; presets dropped on
-        it go in."""
-        section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        it go in, also while it is closed."""
+        section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         section.add_css_class("preset-folder")
-        section.append(self._folder_head(folder, len(group), total))
+        key = config.folder_key(folder)
+        revealer = Gtk.Revealer(reveal_child=not self._folder_closed(key))
+        section.append(self._folder_head(folder, len(group), total, revealer))
+        section.append(revealer)
         flow = self.presets_flow if folder is None else \
             layout.tile_grid(max_per_line=7, columns=self.preset_columns)
         if group:
             for name, path in group:
                 flow.append(self.preset_selection.wrap(
                     self._preset_tile(name, path), str(path)))
-            section.append(flow)
+            content = flow
         else:
             empty = Gtk.Label(label=_("Drag presets here"), wrap=True)
             empty.add_css_class("dim-label")
             empty.add_css_class("folder-empty")
-            section.append(empty)
+            content = empty
+        content.set_margin_top(8)
+        revealer.set_child(content)
         if folder is not None:
             self.folder_flows[folder] = flow if group else None
         self._drop_target(section, lambda path: self._drop_preset(path, folder))
         return section
 
-    def _folder_head(self, folder, shown, total):
+    def _folder_head(self, folder, shown, total, revealer):
         """Heading of a folder: its name, how many presets (while a search
-        leaves some out: shown/total), rename, delete; for folder None (no
-        folder) just the name and count."""
-        head = Gtk.Box(spacing=8, margin_start=6)
+        leaves some out: shown/total), a click on them closes or opens it
+        (revealer, not during a search); then rename, delete, but not for
+        folder None (no folder)."""
+        head = Gtk.Box(spacing=8)
+        line = Gtk.Box(spacing=8)
+        if self._folders_fold:
+            head.append(self._folder_toggle(config.folder_key(folder), line, revealer))
+        else:
+            line.set_margin_start(6)
+            head.append(line)
         icon = Gtk.Image.new_from_icon_name(
             "folder-symbolic" if folder is not None else "view-grid-symbolic")
         icon.add_css_class("dim-label")
-        head.append(icon)
+        line.append(icon)
         label = name_label(Gtk.Label(label=folder if folder is not None else
                                      _("Without Folder"), xalign=0), chars=40)
         if folder is not None:
             full_name_tip(label, folder, 30)
         label.add_css_class("heading")
-        head.append(label)
+        line.append(label)
         count = Gtk.Label(label=_("Presets: {n}").format(
             n=total if shown == total else f"{shown}/{total}"), xalign=0)
         count.add_css_class("dim-label")
         count.add_css_class("caption")
-        head.append(count)
+        line.append(count)
+        line.append(self._folder_heads[config.folder_key(folder)][1])
         if folder is None:
             return head
         rename = Gtk.Button(icon_name="document-edit-symbolic",
@@ -599,6 +657,29 @@ class PresetsMixin:
         delete.connect("clicked", lambda b: self._ask_delete_folder(folder, total))
         head.append(delete)
         return head
+
+    def _folder_toggle(self, key, line, revealer):
+        """A button with line, the heading of a folder, and an arrow: closes
+        or opens what revealer holds."""
+        arrow = Gtk.Image()
+        line.prepend(arrow)
+        button = Gtk.Button(child=line)
+        button.add_css_class("flat")
+        button.add_css_class("folder-toggle")
+
+        def show():
+            is_open = revealer.get_reveal_child()
+            arrow.set_from_icon_name("pan-down-symbolic" if is_open else "pan-end-symbolic")
+            button.update_state([Gtk.AccessibleState.EXPANDED], [int(is_open)])
+
+        def toggle(_button):
+            revealer.set_reveal_child(not revealer.get_reveal_child())
+            show()
+            self._close_folder(key, not revealer.get_reveal_child())
+
+        show()
+        button.connect("clicked", toggle)
+        return button
 
     # -- dragging presets into folders ---------------------------------------
     def _drag_source(self, tile, path):
@@ -861,6 +942,7 @@ class PresetsMixin:
         else:
             for path in self._preset_tiles:
                 self._mark_active_preset(path)
+            self._mark_active_folder()
         self.games_page.presets_changed(presets)
         self._rebuild_preset_menu(presets)
         self._update_preset_indicator()
@@ -2641,6 +2723,8 @@ class PresetsMixin:
         new = config.existing_folder(new, besides=old)
         if new == old:
             return
+        was, now = config.folder_key(old), config.folder_key(new)
+        joined = now in {config.folder_key(f) for f in config.list_folders()}
         try:
             moved = config.rename_folder(old, new)
         except config.FolderChangeIncomplete as e:
@@ -2654,6 +2738,11 @@ class PresetsMixin:
             self._presets_changed()
             return
         log.info("Folder %r renamed to %r (%d presets)", old, new, moved)
+        if was in self._closed_folders and now is not None and not joined:
+            # Stays closed; joined with another, it is as that one is
+            self._closed_folders.add(now)
+            self._closed_folders.discard(was)
+            config.save_closed_folders(self._closed_folders)
         self._presets_changed()
         self._notify(_("Folder “{old}” renamed to “{new}”").format(
                          old=short(old), new=short(new)) if new else

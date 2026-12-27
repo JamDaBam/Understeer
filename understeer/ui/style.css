@@ -409,6 +409,13 @@ button.theme-choice:checked {
   border-radius: 14px;
 }
 
+/* The heading of a folder: a click closes or opens it */
+button.folder-toggle {
+  padding: 4px 8px 4px 6px;
+  min-height: 0;
+  font-weight: normal;
+}
+
 .folder-empty {
   border: 2px dashed alpha(currentColor, 0.18);
   border-radius: 12px;

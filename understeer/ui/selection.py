@@ -14,6 +14,7 @@ class Selection:
         self.active = False
         self.keys = set()           # the chosen ones
         self._available = []       # what can be chosen now, in order
+        self._hidden = False        # whether there is more, not shown now
         self._rebuild = rebuild
         self._delete = delete
         self._marks = {}            # key: (check button, tile)
@@ -66,12 +67,20 @@ class Selection:
         self._rebuild()
         self._update()
 
-    def available(self, keys):
+    def available(self, keys, hidden=False):
         """While the tiles are built: what can be chosen; chosen ones that
-        are gone are dropped."""
-        self._available = list(keys)
-        self.keys &= set(self._available)
+        are gone are dropped. hidden: there are more tiles, not shown now,
+        e.g. in a closed folder."""
         self._marks = {}
+        self.limit(keys, hidden)
+
+    def limit(self, keys, hidden=False):
+        """available() for the tiles there are: some were hidden or shown."""
+        self._available, self._hidden = list(keys), hidden
+        dropped = self.keys - set(self._available)
+        self.keys -= dropped
+        for key in dropped:
+            self._show(key)
         self._update()
 
     # -- tiles ------------------------------------------------------------------
@@ -137,7 +146,8 @@ class Selection:
         else:
             self.button.remove_css_class("suggested-action")
             self.button.add_css_class("flat")
-        self.button.set_sensitive(self.active or bool(self._available))
+        self.button.set_sensitive(self.active or bool(self._available)
+                                  or self._hidden)
         self.bar.set_revealed(self.active)
         n = len(self.keys)
         self.count.set_label(_("Selected: {n}").format(n=n))
