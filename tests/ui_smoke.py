@@ -12,6 +12,7 @@ guard violation counts as a failure; the exit code is their number.
 """
 import ctypes
 import errno
+import gc
 import json
 import logging
 import os
@@ -5192,6 +5193,23 @@ def steps(win):
             check(sel._available == [] and sel.button.get_sensitive(),
                   f"all closed, still Select: {sel._available}")
             click("FoldTwo")
+            # Built anew, the old grids are gone at once, not only once the
+            # garbage collector runs: they piled up and slowed the app down
+            grids, freed = [], []
+            for w in walk(win.presets_box):
+                if type(w).__name__ == "TileGrid":
+                    w.weak_ref(lambda: freed.append(True))
+                    grids.append(True)
+            w = None
+            collecting = gc.isenabled()
+            gc.disable()
+            try:
+                win._rebuild_presets_list()
+                check(settle(lambda: len(freed) == len(grids), 2) and len(grids) >= 3,
+                      f"old grids freed: {len(freed)} of {len(grids)}")
+            finally:
+                if collecting:
+                    gc.enable()
             # A search shows what it finds and leaves the folders as they were
             entry.set_text("fold")
             check(settle(lambda: section("FoldOne")[0] is None)
@@ -19763,12 +19781,14 @@ def main():
         return False
 
     application.connect("activate", lambda a: GLib.timeout_add(1500, run_steps))
-    # The steps take STEP_MS each (about 80 s for all of them), and many run
+    # The steps take STEP_MS each (about 105 s for all of them), and many run
     # long synchronous checks of their own (rebuilding the window for another
-    # language among them): this leaves them room to finish. A hang still ends
-    # here; test_ui.py's 180 s for the process is the limit beyond that.
-    trace_timing("TIMER_ARMED", limit_s=170)
-    GLib.timeout_add_seconds(170, lambda: (failures.append("timeout"),
+    # language among them): this leaves them room to finish, also on a slow
+    # machine. A hang still ends here; test_ui.py's 210 s for the process is
+    # the limit beyond that. See "Tests and screenshots" in
+    # docs/development.md before raising it.
+    trace_timing("TIMER_ARMED", limit_s=200)
+    GLib.timeout_add_seconds(200, lambda: (failures.append("timeout"),
                                            trace_timing("TIMEOUT"),
                                            application.quit()))
     # setup() takes every handler away: the gate put back right after,

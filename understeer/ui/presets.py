@@ -660,24 +660,26 @@ class PresetsMixin:
 
     def _folder_toggle(self, key, line, revealer):
         """A button with line, the heading of a folder, and an arrow: closes
-        or opens what revealer holds."""
+        or opens what revealer holds. Its handler doesn't hold the button:
+        the tiles of a list built anew would otherwise stay in memory until
+        the garbage collector finds them."""
         arrow = Gtk.Image()
         line.prepend(arrow)
         button = Gtk.Button(child=line)
         button.add_css_class("flat")
         button.add_css_class("folder-toggle")
 
-        def show():
+        def show(button):
             is_open = revealer.get_reveal_child()
             arrow.set_from_icon_name("pan-down-symbolic" if is_open else "pan-end-symbolic")
             button.update_state([Gtk.AccessibleState.EXPANDED], [int(is_open)])
 
-        def toggle(_button):
+        def toggle(button):
             revealer.set_reveal_child(not revealer.get_reveal_child())
-            show()
+            show(button)
             self._close_folder(key, not revealer.get_reveal_child())
 
-        show()
+        show(button)
         button.connect("clicked", toggle)
         return button
 
