@@ -11,6 +11,7 @@ from ..i18n import N_, _
 from . import layout
 from .axis_diagnostics import AxisDiagnostics
 from .button_diagnostics import ButtonDiagnostics
+from .handlers import weakly
 from .led_diagnostics import LedDiagnostics
 
 VIEW = "diagnostics"
@@ -36,7 +37,7 @@ class DiagnosticsPage:
         if tab in pages:
             self.tabs.set_visible_child_name(tab)
         self.tabs.connect("notify::visible-child-name",
-                          lambda *a: self.shown_changed())
+                          weakly(self, lambda self, *a: self.shown_changed()))
         top = layout.margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL),
                              12, ("top", "start", "end"))
         top.append(row)

@@ -12,6 +12,7 @@ from ..i18n import _
 from ..settings import SETTINGS_BY_ID, TABS, compare, format_value
 from . import layout
 from .dates import moment_text
+from .handlers import while_open
 from .names import full_name_tip, label_factory, short
 
 log = logging.getLogger("understeer.window")
@@ -71,8 +72,8 @@ class PresetDialogsMixin:
             if note != before:
                 self._save_preset_note(path, note)
 
-        buffer.connect("changed", changed)
-        save.connect("clicked", on_save)
+        while_open(dialog, buffer, "changed", changed)
+        while_open(dialog, save, "clicked", on_save)
         buffer.set_text(before or "")
         changed()
         dialog.note_buffer, dialog.save_button = buffer, save      # for the tests
@@ -151,9 +152,9 @@ class PresetDialogsMixin:
             for group in shown:
                 page.add(group)
 
-        choose.connect("notify::selected", fill)
-        fill()
         dialog = self.fit_dialog(Adw.Dialog(title=_("Compare Presets")))
+        while_open(dialog, choose, "notify::selected", fill)
+        fill()
         toolbar = Adw.ToolbarView(content=page)
         toolbar.add_top_bar(Adw.HeaderBar())
         dialog.set_child(toolbar)
@@ -216,8 +217,8 @@ class PresetDialogsMixin:
             dialog.close()
             self._ask_restore_version(path, raw, version)
 
-        choose.connect("notify::selected", fill)
-        restore.connect("clicked", on_restore)
+        while_open(dialog, choose, "notify::selected", fill)
+        while_open(dialog, restore, "clicked", on_restore)
         fill()
         toolbar = Adw.ToolbarView(content=page)
         toolbar.add_top_bar(header)

@@ -25,6 +25,8 @@ from ..settings import (SETTINGS, SETTINGS_BY_ID, SIM_DEFAULTS, TABS, changes,
                         fit_step, format_value)
 from . import files, layout
 from .edge_scroll import EdgeScroll
+from .handlers import while_open
+from .menus import menu_section
 from .names import cap_row, full_name_tip, join_names, name_label, short
 from .selection import Selection
 from .setting_tile import OBSERVED, UNOBSERVED
@@ -827,6 +829,10 @@ class PresetsMixin:
     def _preset_menu(self, path, noted):
         """The ⋮ button of a preset tile, like the one of a game; noted:
         the preset has a note."""
+        button = Gtk.MenuButton(icon_name="view-more-symbolic",
+                                valign=Gtk.Align.START,
+                                tooltip_text=_("Values, Share and More"))
+        button.add_css_class("flat")
         target = GLib.Variant.new_string(str(path))
         menu = Gio.Menu()
         entries = [(_("Show Values"), "win.show-preset")]
@@ -840,20 +846,18 @@ class PresetsMixin:
             item = Gio.MenuItem.new(label, None)
             item.set_action_and_target_value(action, target)
             menu.append_item(item)
-        menu.append_submenu(_("Share"), self._share_menu(path))
-        delete = Gio.Menu()
+        menu.append_submenu(_("Share"), self._share_menu(button, path))
+        delete = menu_section(button, "delete")
         item = Gio.MenuItem.new(_("Delete"), None)
         item.set_action_and_target_value("win.delete-preset", target)
         delete.append_item(item)
         menu.append_section(None, delete)
-        button = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu,
-                                valign=Gtk.Align.START,
-                                tooltip_text=_("Values, Share and More"))
-        button.add_css_class("flat")
+        button.set_menu_model(menu)
         return button
 
     @staticmethod
-    def _share_menu(path):
+    def _share_menu(button, path):
+        """The submenu in the menu of button."""
         menu = Gio.Menu()
         for label, action in ((_("Save as File…"), "win.export-preset"),
                               (_("Copy as Text"), "win.copy-preset-text"),
@@ -862,7 +866,7 @@ class PresetsMixin:
             item.set_action_and_target_value(action,
                                              GLib.Variant.new_string(str(path)))
             menu.append_item(item)
-        community = Gio.Menu()
+        community = menu_section(button, "community")
         item = Gio.MenuItem.new(_("Share with Community…"), None)
         item.set_action_and_target_value("win.share-community",
                                          GLib.Variant.new_string(str(path)))
@@ -898,9 +902,11 @@ class PresetsMixin:
         groups = config.list_presets_by_folder(presets=presets)
         self._preset_names = {path: name for _f, group in groups
                               for name, path in group}
+        button = self.preset_button
+        button.set_menu_model(None)     # its sections are filled anew
         menu = Gio.Menu()
         if self.active_preset is not None:
-            update = Gio.Menu()
+            update = menu_section(button, "update")
             if self._preset_not_written():
                 item = Gio.MenuItem.new(_("Apply “{name}”").format(
                     name=menu_label(self._active_name())), None)
@@ -913,7 +919,7 @@ class PresetsMixin:
             update.append(_("Remove “{name}” from Slot").format(
                 name=menu_label(self._active_name())), "win.remove-preset-from-slot")
             menu.append_section(None, update)
-        presets = Gio.Menu()
+        presets = menu_section(button, "presets")
         for folder, group in groups:
             target = presets
             if folder is not None:              # a folder: a submenu
@@ -929,14 +935,14 @@ class PresetsMixin:
         app = self.get_application()
         if app is not None and hasattr(app, "tray"):
             app.tray.update_menu()          # the same presets there
-        manage = Gio.Menu()
+        manage = menu_section(button, "manage")
         manage.append(_("Save as Preset…"), "win.save-preset")
         manage.append(_("Import Preset File…"), "win.import-preset")
         manage.append(_("Paste Preset Text…"), "win.paste-preset")
         manage.append(_("Community Library…"), "win.show-library")
         manage.append(_("Manage Presets"), "win.show-presets")
         menu.append_section(None, manage)
-        self.preset_button.set_menu_model(menu)
+        button.set_menu_model(menu)
 
     def _presets_changed(self):
         """Show the presets anew: their files, or which one is active or
@@ -2297,7 +2303,7 @@ class PresetsMixin:
             dialog.close()
             self._ask_apply_preset(path)
 
-        apply_btn.connect("clicked", apply)
+        while_open(dialog, apply_btn, "clicked", apply)
         header = Adw.HeaderBar()
         header.pack_start(apply_btn)
         page = Adw.PreferencesPage()
@@ -2488,7 +2494,7 @@ class PresetsMixin:
                     name_row.remove_css_class("error")
 
             ok.set_sensitive(bool(name_row.get_text().strip()))
-            name_row.connect("changed", changed)
+            while_open(dialog, name_row, "changed", changed)
         if suggestions is not None:
             column.append(suggestions)
 
@@ -2496,7 +2502,7 @@ class PresetsMixin:
             dialog.close()
             done()
 
-        ok.connect("clicked", on_ok)
+        while_open(dialog, ok, "clicked", on_ok)
         view = Adw.ToolbarView(content=column)
         view.add_top_bar(header)
         dialog.set_child(view)
@@ -2546,13 +2552,13 @@ class PresetsMixin:
                 entry.set_text(n), entry.grab_focus(), entry.set_position(-1)))
             rows.append(row)
 
-        def mark(*_args):
+        def mark(entry):                # not held by it, see handlers.py
             text = entry.get_text().strip().casefold()
             for name, check in checks:
                 check.set_opacity(1 if name.casefold() == text else 0)
 
         entry.connect("changed", mark)
-        mark()
+        mark(entry)
         # Up to four rows as they are; more scroll in here, with half a
         # row showing that there are more
         scroll = Gtk.ScrolledWindow(child=rows, propagate_natural_height=True,
@@ -3168,7 +3174,7 @@ class PresetsMixin:
                     status.set_css_classes(["dim-label"])
                     for found in result.presets:
                         row, check = self._found_row(found, result.presets)
-                        check.connect("toggled", update_add)
+                        while_open(dialog, check, "toggled", update_add)
                         checks.append((found, check))
                         found_list.append(row)
             # The text field gets the room the list doesn't need
@@ -3212,8 +3218,8 @@ class PresetsMixin:
                 GLib.source_remove(timer[0])
                 timer[0] = 0
 
-        buffer.connect("changed", changed)
-        add.connect("clicked", on_add)
+        while_open(dialog, buffer, "changed", changed)
+        while_open(dialog, add, "clicked", on_add)
         dialog.connect("closed", closed)
         if text:
             buffer.set_text(text)

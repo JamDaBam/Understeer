@@ -3,6 +3,7 @@ from gi.repository import Gdk, Gtk, Pango
 
 from ..i18n import _
 from ..settings import format_value, slider_position
+from .handlers import weakly
 from .layout import margins
 
 # What is known of the value of a setting on the wheelbase (set_state())
@@ -82,7 +83,7 @@ class SettingTile:
         self.revert_btn.set_valign(Gtk.Align.START)
         self.revert_btn.add_css_class("flat")
         self.revert_btn.add_css_class("circular")
-        self.revert_btn.connect("clicked", lambda b: self.revert())
+        self.revert_btn.connect("clicked", weakly(self, lambda self, b: self.revert()))
 
         info = self.info_btn = Gtk.MenuButton(icon_name="help-about-symbolic")
         info.set_valign(Gtk.Align.START)
@@ -134,10 +135,12 @@ class SettingTile:
                     self.toggles.append(b)
                 self.toggles[0].set_active(True)
                 for b in self.toggles:
-                    b.connect("toggled", lambda b: b.get_active() and self._changed())
+                    b.connect("toggled", weakly(
+                        self, lambda self, b: b.get_active() and self._changed()))
             else:
                 self.combo = Gtk.DropDown.new_from_strings(labels)
-                self.combo.connect("notify::selected", lambda *a: self._changed())
+                self.combo.connect("notify::selected", weakly(
+                    self, lambda self, *a: self._changed()))
                 control = self.combo
         else:
             lo, hi, step = setting["lo"], setting["hi"], setting.get("step", 1)
@@ -149,16 +152,18 @@ class SettingTile:
             control.set_draw_value(False)
             pointer = Gtk.EventControllerLegacy()
             pointer.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-            pointer.connect("event", self._pointer)
+            pointer.connect("event", weakly(self, SettingTile._pointer))
             control.add_controller(pointer)
-            control.connect("unmap", lambda c: setattr(self, "held", False))
+            control.connect("unmap", weakly(
+                self, lambda self, c: setattr(self, "held", False)))
             if step > 1:
-                control.connect("change-value", self._snap)
+                control.connect("change-value", weakly(self, SettingTile._snap))
             if lo < 0 < hi:
                 # No fill from the left: 0 ("off") sits in the middle.
                 control.set_has_origin(False)
                 control.add_mark(0, Gtk.PositionType.BOTTOM, None)
-            self.adj.connect("value-changed", lambda *a: self._slid())
+            self.adj.connect("value-changed", weakly(
+                self, lambda self, *a: self._slid()))
         body.append(control)
         tile.append(body)
 

@@ -18,6 +18,7 @@ from gi.repository import Adw, GLib, Gtk, Pango
 from .. import community, config, github_form, submission
 from ..i18n import N_, _
 from ..settings import SETTINGS_BY_ID, format_value
+from .handlers import while_open
 from .names import label_factory
 
 log = logging.getLogger("understeer.window")
@@ -286,7 +287,7 @@ class ShareMixin:
             log.info("Reviewing preset %s for sharing", path.name)
             nav.push(self._share_preview(dialog, nav, path, result))
 
-        review.connect("clicked", on_review)
+        while_open(dialog, review, "clicked", on_review)
         log.info("Sharing preset %s: entering its details", path.name)
         dialog.present(self)
         return dialog
@@ -353,7 +354,8 @@ class ShareMixin:
 
         confirm = Gtk.Button(label=_("Confirm"), sensitive=False)
         confirm.add_css_class("suggested-action")
-        tick.connect("toggled", lambda t: confirm.set_sensitive(t.get_active()))
+        while_open(dialog, tick, "toggled",
+                   lambda t: confirm.set_sensitive(t.get_active()))
         title = Gtk.Label(label=_("Review"), ellipsize=Pango.EllipsizeMode.END,
                           css_classes=["title"])
         header = Adw.HeaderBar(title_widget=title)
@@ -367,7 +369,7 @@ class ShareMixin:
                      entry["id"])
             nav.push(self._share_done(dialog, result))
 
-        confirm.connect("clicked", on_confirm)
+        while_open(dialog, confirm, "clicked", on_confirm)
         toolbar = Adw.ToolbarView(content=page)
         toolbar.add_top_bar(header)
         return Adw.NavigationPage(title=_("Review"), child=toolbar,
@@ -434,8 +436,8 @@ class ShareMixin:
                 button = Gtk.Button(label=_("Copy"), valign=Gtk.Align.CENTER)
                 button.update_property([Gtk.AccessibleProperty.LABEL],
                                        [_("Copy {field}").format(field=label)])
-                button.connect("clicked", lambda b, f=field, l=label:
-                               copy(plan.values[f], l))
+                while_open(dialog, button, "clicked", lambda b, f=field, l=label:
+                           copy(plan.values[f], l))
                 row.add_suffix(button)
                 group.add(row)
             page.add(group)
@@ -450,10 +452,11 @@ class ShareMixin:
         copy_link = Gtk.Button(label=_("Copy Link"), halign=Gtk.Align.CENTER,
                                visible=False)
         copy_link.add_css_class("flat")
-        copy_link.connect("clicked", lambda b: copy(plan.url, _("Link")))
+        while_open(dialog, copy_link, "clicked",
+                   lambda b: copy(plan.url, _("Link")))
         close = Gtk.Button(label=_("Close"), halign=Gtk.Align.CENTER)
         close.add_css_class("flat")
-        close.connect("clicked", lambda b: dialog.close())
+        while_open(dialog, close, "clicked", lambda b: dialog.close())
         for w in (go, status, copy_link, close):
             box.append(w)
         actions.add(box)
@@ -480,7 +483,7 @@ class ShareMixin:
             go.set_sensitive(False)
             open_uri(self, plan.url, opened)
 
-        go.connect("clicked", on_go)
+        while_open(dialog, go, "clicked", on_go)
         toolbar = Adw.ToolbarView(content=page)
         toolbar.add_top_bar(Adw.HeaderBar(show_back_button=False))
         return Adw.NavigationPage(title=_("Share with Community"), child=toolbar,

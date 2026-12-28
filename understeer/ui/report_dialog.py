@@ -7,6 +7,7 @@ from .. import log as session_log
 from .. import report
 from ..i18n import _
 from .files import show_in_folder
+from .handlers import while_open
 from .layout import margins
 
 log = logging.getLogger("understeer.report")
@@ -116,12 +117,13 @@ class ReportDialog:
         copy.add_css_class("pill")
         copy.set_tooltip_text(_("Copy the filled-in report, e.g. for a comment "
                                 "on an existing issue, an e-mail or a forum post"))
-        copy.connect("clicked", lambda b: self._copy(_("Report copied")))
+        while_open(self.dialog, copy, "clicked",
+                   lambda b: self._copy(_("Report copied")))
         send = Gtk.Button(label=_("Open on GitHub"))
         send.add_css_class("pill")
         send.add_css_class("suggested-action")
         send.set_tooltip_text(_("Needs a GitHub account"))
-        send.connect("clicked", lambda b: self._open())
+        while_open(self.dialog, send, "clicked", lambda b: self._open())
         bar.append(copy)
         bar.append(send)
         view.add_bottom_bar(bar)

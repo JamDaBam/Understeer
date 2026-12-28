@@ -11,6 +11,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 from .. import config, safe_files, steamgriddb
 from ..i18n import _
 from . import tasks
+from .handlers import weakly, while_open
 from .layout import margins, tile_grid
 from .live import CoverView
 from .names import cap_row, short
@@ -179,8 +180,8 @@ class KeyRow:
         self._unsaved = None        # a key that couldn't be saved, as typed
         self._retired = False       # replaced (settle()): nothing more of it
         self.show_saved()
-        self.row.connect("changed", self._changed)
-        self.row.connect("entry-activated", lambda r: self.flush())
+        self.row.connect("changed", weakly(self, KeyRow._changed))
+        self.row.connect("entry-activated", weakly(self, lambda self, r: self.flush()))
 
     def show_saved(self):
         """Show the saved key, read now, as what typing starts from: what
@@ -397,7 +398,7 @@ class CoverSearch:
         if len(self.queue) > 1:
             skip = Gtk.Button(label=_("Skip"))
             skip.set_tooltip_text(_("Leave this game without a cover"))
-            skip.connect("clicked", lambda b: self._next())
+            while_open(self.dialog, skip, "clicked", lambda b: self._next())
             header.pack_end(skip)
         view.add_top_bar(header)
         view.set_content(content)
@@ -410,6 +411,9 @@ class CoverSearch:
             self.dialog.close()
             return
         self.game = self.queue[self.index]
+        # Back from the covers first: Libadwaita (1.9 at least) never frees
+        # a page replaced while it lies on another one
+        self.nav.pop()
         self.nav.replace([self._search_page()])
 
     # -- API key -------------------------------------------------------------
@@ -423,7 +427,8 @@ class CoverSearch:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         get = Gtk.Button(label=_("Get API Key"), halign=Gtk.Align.CENTER)
         get.add_css_class("pill")
-        get.connect("clicked", lambda b: open_key_page(self.page.window))
+        while_open(self.dialog, get, "clicked",
+                   lambda b: open_key_page(self.page.window))
         problem = Gtk.Label(wrap=True, visible=False)
         problem.add_css_class("error")
 
@@ -443,7 +448,8 @@ class CoverSearch:
         # Not once its Games page was replaced: nothing saved, checked or
         # told from the row of a dialog left open
         self.key_row = KeyRow(notify, accepted, live=lambda: not self.page.retired)
-        self.key_row.row.connect("changed", lambda r: problem.set_visible(False))
+        while_open(self.dialog, self.key_row.row, "changed",
+                   lambda r: problem.set_visible(False))
         group = Adw.PreferencesGroup()
         group.add(self.key_row.row)
         box.append(get)
@@ -461,8 +467,8 @@ class CoverSearch:
         self.results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE,
                                    valign=Gtk.Align.START)
         self.results.add_css_class("boxed-list")
-        self.results.connect("row-activated",
-                             lambda lb, row: self.nav.push(self._covers_page(row.found)))
+        while_open(self.dialog, self.results, "row-activated",
+                   lambda lb, row: self.nav.push(self._covers_page(row.found)))
         self.search_stack = Gtk.Stack(vexpand=True)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroll.set_child(self.results)
@@ -478,9 +484,11 @@ class CoverSearch:
         box.append(self.search_stack)
         # It comes half a second after the last change, also after the name
         # set above or Enter: not to ask for the same name twice
-        entry.connect("search-changed", lambda e: e.get_text() != self._searched
-                      and self._search(e.get_text()))
-        entry.connect("activate", lambda e: self._search(e.get_text()))
+        while_open(self.dialog, entry, "search-changed",
+                   lambda e: e.get_text() != self._searched
+                   and self._search(e.get_text()))
+        while_open(self.dialog, entry, "activate",
+                   lambda e: self._search(e.get_text()))
         GLib.idle_add(lambda: self._search(entry.get_text()) and False)
         return self._page(_("Choose the Game"), box, f"search-{self.index}",
                           self._progress())
@@ -575,7 +583,10 @@ class CoverSearch:
         button.add_css_class("flat")
         if cover["author"]:
             button.set_tooltip_text(_("By {author}").format(author=cover["author"]))
-        button.connect("clicked", lambda b: self._choose(cover, stack, found))
+        # The stack holds the button: it goes before the dialog is closed,
+        # on to the next game
+        while_open(self.dialog, button, "clicked", weakly(
+            stack, lambda stack, b: self._choose(cover, stack, found)))
 
         def load():
             with limit:

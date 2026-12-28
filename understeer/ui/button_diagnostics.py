@@ -12,6 +12,7 @@ from gi.repository import Gtk
 from ..i18n import _
 from ..inputs import sdl_order
 from . import layout
+from .handlers import weakly
 
 
 def summary_text(buttons):
@@ -72,7 +73,7 @@ class ButtonDiagnostics:
 
         reset = Gtk.Button(label=_("Reset Button Test"))
         reset.set_tooltip_text(_("Count every button as untested again"))
-        reset.connect("clicked", lambda b: self.reset())
+        reset.connect("clicked", weakly(self, lambda self, b: self.reset()))
         self.page, outer = layout.scroll_page()
         layout.page_head(
             outer, _("Press every button once. A button lights up while it is "

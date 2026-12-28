@@ -10,6 +10,7 @@ from gi.repository import GLib, Gtk
 
 from .. import axis_health as health
 from ..i18n import _
+from .handlers import weakly
 
 SAMPLE_MS = 50          # rest measurement: how often the values are read
 
@@ -110,7 +111,8 @@ class HealthCheck:
         self.measure_button.set_tooltip_text(
             _("For {n} seconds, with hands and feet off").format(
                 n=health.REST_SECONDS))
-        self.measure_button.connect("clicked", lambda b: self.start_measuring())
+        self.measure_button.connect("clicked", weakly(
+            self, lambda self, b: self.start_measuring()))
         self.status = Gtk.Label(xalign=0, wrap=True, visible=False)
         self.summary = Gtk.Label(xalign=0, wrap=True, css_classes=["heading"])
 

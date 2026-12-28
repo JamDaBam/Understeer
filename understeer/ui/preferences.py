@@ -53,7 +53,7 @@ class PreferencesMixin:
 
         # -- General --------------------------------------------------------
         general = self._prefs_page("general", _("General"), "preferences-system-symbolic")
-        look = LookGroups()
+        look = self._look_groups = LookGroups()
         appearance = Adw.PreferencesGroup(title=_("Appearance"))
         appearance.add(look.scheme_row)
         layout_row = Adw.ComboRow(title=_("Layout"),
