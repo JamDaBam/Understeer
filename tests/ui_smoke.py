@@ -3894,8 +3894,10 @@ def steps(win):
     yield "info of a locked tile, keyboard", info_of_a_locked_tile
 
     def info_opened_by_keyboard():
+        # GTK presses a button activated by keyboard for 250 ms before its
+        # click: the step before may leave less than that of STEP_MS
         tile = win.rows["FF"]
-        check(tile.info_btn.get_popover().get_visible(), "keyboard: info shown")
+        check(settle(tile.info_btn.get_popover().get_visible), "keyboard: info shown")
         tile.info_btn.popdown()
     yield "info shown", info_opened_by_keyboard
 
@@ -3905,7 +3907,7 @@ def steps(win):
 
     def info_opened_by_mouse():
         tile = win.rows["FF"]
-        check(tile.info_btn.get_popover().get_visible(), "mouse: info shown")
+        check(settle(tile.info_btn.get_popover().get_visible), "mouse: info shown")
         tile.info_btn.popdown()
         check(since(rt7a["mark"]) == [] and tile.get() == rt7a["value"]
               and not tile.row.get_sensitive(),
