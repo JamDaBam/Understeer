@@ -230,8 +230,8 @@ def shipped_releases():
 
 
 @pytest.mark.parametrize("place, version, date", [
-    (1, "2.5.0-beta.4", "2026-12-26"), (2, "2.5.0-beta.3", "2026-12-25"),
-    (3, "2.5.0-beta.2", "2026-12-25"), (4, "2.5.0-beta.1", "2026-12-24")])
+    (2, "2.5.0-beta.4", "2026-12-26"), (3, "2.5.0-beta.3", "2026-12-25"),
+    (4, "2.5.0-beta.2", "2026-12-25"), (5, "2.5.0-beta.1", "2026-12-24")])
 def test_the_shipped_betas_of_2_5_0_are_dated_and_ready(metainfo, place,
                                                         version, date):
     """The betas of 2.5.0 are right below 2.5.0 in the metainfo file, test
@@ -267,27 +267,30 @@ def test_the_shipped_betas_of_2_5_0_are_dated_and_ready(metainfo, place,
         release_tag.check_metainfo(f"v{version}", path)
 
 
-def test_the_shipped_stable_2_5_0_is_dated_and_ready():
-    """2.5.0 is the newest release in the metainfo file, a stable release
-    with notes in English and German and the day it is released: it is
-    released as the latest release, not as a prerelease."""
-    stable = shipped_releases()[0]
-    assert stable.get("version") == "2.5.0"
-    assert stable.get("type") is None and stable.get("date") == "2026-12-27"
+@pytest.mark.parametrize("place, version, date, headings", [
+    (0, "2.6.0", "2026-12-28", ["New Features", "Bug Fixes", "Good to Know"]),
+    (1, "2.5.0", "2026-12-27", ["Start Games From Understeer", "New Features",
+                                "Improvements", "Bug Fixes", "Good to Know"])])
+def test_the_newest_shipped_stables_are_dated_and_ready(place, version, date,
+                                                        headings):
+    """2.6.0 is the newest release in the metainfo file, right above 2.5.0:
+    stable releases with notes in English and German and the day they are
+    released, as the latest release, not as a prerelease."""
+    stable = shipped_releases()[place]
+    assert stable.get("version") == version
+    assert stable.get("type") is None and stable.get("date") == date
     description = stable.find("description")
     for tag in ("p", "ul/li"):
         english = [e.text for e in description.findall(tag) if e.get(LANG) is None]
         german = [e.text for e in description.findall(tag) if e.get(LANG) == "de"]
         assert english and len(english) == len(german)
         assert all(text and text.strip() for text in english + german)
-    headings = ["Start Games From Understeer", "New Features", "Improvements",
-                "Bug Fixes", "Good to Know"]
     paragraphs = [e.text for e in description.findall("p") if e.get(LANG) is None]
     assert [text for text in paragraphs if text in headings] == headings
-    release_tag.check_metainfo("v2.5.0")
-    done = run("v2.5.0")
+    release_tag.check_metainfo(f"v{version}")
+    done = run(f"v{version}")
     assert done.returncode == 0, done.stderr
-    assert done.stdout == "version=2.5.0\nkind=stable\nflags=\n"
+    assert done.stdout == f"version={version}\nkind=stable\nflags=\n"
 
 
 def test_the_shipped_stable_2_4_0_is_dated_and_ready():
@@ -295,7 +298,7 @@ def test_the_shipped_stable_2_4_0_is_dated_and_ready():
     release with notes in English and German and the day it was released:
     it was released as the latest release, not as a prerelease."""
     entries = shipped_releases()
-    stable = entries[5]
+    stable = entries[6]
     assert stable.get("version") == "2.4.0"
     assert stable.get("type") is None and stable.get("date") == "2026-12-22"
     description = stable.find("description")
@@ -322,10 +325,10 @@ def test_the_shipped_beta_5_is_dated_and_ready(metainfo):
     date can't be released."""
     entries = shipped_releases()
     versions = [e.get("version") for e in entries]
-    assert versions[6:12] == ["2.4.0-beta.5", "2.4.0-beta.4", "2.4.0-beta.3",
+    assert versions[7:13] == ["2.4.0-beta.5", "2.4.0-beta.4", "2.4.0-beta.3",
                               "2.4.0-beta.2", "2.4.0-beta.1", "2.3.3"]
     assert len(versions) == len(set(versions))          # each exactly once
-    beta5 = entries[6]
+    beta5 = entries[7]
     assert beta5.get("type") == "development" and beta5.get("date") == "2026-12-22"
     description = beta5.find("description")
     for tag in ("p", "ul/li"):
@@ -366,10 +369,10 @@ def test_the_shipped_beta_4_is_dated_and_ready(metainfo):
     below it stay as they are."""
     entries = shipped_releases()
     versions = [e.get("version") for e in entries]
-    assert versions[7:12] == ["2.4.0-beta.4", "2.4.0-beta.3", "2.4.0-beta.2",
+    assert versions[8:13] == ["2.4.0-beta.4", "2.4.0-beta.3", "2.4.0-beta.2",
                              "2.4.0-beta.1", "2.3.3"]
     assert len(versions) == len(set(versions))          # each exactly once
-    beta4 = entries[7]
+    beta4 = entries[8]
     assert beta4.get("type") == "development"
     assert beta4.get("date") == "2026-11-28"
     description = beta4.find("description")
@@ -403,9 +406,9 @@ def test_the_shipped_beta_3_is_dated_and_ready():
     version with notes in English and German and the day it was released."""
     entries = shipped_releases()
     versions = [e.get("version") for e in entries]
-    assert versions[8:12] == ["2.4.0-beta.3", "2.4.0-beta.2", "2.4.0-beta.1", "2.3.3"]
+    assert versions[9:13] == ["2.4.0-beta.3", "2.4.0-beta.2", "2.4.0-beta.1", "2.3.3"]
     assert len(versions) == len(set(versions))          # each exactly once
-    beta3 = entries[8]
+    beta3 = entries[9]
     assert beta3.get("type") == "development"
     assert beta3.get("date") == "2026-11-22"
     description = beta3.find("description")
