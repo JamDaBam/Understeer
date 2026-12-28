@@ -42,7 +42,9 @@ class Server:
                 pass
 
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.httpd.daemon_threads = True
+        # server_close() waits for the answers then: none closes its socket
+        # later, while another test counts the open files
+        self.httpd.daemon_threads = False
         threading.Thread(target=self.httpd.serve_forever, args=(0.02,),
                          daemon=True).start()
         self.url = f"http://127.0.0.1:{self.httpd.server_port}/Understeer-Presets/catalog.json"
