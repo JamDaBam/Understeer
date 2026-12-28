@@ -685,7 +685,9 @@ class PresetsMixin:
 
     # -- dragging presets into folders ---------------------------------------
     def _drag_source(self, tile, path):
-        """Let a preset tile be dragged, also when grabbed on a button."""
+        """Let a preset tile be dragged, also when grabbed on a button. The
+        handlers ask for the tile instead of holding it: the tile holds
+        them, so it would never be freed."""
         source = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
         source.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         grab = {}
@@ -697,13 +699,16 @@ class PresetsMixin:
             return Gdk.ContentProvider.new_for_value(str(path))
 
         def begin(src, _drag):
+            tile = src.get_widget()
             x, y = grab.get("at", (0, 0))
             src.set_icon(Gtk.WidgetPaintable.new(tile), int(x), int(y))
             tile.add_css_class("dragged")
             self.preset_scroll.start()
 
-        def end(*_args):
-            tile.remove_css_class("dragged")
+        def end(src, *_args):
+            tile = src.get_widget()
+            if tile is not None:        # else built again meanwhile
+                tile.remove_css_class("dragged")
             self.preset_scroll.stop()
 
         source.connect("prepare", prepare)

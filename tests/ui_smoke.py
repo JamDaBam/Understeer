@@ -5193,11 +5193,12 @@ def steps(win):
             check(sel._available == [] and sel.button.get_sensitive(),
                   f"all closed, still Select: {sel._available}")
             click("FoldTwo")
-            # Built anew, the old grids are gone at once, not only once the
-            # garbage collector runs: they piled up and slowed the app down
+            # Built anew, the old grids and tiles are gone at once, not only
+            # once the garbage collector runs, or never: they piled up,
+            # slowed the app down and took 2.6 MB each time
             grids, freed = [], []
             for w in walk(win.presets_box):
-                if type(w).__name__ == "TileGrid":
+                if type(w).__name__ == "TileGrid" or "preset-tile" in w.get_css_classes():
                     w.weak_ref(lambda: freed.append(True))
                     grids.append(True)
             w = None
@@ -5205,8 +5206,8 @@ def steps(win):
             gc.disable()
             try:
                 win._rebuild_presets_list()
-                check(settle(lambda: len(freed) == len(grids), 2) and len(grids) >= 3,
-                      f"old grids freed: {len(freed)} of {len(grids)}")
+                check(settle(lambda: len(freed) == len(grids), 2) and len(grids) >= 6,
+                      f"old grids and tiles freed: {len(freed)} of {len(grids)}")
             finally:
                 if collecting:
                     gc.enable()
