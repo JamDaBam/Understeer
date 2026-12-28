@@ -15680,7 +15680,8 @@ def steps(win):
     yield "close prefs", lambda: (win.prefs.close(), win._set_language("en"))
 
     def toast_in_window():
-        check(not win._prefs_open(), "prefs closed")
+        # They close with an animation, slower while the window is rebuilt
+        check(settle(lambda: not win._prefs_open()), "prefs closed")
         win._notify("Shown in the window")
         check(win._toast is not None, "message goes to the main window")
     yield "message in window", toast_in_window
