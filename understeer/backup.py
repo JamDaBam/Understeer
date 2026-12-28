@@ -39,10 +39,11 @@ again right before the import, which then writes only as planned
 
 What belongs to this installation only (LOCAL_ONLY_SETTINGS in app.json:
 whether to look for new versions and test versions, what GitHub answered
-and when, which test versions were told about, the version last run) is
-left out of an export and ignored in an import, also in older exports
-that have it: a backup from elsewhere can't switch looking for updates
-on, nor bring update data that would name a file to install.
+and when, which test versions were told about, the version last run,
+which preset folders are closed on the Presets page) is left out of an
+export and ignored in an import, also in older exports that have it: a
+backup from elsewhere can't switch looking for updates on, nor bring
+update data that would name a file to install.
 
 What is personal (PRIVATE_SETTINGS in app.json: the SteamGridDB API key)
 is left out of an export too, so it can be passed on. An older export
@@ -85,6 +86,7 @@ LOCAL_ONLY_SETTINGS = frozenset({
     "beta_handled",
     "beta_notified",
     "last_version",
+    "closed_folders",
 })
 # Settings in app.json never exported, but taken from an older export
 PRIVATE_SETTINGS = frozenset({"steamgriddb_key"})

@@ -1268,6 +1268,31 @@ def list_folders():
             if f is not None]
 
 
+def closed_folders():
+    """The folders shown closed on the Presets page (setting
+    "closed_folders"): their names casefolded, None for the presets
+    without a folder (stored as "")."""
+    stored = get_setting("closed_folders", [])
+    if not isinstance(stored, list):
+        return set()
+    return {folder_key(f) for f in stored if f == "" or clean_folder(f)}
+
+
+def save_closed_folders(closed):
+    """Store closed_folders(). Only how the page looks: whether it was
+    written isn't told, as with other settings the app notes itself."""
+    return set_setting("closed_folders",
+                       sorted("" if key is None else key for key in closed) or None,
+                       automatic=True)
+
+
+def folder_key(folder):
+    """What tells folders apart: "BeamNG" and "beamng" are one; None: no
+    folder."""
+    folder = clean_folder(folder)
+    return None if folder is None else folder.casefold()
+
+
 def existing_folder(folder, besides=None):
     """folder cleaned, written as an existing folder of the same name is,
     e.g. "beamng" as "BeamNG"; besides: a folder not to count."""

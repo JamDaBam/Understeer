@@ -331,6 +331,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         self.led_diagnostics = None
         self._open_groups = set()   # advanced groups the user opened
         self._group_summaries = []  # updates their one-line values
+        self._closed_folders = config.closed_folders()  # on the Presets page
 
         self._build_actions()
         self._build_ui()
