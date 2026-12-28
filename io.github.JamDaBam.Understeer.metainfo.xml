@@ -49,6 +49,37 @@
          update, and the release build takes the GitHub notes from here.
          Translations: the same element again with xml:lang. -->
     <releases>
+        <release version="2.6.0" date="2026-12-28">
+            <description>
+                <p>Understeer gives back the memory it no longer needs, and you can close the folders of your presets.</p>
+                <p xml:lang="de">Understeer gibt nicht mehr benötigten Speicher wieder frei, und du kannst die Ordner deiner Presets zuklappen.</p>
+
+                <p>New Features</p>
+                <p xml:lang="de">Neue Funktionen</p>
+                <ul>
+                    <li>Close folders on the Presets page: click the name of a folder to close it, and again to open it. This also works for Without Folder, and Understeer remembers it after a restart</li>
+                    <li xml:lang="de">Ordner auf der Seite „Presets“ zuklappen: Klicke auf den Namen eines Ordners, um ihn zu schließen, und noch einmal, um ihn zu öffnen. Das geht auch bei „Ohne Ordner“, und Understeer merkt es sich über einen Neustart hinaus</li>
+                    <li>A closed folder shows if the active preset is in it, and you can still drag presets onto it. A search always shows what it finds</li>
+                    <li xml:lang="de">Ein geschlossener Ordner zeigt, ob das aktive Preset darin liegt, und du kannst weiterhin Presets auf ihn ziehen. Eine Suche zeigt immer alles, was sie findet</li>
+                </ul>
+
+                <p>Bug Fixes</p>
+                <p xml:lang="de">Fehlerbehebungen</p>
+                <ul>
+                    <li>Understeer took more and more memory the longer you used it. Closed dialogs, the preset list and, after a change of language, the whole old window content stayed in memory, up to 9 MB each time. They are freed now</li>
+                    <li xml:lang="de">Understeer brauchte immer mehr Speicher, je länger du es benutzt hast. Geschlossene Dialoge, die Preset-Liste und nach einem Sprachwechsel der ganze alte Fensterinhalt blieben im Speicher, bis zu 9 MB pro Mal. Sie werden jetzt freigegeben</li>
+                </ul>
+
+                <p>Good to Know</p>
+                <p xml:lang="de">Gut zu wissen</p>
+                <ul>
+                    <li>Select only takes presets you can see. Open a folder first to select presets in it</li>
+                    <li xml:lang="de">„Auswählen“ erfasst nur Presets, die du siehst. Öffne einen Ordner zuerst, um Presets darin auszuwählen</li>
+                    <li>Which folders are closed is kept on this computer only, an export doesn't contain it</li>
+                    <li xml:lang="de">Welche Ordner geschlossen sind, bleibt nur auf diesem Computer gespeichert, ein Export enthält es nicht</li>
+                </ul>
+            </description>
+        </release>
         <release version="2.5.0" date="2026-12-27">
             <description>
                 <p>Stable release 2.5.0, with the changes since 2.4.0.</p>
