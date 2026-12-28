@@ -45,7 +45,9 @@ from ..settings import (ADVANCED_GROUPS, MAX_SLOT, SETTINGS, SETTINGS_BY_ID,
                         SIM_DEFAULTS, SLOTS, TABS, VIEWS, plausible)
 from . import layout, toolkit_versions
 from .games_page import GamesPage
+from .handlers import weakly
 from .live_input import LiveInputMixin
+from .menus import menu_section
 from .preferences import LAYOUTS, PRESET_ON_DISPLAY, PreferencesMixin
 from .presets import (APPLIED_STATE, CHECKING_STATE, LIMITED_STATE, NO_EXPECTATION,
                       NO_GUARD, OTHER_BATCH, UNCONFIRMED_STATE, PresetsMixin,
@@ -683,17 +685,17 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
                                   primary=True)
         menu_btn.set_tooltip_text(_("Main Menu"))
         menu = Gio.Menu()
-        device = Gio.Menu()
+        device = menu_section(menu_btn, "device")
         device.append(_("Reload from Device"), "win.reload")
         device.append(_("Save as Preset…"), "win.save-preset")
         menu.append_section(None, device)
-        app = Gio.Menu()
+        app = menu_section(menu_btn, "app")
         app.append(_("Preferences"), "win.preferences")
         app.append(_("Report a Problem…"), "win.report")
         app.append(_("What's New"), "win.whats-new")
         app.append(_("About Understeer"), "win.about")
         menu.append_section(None, app)
-        quit_section = Gio.Menu()
+        quit_section = menu_section(menu_btn, "quit")
         quit_section.append(_("Quit"), "app.quit")
         menu.append_section(None, quit_section)
         menu_btn.set_menu_model(menu)
@@ -892,7 +894,7 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
     def _quick_angle_buttons(self, tile):
         setting = tile.setting
 
-        def choose(_button, value):
+        def choose(tile, _button, value):
             if self.rows.get(setting["id"]) is tile and tile.row.is_sensitive():
                 self._set_setting(setting["id"], value)
 
@@ -902,11 +904,11 @@ class TunerWindow(LiveInputMixin, PresetsMixin, PreferencesMixin, TrashMixin,
         box.set_tooltip_text(_("Quick Select"))
         for value in setting["quick"]:
             b = Gtk.Button(label=f"{value}°")
-            b.connect("clicked", choose, value)
+            b.connect("clicked", weakly(tile, choose), value)
             box.append(b)
         auto = Gtk.Button(label=_("Auto"))
         auto.set_tooltip_text(_("Use the maximum range of the wheelbase"))
-        auto.connect("clicked", choose, 0)
+        auto.connect("clicked", weakly(tile, choose), 0)
         box.append(auto)
         return box
 

@@ -1,6 +1,8 @@
 """Scrolling a page while something is dragged near its top or bottom edge."""
 from gi.repository import GLib, Gtk
 
+from .handlers import weakly
+
 ZONE = 60           # how close to an edge scrolling starts, in pixels
 FASTEST = 1200      # pixels per second right at the edge
 LONGEST_STEP = 0.05     # seconds: no jump after a frame that took long
@@ -34,9 +36,9 @@ class EdgeScroll:
         self._tick = 0
         self._last = None           # time of the last step
         motion = Gtk.DropControllerMotion()
-        motion.connect("enter", lambda _c, x, y: self.pointer(x, y))
-        motion.connect("motion", lambda _c, x, y: self.pointer(x, y))
-        motion.connect("leave", lambda _c: self.leave())
+        for signal in ("enter", "motion"):
+            motion.connect(signal, weakly(self, lambda self, _c, x, y: self.pointer(x, y)))
+        motion.connect("leave", weakly(self, lambda self, _c: self.leave()))
         page.add_controller(motion)
 
     def start(self):

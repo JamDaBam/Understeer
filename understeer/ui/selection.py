@@ -5,6 +5,7 @@ switches it off."""
 from gi.repository import Gtk
 
 from ..i18n import _
+from .handlers import weakly
 
 
 class Selection:
@@ -22,16 +23,17 @@ class Selection:
         self.button = Gtk.Button(label=_("Select"))
         self.button.add_css_class("flat")
         self.button.set_tooltip_text(_("Choose several to delete them at once"))
-        self.button.connect("clicked", lambda b: self.stop() if self.active
-                            else self.start())
+        self.button.connect("clicked", weakly(
+            self, lambda self, b: self.stop() if self.active else self.start()))
 
         self.bar = Gtk.ActionBar(revealed=False)
         self.all_button = Gtk.Button(label=_("Select All"))
-        self.all_button.connect("clicked", lambda b: self._select_all())
+        self.all_button.connect("clicked", weakly(self, lambda self, b: self._select_all()))
         self.count = Gtk.Label()
         self.delete_button = Gtk.Button(label=delete_label)
         self.delete_button.add_css_class("destructive-action")
-        self.delete_button.connect("clicked", lambda b: self._delete_chosen())
+        self.delete_button.connect("clicked", weakly(
+            self, lambda self, b: self._delete_chosen()))
         self.bar.pack_start(self.all_button)
         self.bar.set_center_widget(self.count)
         self.bar.pack_end(self.delete_button)
@@ -46,7 +48,8 @@ class Selection:
         keys = Gtk.ShortcutController()
         keys.add_shortcut(Gtk.Shortcut.new(
             Gtk.ShortcutTrigger.parse_string("Escape"),
-            Gtk.CallbackAction.new(lambda *a: self.active and (self.stop() or True))))
+            Gtk.CallbackAction.new(weakly(
+                self, lambda self, *a: self.active and (self.stop() or True)))))
         box.add_controller(keys)
         return box
 
@@ -100,7 +103,7 @@ class Selection:
         overlay.add_overlay(catcher)
         overlay.add_overlay(check)
         self._marks[key] = (check, tile)
-        catcher.connect("clicked", lambda b: self.toggle(key))
+        catcher.connect("clicked", weakly(self, lambda self, b: self.toggle(key)))
         self._show(key)
         return overlay
 

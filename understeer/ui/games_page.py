@@ -9,7 +9,9 @@ from .. import config, games, safe_files, steamgriddb, trash, updates
 from ..i18n import _
 from . import cover_search, files, layout, tasks
 from . import look_prefs as prefs
+from .handlers import weakly, while_open
 from .live import CoverView
+from .menus import menu_section
 from .names import cap_row, full_name_tip, label_factory, name_label, short
 from .selection import Selection
 
@@ -81,9 +83,10 @@ class GamesPage:
         self.search_btn.add_css_class("flat")
         self.search_btn.set_tooltip_text(_("Search missing covers now"))
         self.search_btn.set_sensitive(self.download_row.get_active())
-        self.search_btn.connect("clicked", lambda b: self.search_covers())
+        self.search_btn.connect("clicked", weakly(self, lambda self, b: self.search_covers()))
         self.download_row.add_suffix(self.search_btn)
-        self.download_row.connect("notify::active", self._on_download_toggled)
+        self.download_row.connect("notify::active",
+                                  weakly(self, GamesPage._on_download_toggled))
         options.add(self.download_row)
 
         self.key_entry = cover_search.KeyRow(self.window._notify,
@@ -92,7 +95,7 @@ class GamesPage:
         get_key = Gtk.Button(icon_name="web-browser-symbolic", valign=Gtk.Align.CENTER)
         get_key.add_css_class("flat")
         get_key.set_tooltip_text(_("Get a free API key on SteamGridDB"))
-        get_key.connect("clicked", lambda b: cover_search.open_key_page(self.window))
+        get_key.connect("clicked", lambda b: cover_search.open_key_page(window))
         self.key_row.add_suffix(get_key)
         options.add(self.key_row)
 
@@ -283,7 +286,7 @@ class GamesPage:
             _steam_appid(g) is None for g in self.games) else [])
         self.selection.available([g["game"] for g in self.games])
         add = layout.dashed_tile("list-add-symbolic", _("Add Game…"),
-                                 clicked=self._ask_game)
+                                 clicked=weakly(self, GamesPage._ask_game))
         add.set_sensitive(not self.selection.active)
         self.flow.append(add)
         # In the order of the menus, a preset in a folder as "Folder – Name";
@@ -354,19 +357,21 @@ class GamesPage:
 
         def add(name, callback):
             action = Gio.SimpleAction.new(name, None)
-            action.connect("activate", lambda a, p: callback())
+            action.connect("activate", weakly(self, lambda self, a, p: callback(self)))
             group.add_action(action)
 
-        add("choose-cover", lambda: self._choose_cover(game))
-        add("remove-cover", lambda: self._remove_cover(game))
-        add("find-cover", lambda: self.search_covers([game]))
-        add("steamgriddb", lambda: cover_search.CoverSearch(self, game))
-        add("program", lambda: self._ask_program(game))
-        add("shortcut", lambda: self._ask_shortcut(game, games.steam_shortcuts()))
-        add("remove", lambda: self._remove_games([game]))
+        add("choose-cover", lambda self: self._choose_cover(game))
+        add("remove-cover", lambda self: self._remove_cover(game))
+        add("find-cover", lambda self: self.search_covers([game]))
+        add("steamgriddb", lambda self: cover_search.CoverSearch(self, game))
+        add("program", lambda self: self._ask_program(game))
+        add("shortcut", lambda self: self._ask_shortcut(game, games.steam_shortcuts()))
+        add("remove", lambda self: self._remove_games([game]))
 
+        button = Gtk.MenuButton(icon_name="view-more-symbolic",
+                                halign=Gtk.Align.END, valign=Gtk.Align.START)
         menu = Gio.Menu()
-        pictures = Gio.Menu()
+        pictures = menu_section(button, "pictures")
         pictures.append(_("Choose Picture…"), "game.choose-cover")
         if config.game_cover_path(game) is not None:
             pictures.append(_("Use Steam Cover") if _steam_appid(game)
@@ -381,8 +386,7 @@ class GamesPage:
             menu.append(_("Choose Steam Entry…"), "game.shortcut")
         menu.append(_("Delete Game"), "game.remove")
 
-        button = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu,
-                                halign=Gtk.Align.END, valign=Gtk.Align.START)
+        button.set_menu_model(menu)
         # Only the button on the picture is dark: with the class on the
         # MenuButton its menu got it too, see-through and without the
         # colours of the theme
@@ -424,7 +428,7 @@ class GamesPage:
                             valign=Gtk.Align.CENTER,
                             tooltip_text=_("Change the name shown for this game"))
         rename.add_css_class("flat")
-        rename.connect("clicked", lambda b: self._ask_rename(game))
+        rename.connect("clicked", weakly(self, lambda self, b: self._ask_rename(game)))
         head = Gtk.Box(spacing=4)
         head.append(name)
         if not self.selection.active:
@@ -442,19 +446,21 @@ class GamesPage:
         choose.set_tooltip_text(_("Preset for this game"))
         if game["preset"] in files:
             choose.set_selected(files.index(game["preset"]) + 1)
-        choose.connect("notify::selected", lambda d, _p: self._set_preset(
-            game, files[d.get_selected() - 1] if d.get_selected() else None))
+        choose.connect("notify::selected", weakly(self, lambda self, d, _p:
+                       self._set_preset(game, files[d.get_selected() - 1]
+                                        if d.get_selected() else None)))
         tile.append(choose)
 
         auto = Gtk.CheckButton(label=_("Auto-apply"), active=game["auto"])
         auto.set_tooltip_text(_("Apply the preset as soon as the game starts"))
-        auto.connect("toggled", lambda c: self._set_auto(game, c.get_active()))
+        auto.connect("toggled", weakly(
+            self, lambda self, c: self._set_auto(game, c.get_active())))
         tile.append(auto)
         if can_start:
             # What it says and its colour: _update_start_buttons(). At the
             # bottom, so all line up also beside a name of two lines
             start = Gtk.Button(vexpand=True, valign=Gtk.Align.END)
-            start.connect("clicked", lambda b: self._start(game))
+            start.connect("clicked", weakly(self, lambda self, b: self._start(game)))
             self._start_buttons[game["game"]] = start
             tile.append(start)
         return tile
@@ -595,7 +601,7 @@ class GamesPage:
             dialog.close()
             self._set_shortcut(game, row.shortcut)
 
-        listbox.connect("row-activated", on_row)
+        while_open(dialog, listbox, "row-activated", on_row)
         dialog.present(self.window)
 
     def _set_shortcut(self, game, shortcut):
@@ -1218,7 +1224,6 @@ class GamesPage:
             listbox.append(Adw.ActionRow(
                 title=_("No installed Steam games found"),
                 subtitle=_("Add other games by their program.")))
-        search.connect("search-changed", lambda e: listbox.invalidate_filter())
 
         def matches(row):
             text = search.get_text().strip().lower()
@@ -1240,12 +1245,14 @@ class GamesPage:
                 self._add(*row.game)
                 dialog.close()
 
-        listbox.connect("row-activated", on_row)
+        while_open(dialog, search, "search-changed",
+                   lambda e: listbox.invalidate_filter())
+        while_open(dialog, listbox, "row-activated", on_row)
         dialog.connect("response", lambda d, r: r == "other" and self._ask_program())
         dialog.present(self.window)
 
-    def _name_suggestions(self, name_row):
-        """Names from SteamGridDB under the name field, while typing.
+    def _name_suggestions(self, dialog, name_row):
+        """Names from SteamGridDB under the name field of dialog, while typing.
 
         Choosing one remembers the SteamGridDB game, so its cover is always
         found, also after renaming. Returns the box shown under the field;
@@ -1319,13 +1326,23 @@ class GamesPage:
                 GLib.source_remove(state["timer"])
             state["timer"] = GLib.timeout_add(500, search)
 
-        name_row.connect("changed", changed)
-        listbox.connect("row-activated", lambda lb, row: choose(row))
+        while_open(dialog, name_row, "changed", changed)
+        while_open(dialog, listbox, "row-activated", lambda lb, row: choose(row))
         return box
 
     def _ask_program(self, game=None):
         """Add a game not started by Steam, recognised by its program; or
         choose another program for game."""
+        dialog = Adw.AlertDialog(
+            heading=_("Change Program"),
+            body=_("“{name}” counts as running while this program runs, and "
+                   "its preset is applied when the program starts. That can "
+                   "also be the launcher of the game.").format(
+                       name=short(game["name"]))) if game else Adw.AlertDialog(
+            heading=_("Add Other Program"),
+            body=_("For games not started by Steam. Understeer recognises them "
+                   "by their program file. For Windows games (Wine, Proton, "
+                   "Lutris, Heroic) that is the game's .exe, not the launcher."))
         fields = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         fields.add_css_class("boxed-list")
         name = Adw.EntryRow(title=_("Name"))
@@ -1336,7 +1353,7 @@ class GamesPage:
         program.add_suffix(pick)
         if game is None:
             fields.append(name)
-            suggestions = self._name_suggestions(name)
+            suggestions = self._name_suggestions(dialog, name)
         else:
             program.set_text(game["game"].partition(":")[2])
         fields.append(program)
@@ -1375,8 +1392,9 @@ class GamesPage:
             return text in row.program.lower() or text in row.get_subtitle().lower()
 
         listbox.set_filter_func(matches)
-        search.connect("search-changed", lambda e: listbox.invalidate_filter())
-        reload_btn.connect("clicked", lambda b: fill_list())
+        while_open(dialog, search, "search-changed",
+                   lambda e: listbox.invalidate_filter())
+        while_open(dialog, reload_btn, "clicked", lambda b: fill_list())
         fill_list()
 
         def use(file_name):
@@ -1385,7 +1403,8 @@ class GamesPage:
                 name.set_text(pathlib.Path(file_name).stem
                               if file_name.lower().endswith(".exe") else file_name)
 
-        listbox.connect("row-activated", lambda lb, row: use(row.program))
+        while_open(dialog, listbox, "row-activated",
+                   lambda lb, row: use(row.program))
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         if not self.window._narrow:
@@ -1393,24 +1412,15 @@ class GamesPage:
         for w in ((fields, suggestions, hint, search_box, scroll) if game is None
                   else (fields, hint, search_box, scroll)):
             box.append(w)
-        dialog = Adw.AlertDialog(
-            heading=_("Change Program"),
-            body=_("“{name}” counts as running while this program runs, and "
-                   "its preset is applied when the program starts. That can "
-                   "also be the launcher of the game.").format(
-                       name=short(game["name"]))) if game else Adw.AlertDialog(
-            heading=_("Add Other Program"),
-            body=_("For games not started by Steam. Understeer recognises them "
-                   "by their program file. For Windows games (Wine, Proton, "
-                   "Lutris, Heroic) that is the game's .exe, not the launcher."))
         dialog.set_extra_child(box)
         dialog.add_response("cancel", _("Cancel"))
         dialog.add_response("add", _("Add") if game is None else _("Change"))
         dialog.set_default_response("add")
         dialog.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
         dialog.set_response_enabled("add", False)
-        program.connect("changed", lambda e: dialog.set_response_enabled(
-            "add", bool(games.program_key(e.get_text()))))
+        while_open(dialog, program, "changed",
+                   lambda e: dialog.set_response_enabled(
+                       "add", bool(games.program_key(e.get_text()))))
 
         def choose_file(_button):
             def done(d, result):
@@ -1424,7 +1434,7 @@ class GamesPage:
             # to the main window.
             Gtk.FileDialog(title=_("Program File")).open(self.window, None, done)
 
-        pick.connect("clicked", choose_file)
+        while_open(dialog, pick, "clicked", choose_file)
 
         def on_response(d, response):
             key = games.program_key(program.get_text())

@@ -10,6 +10,7 @@ and the guard of isolation.py refuses and counts anything else. Every
 uncaught exception, every ERROR log line, every failed check and every
 guard violation counts as a failure; the exit code is their number.
 """
+import collections
 import ctypes
 import errno
 import gc
@@ -483,7 +484,7 @@ from understeer import app, background, backup, config, inputs, releases, safe_f
 from understeer import i18n  # noqa: E402
 from understeer.names import short  # noqa: E402
 from understeer.settings import SETTINGS_BY_ID, format_value  # noqa: E402
-from understeer.ui import cover_search, files, look_prefs, theme  # noqa: E402
+from understeer.ui import cover_search, files, look_prefs, menus, theme  # noqa: E402
 from understeer.ui.edge_scroll import speed  # noqa: E402
 from understeer.ui.setting_tile import SettingTile  # noqa: E402
 from understeer.ui import window as window_module  # noqa: E402
@@ -5256,6 +5257,129 @@ def steps(win):
             win._rebuild_presets_list()
     yield "closed folders", closed_folders
 
+    def nothing_left():
+        """Closed dialogs and the window content before a rebuild are freed
+        whole: handlers that hold what holds them (ui/handlers.py) kept up to
+        3 MB of each dialog and 9 MB of each rebuild in memory."""
+        one, two = config.preset_path("Left A"), config.preset_path("Left B")
+        config.write_preset(one, "Left A", {"FF": 50}, "LeftFolder")
+        config.write_preset(one, "Left A", {"FF": 60})      # an earlier version
+        config.write_preset(two, "Left B", {"FF": 70})
+        page = win.games_page
+        programs, games.running_programs = games.running_programs, lambda: [
+            ("left.exe", "/left/left.exe")]
+
+        def left(root, away):
+            """The widgets in root that outlive away(), by kind"""
+            alive = collections.Counter()
+            for w in walk(root):
+                kind = type(w).__name__
+                alive[kind] += 1
+                w.weak_ref(lambda kind=kind: alive.subtract([kind]))
+            w = root = None
+            seen = alive.total()
+            away()
+
+            def freed():
+                gc.collect()
+                return not +alive
+            settle(freed, 2)
+            return seen, dict(+alive)
+
+        def close():
+            win.get_visible_dialog().force_close()
+
+        def sections():
+            """The sections of all menus in the window"""
+            found = []
+
+            def look(menu):
+                for i in range(menu.get_n_items()):
+                    for link in ("section", "submenu"):
+                        inner = menu.get_item_link(i, link)
+                        if inner is not None:
+                            found.extend([inner] if link == "section" else [])
+                            look(inner)
+            for w in walk(win):
+                if isinstance(w, Gtk.MenuButton) and w.get_menu_model() is not None:
+                    look(w.get_menu_model())
+            return found
+
+        real = steamgriddb.search, steamgriddb.covers, cover_search.saved_key
+        try:
+            win._presets_changed()
+            for name, show in (
+                    ("values", lambda: win._show_preset(one)),
+                    ("compare", lambda: win._compare_preset(one)),
+                    ("versions", lambda: win._show_versions(one)),
+                    ("note", lambda: win._ask_preset_note(one)),
+                    ("save as", lambda: win._ask_preset_name()),
+                    ("new folder", lambda: win._ask_new_folder()),
+                    ("rename", lambda: win._ask_rename_preset(one, "Left A")),
+                    ("paste", lambda: win._ask_paste_preset(
+                        sharing.preset_json("Left C", {"FF": 40}))),
+                    ("library", lambda: win._show_library()),
+                    ("share", lambda: win._show_share_community(one)),
+                    ("report", lambda: ReportDialog(win)),
+                    ("cover search", lambda: cover_search.CoverSearch(
+                        page, {"game": "process:left", "name": "Left"})),
+                    ("add game", lambda: page._ask_game()),
+                    ("add program", lambda: page._ask_program())):
+                show()
+                check(win.get_visible_dialog() is not None, f"{name}: shown")
+                seen, alive = left(win.get_visible_dialog().get_child(), close)
+                check(seen > 10 and not alive,
+                      f"{name}: closed, still in memory: {alive} of {seen}")
+            # On from the covers to the next game: its page goes at once
+            steamgriddb.search = lambda term, key: [
+                {"id": 7, "name": "Left", "year": None}]
+            steamgriddb.covers = lambda game, key: [
+                {"url": f"https://left/{i}.png", "thumb": f"https://left/t{i}",
+                 "author": ""} for i in range(3)]
+            cover_search.saved_key = lambda: "left"
+            search = cover_search.CoverSearch(
+                page, {"game": "process:left", "name": "Left"},
+                [{"game": "process:right", "name": "Right"}])
+            check(settle(lambda: search.results.get_row_at_index(0) is not None
+                         and search.results.get_row_at_index(0).get_mapped()),
+                  "a game found")
+            # With the focus on the row shown, as after a click: only then the
+            # page of the covers was never freed
+            check(search.results.get_row_at_index(0).grab_focus(), "the row focused")
+            search.results.emit("row-activated", search.results.get_row_at_index(0))
+            check(settle(lambda: any(type(w).__name__ == "CoverView" for w in walk(
+                search.nav.get_visible_page()))), "its covers shown")
+            seen, alive = left(search.nav.get_visible_page(), search._next)
+            check(seen > 10 and not alive and search.game["name"] == "Right"
+                  and search.nav.get_visible_page().get_tag() == "search-1",
+                  f"next game, the covers still in memory: {alive} of {seen}")
+            search = None
+            close()
+            win.relocalize()            # what steps before hold is gone from it
+            seen, alive = left(win.toasts.get_child(), win.relocalize)
+            check(seen > 1000 and not alive,
+                  f"built anew, the old content still in memory: {alive} of {seen}")
+            # GTK keeps every section of a menu for good: used again
+            old = sections()
+            win.relocalize()
+            check(settle(lambda: gc.collect() is not None
+                         and all(m in menus._spare for m in old), 2) and len(old) > 5,
+                  f"sections of the old menus given back: {len(old)}")
+            spare = list(menus._spare)
+            win.relocalize()
+            check(len(sections()) == len(old) and all(m in spare for m in sections()),
+                  "the menus built anew take the spare sections")
+        finally:
+            games.running_programs = programs
+            steamgriddb.search, steamgriddb.covers, cover_search.saved_key = real
+            if win.get_visible_dialog() is not None:
+                close()
+            one.unlink(missing_ok=True)
+            two.unlink(missing_ok=True)
+            config.set_setting("preset_folders", None)
+            win._presets_changed()
+    yield "nothing left in memory", nothing_left
+
     # The Presets page with more presets than fit: its head stays, the
     # search, and scrolling while a preset is dragged near an edge
     many = {f"Find {letter}": config.preset_path(f"Find {letter}")
@@ -5532,7 +5656,8 @@ def steps(win):
         first = {"FF": 45 if own["FF"] == 40 else 40, "SHO": 30 if own["SHO"] != 30 else 20}
 
         def offered():
-            menu = win._preset_menu(path, False).get_menu_model()
+            button = win._preset_menu(path, False)
+            menu = button.get_menu_model()
             return "Previous Versions…" in [
                 menu.get_item_attribute_value(i, "label").unpack()
                 for i in range(menu.get_n_items())
@@ -19079,7 +19204,8 @@ def steps(win):
             lambda permit, values, answers=None: share.setdefault("hw", []).append(values) \
             or device.TuningWriteResult(refused=tuple((a, "test") for a in values))
         win.prepared_submission = None
-        menu = win._share_menu(path)
+        button = Gtk.MenuButton()       # the sections are its
+        menu = win._share_menu(button, path)
         labels = [menu.get_item_attribute_value(0, "label").get_string()] + [
             menu.get_item_link(i, "section").get_item_attribute_value(
                 0, "label").get_string()
@@ -19455,7 +19581,8 @@ def steps(win):
     yield "game menu readable", game_menu_readable
 
     def share_german():
-        menu = win._share_menu(share["path"])
+        button = Gtk.MenuButton()       # the sections are its
+        menu = win._share_menu(button, share["path"])
         section = menu.get_item_link(menu.get_n_items() - 1, "section")
         label = section.get_item_attribute_value(0, "label").get_string()
         check(label == "Mit der Community teilen …", f"menu in German: {label!r}")

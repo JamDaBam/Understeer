@@ -13,6 +13,7 @@ from gi.repository import GLib, Gtk
 from .. import leds
 from ..i18n import _
 from . import layout
+from .handlers import weakly
 
 STEP_MS = 250           # one step of the test sequence
 
@@ -66,10 +67,11 @@ class LedDiagnostics:
 
         self.off_button = Gtk.Button(label=_("All Off"))
         self.off_button.set_tooltip_text(_("Switch every LED off"))
-        self.off_button.connect("clicked", lambda b: self.all_off())
+        self.off_button.connect("clicked", weakly(self, lambda self, b: self.all_off()))
         self.test_button = Gtk.Button(label=_("Run Test"))
         self.test_button.add_css_class("suggested-action")
-        self.test_button.connect("clicked", lambda b: self._test_clicked())
+        self.test_button.connect("clicked", weakly(
+            self, lambda self, b: self._test_clicked()))
         self.page, outer = layout.scroll_page()
         layout.page_head(
             outer, _("Switch the LEDs on and off one by one, or run the short "
@@ -126,7 +128,7 @@ class LedDiagnostics:
                                   css_classes=["led-cell", "numeric"])
         button.set_tooltip_text(led.name)
         button.set_sensitive(led.writable)
-        button.connect("toggled", lambda b, l=led: self._toggled(l, b))
+        button.connect("toggled", weakly(self, lambda self, b: self._toggled(led, b)))
         self.toggles[led.folder] = button
         return button
 
@@ -138,7 +140,7 @@ class LedDiagnostics:
         if self.color not in offered:
             self.color = offered[-1]
         show = Gtk.Button(label=_("Light All in This Colour"))
-        show.connect("clicked", lambda b: self.show_color())
+        show.connect("clicked", weakly(self, lambda self, b: self.show_color()))
         show.set_sensitive(any(l.writable for l in rgb))
         have = {ch for l in rgb for ch in l.channels}
         channels = [ch for ch in ("red", "green", "blue") if ch in have] \
@@ -164,8 +166,8 @@ class LedDiagnostics:
             else:
                 button.set_group(first)
             button.set_active(name == self.color)
-            button.connect("toggled", lambda b, n=name: b.get_active()
-                           and self._color_chosen(n))
+            button.connect("toggled", weakly(self, lambda self, b, n=name:
+                           b.get_active() and self._color_chosen(n)))
             self.color_buttons[name] = button
             box.append(button)
         self.column.append(box)

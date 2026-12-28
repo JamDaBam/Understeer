@@ -15,6 +15,7 @@ from .. import community, compatibility, config, library_search, sharing
 from ..i18n import N_, _
 from ..settings import SETTINGS_BY_ID, format_value
 from .dates import date_text
+from .handlers import while_open
 from .names import cap_row, label_factory, short
 from .share_dialog import DRIVE_NAMES
 from .tasks import in_thread
@@ -331,8 +332,8 @@ class LibraryMixin:
                 state["loaded"].catalog.entries,
                 key=lambda e: (e.name.casefold(), e.id))
             for entry in entries:
-                rows.append(self._library_row(entry, nav, lambda: state["device"],
-                                              notify))
+                rows.append(self._library_row(
+                    dialog, entry, nav, lambda: state["device"], notify))
             # The choices of this catalog; a choice no longer there is let go
             available = library_search.options(entries)
             keep = library_search.keep(state["filters"], available)
@@ -352,12 +353,12 @@ class LibraryMixin:
             state["updating"] = False
             apply_filters()
 
-        search.connect("search-changed", apply_filters)
+        while_open(dialog, search, "search-changed", apply_filters)
         for picker in pickers.values():
-            picker.connect("notify::selected", apply_filters)
-        mine.connect("toggled", apply_filters)
-        reset.connect("clicked", reset_filters)
-        reset_too.connect("clicked", reset_filters)
+            while_open(dialog, picker, "notify::selected", apply_filters)
+        while_open(dialog, mine, "toggled", apply_filters)
+        while_open(dialog, reset, "clicked", reset_filters)
+        while_open(dialog, reset_too, "clicked", reset_filters)
         self._library_views = [*self._library_views, update_device]
         dialog.connect("closed", lambda d: setattr(
             self, "_library_views",
@@ -377,8 +378,8 @@ class LibraryMixin:
                 show(error)
             self._load_library(done)
 
-        refresh.connect("clicked", lambda b: load())
-        retry.connect("clicked", lambda b: load())
+        while_open(dialog, refresh, "clicked", lambda b: load())
+        while_open(dialog, retry, "clicked", lambda b: load())
         fill()
         # Load when the cache is old, or wait for a download under way
         # (e.g. started before the dialog was closed and opened again)
@@ -390,9 +391,10 @@ class LibraryMixin:
         dialog.present(self)
         return dialog
 
-    def _library_row(self, entry, nav, wheelbase, notify=None):
-        """A row of the list: name, game and wheelbase, the beginning of the
-        description, how its wheelbase compares; opens the details.
+    def _library_row(self, dialog, entry, nav, wheelbase, notify=None):
+        """A row of the list in dialog: name, game and wheelbase, the
+        beginning of the description, how its wheelbase compares; opens the
+        details.
         wheelbase(): the connected one (compatibility.Device or None);
         notify(text): tells the result of an import."""
         row = cap_row(Adw.ActionRow(use_markup=False, activatable=True),
@@ -416,8 +418,8 @@ class LibraryMixin:
                               css_classes=["example-badge"])
             row.add_suffix(badge)
         row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
-        row.connect("activated", lambda r: nav.push(
-            self._library_details(entry, wheelbase(), notify)))
+        while_open(dialog, row, "activated", lambda r: nav.push(
+            self._library_details(dialog, entry, wheelbase(), notify)))
         return row
 
     def _library_import_values(self, entry):
@@ -436,9 +438,9 @@ class LibraryMixin:
                 continue
         return names
 
-    def _library_details(self, entry, wheelbase=None, notify=None):
-        """A page with everything about one preset, and a button to import
-        it. wheelbase: the connected one, to compare the preset's with;
+    def _library_details(self, dialog, entry, wheelbase=None, notify=None):
+        """A page of dialog with everything about one preset, and a button to
+        import it. wheelbase: the connected one, to compare the preset's with;
         notify(text): tells the result of an import."""
         meta = entry.meta
         page = Adw.PreferencesPage()
@@ -511,7 +513,7 @@ class LibraryMixin:
                                 "This preset holds no setting Understeer "
                                 "can save."))
         button.add_css_class("suggested-action")
-        button.connect("clicked", lambda b: self._ask_import_community(
+        while_open(dialog, button, "clicked", lambda b: self._ask_import_community(
             entry, wheelbase, notify or self._notify, b))
         header.pack_end(button)
         toolbar = Adw.ToolbarView(content=page)
@@ -573,8 +575,9 @@ class LibraryMixin:
             check = Gtk.CheckButton(child=Gtk.Label(wrap=True, xalign=0, label=_(
                 "I have checked the values and know they may not suit my "
                 "wheelbase")))
-            check.connect("toggled", lambda c: dialog.set_response_enabled(
-                "import", c.get_active()))
+            while_open(dialog, check, "toggled",
+                       lambda c: dialog.set_response_enabled(
+                           "import", c.get_active()))
             dialog.set_response_enabled("import", False)
             box.append(check)
         else:

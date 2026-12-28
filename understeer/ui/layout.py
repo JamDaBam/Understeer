@@ -6,6 +6,7 @@ import weakref
 from gi.repository import Adw, Gdk, GLib, GObject, Gtk
 
 from ..i18n import _
+from .handlers import weakly, while_open
 
 SIDES = ("top", "bottom", "start", "end")
 # How wide the content of a page gets in a large window: more than a
@@ -34,7 +35,7 @@ def dialog_header(dialog, action):
     header = Adw.HeaderBar(show_start_title_buttons=False,
                            show_end_title_buttons=False)
     cancel = Gtk.Button(label=_("Cancel"))
-    cancel.connect("clicked", lambda b: dialog.close())
+    while_open(dialog, cancel, "clicked", lambda b: dialog.close())
     button = Gtk.Button(label=action)
     button.add_css_class("suggested-action")
     header.pack_start(cancel)
@@ -78,7 +79,20 @@ class Columns:
 
     def add(self, grid):
         self._grids.append(grid)
+        grid.connect("notify::root", Columns._moved)
         self.schedule()
+
+    @staticmethod
+    def _moved(grid, _pspec):
+        """A grid no longer in a window isn't held here: its tiles hold
+        these columns, so neither would ever be freed. Back in one, it
+        counts again."""
+        columns = grid.columns
+        if grid.get_root() is None:
+            columns._grids = [g for g in columns._grids if g is not grid]
+        elif grid not in columns._grids:
+            columns._grids.append(grid)
+            columns.schedule()
 
     def clear(self):
         """Forget all grids, when the page takes all of them off to build
@@ -366,8 +380,8 @@ def tab_row(stack, tabs):
         wrap_heading(button.get_child())
         if buttons:
             button.set_group(next(iter(buttons.values())))
-        button.connect("toggled", lambda b, k=key: b.get_active() and
-                       stack.set_visible_child_name(k))
+        button.connect("toggled", weakly(stack, lambda stack, b, k=key:
+                       b.get_active() and stack.set_visible_child_name(k)))
         buttons[key] = button
         row.append(button)
         stack.add_named(page, key)

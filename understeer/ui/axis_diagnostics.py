@@ -15,6 +15,7 @@ from .. import axis_health as health
 from ..i18n import _
 from ..inputs import AXIS_ROLES, kernel_name
 from . import layout
+from .handlers import weakly
 from .health_check import HealthCheck, finding_box, lines, show_lines
 
 # The values ask for room for a usual one, "0 … 65535 (100 %)", at least,
@@ -78,7 +79,7 @@ class AxisDiagnostics:
         reset = Gtk.Button(label=_("Reset Measurements"))
         reset.set_tooltip_text(_("Start the observed ranges and the rest "
                                  "values anew"))
-        reset.connect("clicked", lambda b: self.reset())
+        reset.connect("clicked", weakly(self, lambda self, b: self.reset()))
         self.page, outer = layout.scroll_page()
         layout.page_head(
             outer, _("Move every axis to both ends: the tile of a pedal or "
@@ -96,8 +97,8 @@ class AxisDiagnostics:
         outer.append(self.column)
         self.hidden_box = Gtk.Box(spacing=12, margin_top=6)
         self.hidden_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
-        self.hidden_switch.connect("notify::active", lambda sw, _p:
-                                   self._toggle_hidden(sw.get_active()))
+        self.hidden_switch.connect("notify::active", weakly(
+            self, lambda self, sw, _p: self._toggle_hidden(sw.get_active())))
         self.hidden_label = Gtk.Label(xalign=0)
         self.hidden_box.append(self.hidden_switch)
         self.hidden_box.append(self.hidden_label)
@@ -209,7 +210,8 @@ class AxisDiagnostics:
                           css_classes=["flat", "circular"])
         hide.set_tooltip_text(_("Show this axis again") if hidden
                               else _("Hide this axis"))
-        hide.connect("clicked", lambda b: self._set_hidden(axis, not hidden))
+        hide.connect("clicked", weakly(
+            self, lambda self, b: self._set_hidden(axis, not hidden)))
         if hidden:
             card.add_css_class("dim-label")
         head.append(names)

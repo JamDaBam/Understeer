@@ -4,6 +4,7 @@ from gi.repository import Adw, GLib, Gtk
 from .. import config, themes
 from ..i18n import _
 from . import theme
+from .handlers import weakly
 
 RADIUS_DELAY_MS = 60    # restyle at most this often while dragging
 
@@ -52,7 +53,8 @@ def _toggle_group(keys_labels, active, changed, buttons=None):
 
 
 class LookGroups:
-    """Builds the groups; `groups` go on the General preferences page."""
+    """Builds the groups for the General preferences page. Whoever shows
+    them holds this object: their handlers don't."""
 
     def __init__(self):
         chosen_theme, scheme, accent, radius = theme.current()
@@ -65,8 +67,8 @@ class LookGroups:
         self.scheme_row = Adw.ActionRow(title=_("Colour Scheme"))
         self.scheme_row.add_suffix(_toggle_group(
             [("system", _("System")), ("light", _("Light")), ("dark", _("Dark"))],
-            scheme if scheme in themes.SCHEMES else "system", self._set_scheme,
-            self._schemes))
+            scheme if scheme in themes.SCHEMES else "system",
+            weakly(self, LookGroups._set_scheme), self._schemes))
         self._update_scheme_row(chosen_theme)
 
         # -- themes ----------------------------------------------------------
@@ -108,8 +110,8 @@ class LookGroups:
                 box.append(w)
             button.set_child(box)
             button.set_active(key == chosen_theme)
-            button.connect("toggled", lambda b, k=key: b.get_active() and
-                           self._set_theme(k))
+            button.connect("toggled", weakly(self, lambda self, b, k=key:
+                           b.get_active() and self._set_theme(k)))
             flow.append(button)
             self._themes[key] = button
         theme_group.add(flow)
@@ -133,8 +135,8 @@ class LookGroups:
             else:
                 swatch.set_group(first)
             swatch.set_active(key == (accent if accent in themes.ACCENTS else "auto"))
-            swatch.connect("toggled", lambda b, k=key: b.get_active() and
-                           self._set_accent(k))
+            swatch.connect("toggled", weakly(self, lambda self, b, k=key:
+                           b.get_active() and self._set_accent(k)))
             swatches.append(swatch)
             self._accents[key] = swatch
         accent_row.add_suffix(swatches)
@@ -151,8 +153,8 @@ class LookGroups:
         scale.set_value(radius)
         value = Gtk.Label(label=f"{radius} px", width_chars=5, xalign=1)
         value.add_css_class("numeric")
-        scale.connect("value-changed", lambda s: self._set_radius(
-            int(round(s.get_value())), value))
+        scale.connect("value-changed", weakly(self, lambda self, s:
+                      self._set_radius(int(round(s.get_value())), value)))
         corner_row.add_suffix(scale)
         corner_row.add_suffix(value)
         self._scale, self._radius_label = scale, value
